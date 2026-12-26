@@ -19,6 +19,8 @@ export function getS3Client() {
   const existing = getS3ClientInstance();
   if (existing) return existing;
   const client = new S3Client({
+    // Otherwise a presigned upload URL carries the checksum of an empty body, and storage rejects the file.
+    requestChecksumCalculation: "WHEN_REQUIRED",
     region: STORAGE_REGION || "us-east-1",
     endpoint,
     forcePathStyle: STORAGE_FORCE_PATH_STYLE,
