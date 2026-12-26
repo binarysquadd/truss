@@ -10,7 +10,7 @@ Supabase/Appwrite-style backend you fully own.
 > multi-tenant **Truss Cloud** (provisioning, metering, billing) is a separate hosted service.
 
 <p align="center">
-  <img alt="Truss architecture: browser → dashboard → API → backing services (Postgres, Ory Kratos/Keto/Hydra/Oathkeeper, RustFS, Valkey, flagd)" src="docs/architecture.png" width="820">
+  <a href="docs/truss-hld.png"><img alt="Truss high-level design: users, apps and AI agents reach the console, API and MCP server, which sit on Postgres, Ory, RustFS, flagd and Valkey. Installs with Docker Compose, Helm or the Kubernetes operator." src="docs/truss-hld.png" width="900"></a>
 </p>
 
 ## What's inside
@@ -103,6 +103,13 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the monorepo layout and conventions.
 - Put the API behind TLS, run Postgres with backups (PITR), and don't run with dev defaults.
 
 ## Architecture & limits
+
+How requests, databases, realtime events, tenants and the operator work inside one install
+(click to enlarge):
+
+<p align="center">
+  <a href="docs/truss-lld.png"><img alt="Truss low-level design: request paths for the console, API keys and MCP, the PostgreSQL databases and schemas, realtime and webhook events, tenant separation, and the operator's reconcile steps." src="docs/truss-lld.png" width="900"></a>
+</p>
 
 Single-instance edition: **one organization / environment / project** per deployment.
 Need many tenants, metering, or billing? That's Truss Cloud — or run multiple instances.
