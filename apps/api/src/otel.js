@@ -58,12 +58,12 @@ process.on("SIGTERM", () => { meterProvider.shutdown().catch(() => {}); });
 if (endpoint || consoleMode) {
   const { NodeSDK } = await import("@opentelemetry/sdk-node");
   const { getNodeAutoInstrumentations } = await import("@opentelemetry/auto-instrumentations-node");
-  const { ConsoleSpanExporter, SimpleSpanProcessor, BatchSpanProcessor } = await import("@opentelemetry/sdk-trace-base");
+  const { ConsoleSpanExporter, SimpleSpanProcessor, BatchSpanProcessor } = await import("@opentelemetry/sdk-trace");
   const { OTLPTraceExporter } = await import("@opentelemetry/exporter-trace-otlp-http");
 
   const spanProcessor = consoleMode
-    ? new SimpleSpanProcessor(new ConsoleSpanExporter())
-    : new BatchSpanProcessor(new OTLPTraceExporter());
+    ? new SimpleSpanProcessor({ exporter: new ConsoleSpanExporter() })
+    : new BatchSpanProcessor({ exporter: new OTLPTraceExporter() });
 
   // Logs: when an OTLP endpoint is set, ship pino logs as OTLP. instrumentation-pino bridges
   // pino → the Logs SDK AND injects trace_id/span_id into the stdout lines, so lib/logger.js
@@ -72,9 +72,11 @@ if (endpoint || consoleMode) {
   if (endpoint) {
     const { BatchLogRecordProcessor } = await import("@opentelemetry/sdk-logs");
     const { OTLPLogExporter } = await import("@opentelemetry/exporter-logs-otlp-http");
-    logRecordProcessors.push(new BatchLogRecordProcessor(new OTLPLogExporter()));
+    logRecordProcessors.push(new BatchLogRecordProcessor({ exporter: new OTLPLogExporter() }));
   }
 
+  // Metrics are already set up above; stop the SDK from starting a second pipeline.
+  process.env.OTEL_METRICS_EXPORTER = "none";
   const sdk = new NodeSDK({
     resource,
     spanProcessors: [spanProcessor],
