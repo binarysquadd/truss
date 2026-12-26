@@ -134,6 +134,15 @@ async function runTenantBaseline(dbName) {
     } catch {
       log.warn({ dbName }, "pgvector extension not available — skipping");
     }
+    // Query stats for the slow-query view. Only useful when the library is preloaded.
+    try {
+      const { rows } = await tenantPool.query(`SHOW shared_preload_libraries`);
+      if (rows[0]?.shared_preload_libraries?.includes("pg_stat_statements")) {
+        await tenantPool.query(`CREATE EXTENSION IF NOT EXISTS pg_stat_statements`);
+      }
+    } catch (err) {
+      log.warn({ dbName, err: err.message }, "pg_stat_statements not enabled, slow-query stats unavailable");
+    }
     await setupTenantRls(tenantPool, dbName);
     log.info({ dbName }, "Tenant baseline applied");
   } catch (err) {

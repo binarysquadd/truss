@@ -16,6 +16,10 @@ spec:
       replicas: 2
     dashboard:
       replicas: 2
+    # MCP server for AI agents, served at https://<host>/mcp. Off unless enabled.
+    mcp:
+      enabled: true
+      readOnly: true
   dependencies:
     postgres:
       mode: managed

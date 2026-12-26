@@ -23,6 +23,8 @@ spec:
         - name: postgres
           image: {{ .Values.images.postgres }}
           imagePullPolicy: {{ .Values.images.pullPolicy }}
+          # Query stats for the slow-query view and the MCP diagnostics tools.
+          args: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements"]
           # Minimal hardening only: the official postgres entrypoint drops to the
           # `postgres` user itself and needs to start as root (or run as uid 999
           # with a matching fsGroup) to chown PGDATA / run initdb. Forcing

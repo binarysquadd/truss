@@ -41,6 +41,7 @@ func (src *TrussInstance) ConvertTo(dstRaw conversion.Hub) error {
 		Components: v1alpha1.Components{
 			API:       v1alpha1.ComponentSpec(s.Components.API),
 			Dashboard: v1alpha1.ComponentSpec(s.Components.Dashboard),
+			MCP:       v1alpha1.MCPSpec(s.Components.MCP),
 		},
 		Dependencies: v1alpha1.Dependencies{
 			Postgres: v1alpha1.DepSpec(s.Dependencies.Postgres),
@@ -69,6 +70,7 @@ func (src *TrussInstance) ConvertTo(dstRaw conversion.Hub) error {
 		ComponentStatus: v1alpha1.ComponentStatuses{
 			API:       v1alpha1.ComponentStatus(src.Status.ComponentStatus.API),
 			Dashboard: v1alpha1.ComponentStatus(src.Status.ComponentStatus.Dashboard),
+			MCP:       (*v1alpha1.ComponentStatus)(src.Status.ComponentStatus.MCP),
 		},
 	}
 	return nil
@@ -87,6 +89,7 @@ func (dst *TrussInstance) ConvertFrom(srcRaw conversion.Hub) error {
 		Components: Components{
 			API:       ComponentSpec(s.Components.API),
 			Dashboard: ComponentSpec(s.Components.Dashboard),
+			MCP:       MCPSpec(s.Components.MCP),
 		},
 		Dependencies: Dependencies{
 			Postgres: DepSpec(s.Dependencies.Postgres),
@@ -115,6 +118,7 @@ func (dst *TrussInstance) ConvertFrom(srcRaw conversion.Hub) error {
 		ComponentStatus: ComponentStatuses{
 			API:       ComponentStatus(src.Status.ComponentStatus.API),
 			Dashboard: ComponentStatus(src.Status.ComponentStatus.Dashboard),
+			MCP:       (*ComponentStatus)(src.Status.ComponentStatus.MCP),
 		},
 	}
 	return nil

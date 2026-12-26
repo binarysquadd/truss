@@ -77,6 +77,17 @@ bootstrapAdminEmail: "admin@truss.local"
 # expose it externally. Callers authenticate with a service_role key.
 mcp:
   enabled: true
+  # true = hide every tool that can change data, whatever key the caller uses.
+  readOnly: false
+  # Limit what is exposed: database, diagnostics, auth, platform. Empty = all.
+  toolsets: []
+  # Optional Ingress so agents outside the cluster can reach /mcp. Use TLS: callers send a service_role key.
+  ingress:
+    enabled: false
+    className: ""
+    host: ""
+    annotations: {}
+    tlsSecretName: ""
 
 # Observability — all OFF by default ("instrument, don't impose"). The API always exposes
 # Prometheus metrics at /metrics and structured JSON logs to stdout regardless; these toggles

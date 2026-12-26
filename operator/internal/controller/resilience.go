@@ -80,6 +80,10 @@ func (r *TrussInstanceReconciler) desiredIngress(ti *appsv1alpha1.TrussInstance)
 			}},
 		},
 	}
+	if ti.Spec.Components.MCP.Enabled {
+		paths := &ing.Spec.Rules[0].HTTP.Paths
+		*paths = append([]networkingv1.HTTPIngressPath{{Path: "/mcp", PathType: &pathType, Backend: backend(mcpComponent, mcpPort)}}, *paths...)
+	}
 	if ti.Spec.Ingress.TLS {
 		ing.Spec.TLS = []networkingv1.IngressTLS{{Hosts: []string{host}, SecretName: ti.Name + "-tls"}}
 	}

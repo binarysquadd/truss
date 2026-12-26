@@ -452,5 +452,13 @@ func (r *TrussInstanceReconciler) desiredAppTier(ti *appsv1alpha1.TrussInstance)
 	if err != nil {
 		return nil, err
 	}
-	return []client.Object{apiDep, apiSvc, dashDep, dashSvc}, nil
+	objs := []client.Object{apiDep, apiSvc, dashDep, dashSvc}
+	if ti.Spec.Components.MCP.Enabled {
+		mcpObjs, err := r.desiredMCP(ti)
+		if err != nil {
+			return nil, err
+		}
+		objs = append(objs, mcpObjs...)
+	}
+	return objs, nil
 }

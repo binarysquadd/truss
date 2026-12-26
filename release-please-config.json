@@ -18,7 +18,10 @@
   "packages": {
     ".": {
       "component": "truss",
-      "extra-files": [{ "type": "generic", "path": "charts/truss/Chart.yaml" }]
+      "extra-files": [
+        { "type": "generic", "path": "charts/truss/Chart.yaml" },
+        { "type": "json", "path": "apps/mcp/package.json", "jsonpath": "$.version" }
+      ]
     }
   }
 }

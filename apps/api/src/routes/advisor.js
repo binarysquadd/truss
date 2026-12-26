@@ -12,7 +12,7 @@ export const router = express.Router();
 // Flags public tables that are reachable by the anon/authenticated client roles (a GRANT exists)
 // but have RLS disabled or no policies — i.e. a public/anon API key could read every row. A
 // "client-exposed table with no RLS" is a hard-fail finding (level: error).
-router.get("/api/advisor/rls", adminMiddleware, async (req, res) => {
+export async function rlsAdvisor(req, res) {
   const pool = getCustomerPool(req);
   if (!pool) return res.status(503).json({ error: "No database connected." });
   try {
@@ -47,4 +47,6 @@ router.get("/api/advisor/rls", adminMiddleware, async (req, res) => {
     log.error({ err: error.message }, "RLS advisor failed");
     return res.status(500).json({ error: error.message });
   }
-});
+}
+
+router.get("/api/advisor/rls", adminMiddleware, rlsAdvisor);

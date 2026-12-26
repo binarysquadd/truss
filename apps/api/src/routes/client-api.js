@@ -1,6 +1,7 @@
 import express from "express";
 import { getPool, getCustomerPool, getActiveDatabaseUrl, QUERY_TIMEOUT_MS, API_PORT, consumptionMetrics } from "../lib/state.js";
-import { generateApiKey, apiKeyAuth } from "../lib/api-keys.js";
+import { generateApiKey, apiKeyAuth, requireServiceRole } from "../lib/api-keys.js";
+import { runReadOnlySql, isTransactionControl } from "../lib/readonly-sql.js";
 import { ensureInternalSchema, getSettingsConfig, writeAuditLog } from "../lib/internal.js";
 import { maskConnectionString, getConnectionInfo, checkUrlReachable, quoteIdent } from "../lib/helpers.js";
 import { kratosAdminRequest } from "../lib/kratos.js";
@@ -96,16 +97,22 @@ function parseInFilter(key, value) {
   return { key, items };
 }
 
+// Writes must never drop a filter they cannot parse: the rest would match more rows than asked.
+function invalidWriteFilter(query) {
+  const bad = Object.entries(query).find(([key, value]) => typeof value !== "string" || (!parseFilter(key, value) && !parseInFilter(key, value)));
+  return bad ? `Invalid filter on "${bad[0]}". Use column=operator.value, e.g. id=eq.123.` : null;
+}
+
 const TABLE_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
 // ─── API Key management endpoints (dashboard) ───
 
 router.get("/api/keys", async (req, res) => {
-  if (!getCustomerPool(req)) return res.status(500).json({ error: "DATABASE_URL is not set." });
+  if (!getPool()) return res.status(500).json({ error: "DATABASE_URL is not set." });
   try {
     await ensureInternalSchema();
     const tenantId = req.tenant?.id || null;
-    const result = await getCustomerPool(req).query(
+    const result = await getPool().query(
       `select id, key_type, key_prefix, label, created_at, last_used_at, revoked, rate_limit
        from truss_internal.api_keys
        where tenant_id = $1
@@ -119,7 +126,7 @@ router.get("/api/keys", async (req, res) => {
 });
 
 router.post("/api/keys", async (req, res) => {
-  if (!getCustomerPool(req)) return res.status(500).json({ error: "DATABASE_URL is not set." });
+  if (!getPool()) return res.status(500).json({ error: "DATABASE_URL is not set." });
   const keyType = req.body?.keyType === "service_role" ? "service_role" : "anon";
   const label = typeof req.body?.label === "string" ? req.body.label.trim().slice(0, 100) : "";
   const rateLimit = req.body?.rate_limit != null ? Math.max(1, Math.min(100000, parseInt(req.body.rate_limit, 10) || 0)) || null : null;
@@ -131,7 +138,7 @@ router.post("/api/keys", async (req, res) => {
     if (!tenantId) return res.status(401).json({ error: "Unauthorized." });
 
     // Cap API keys at 20 per tenant
-    const keyCount = await getCustomerPool(req).query(
+    const keyCount = await getPool().query(
       `SELECT count(*)::int AS count FROM truss_internal.api_keys WHERE tenant_id = $1 AND NOT revoked`,
       [tenantId]
     );
@@ -140,7 +147,7 @@ router.post("/api/keys", async (req, res) => {
     }
 
     const { fullKey, prefix, hash } = generateApiKey(keyType);
-    const result = await getCustomerPool(req).query(
+    const result = await getPool().query(
       `insert into truss_internal.api_keys (key_type, key_prefix, key_hash, label, tenant_id, rate_limit)
        values ($1, $2, $3, $4, $5, $6)
        returning id, key_type, key_prefix, label, created_at, rate_limit`,
@@ -158,12 +165,12 @@ router.post("/api/keys", async (req, res) => {
 });
 
 router.delete("/api/keys/:id", async (req, res) => {
-  if (!getCustomerPool(req)) return res.status(500).json({ error: "DATABASE_URL is not set." });
+  if (!getPool()) return res.status(500).json({ error: "DATABASE_URL is not set." });
   try {
     await ensureInternalSchema();
     const tenantId = req.tenant?.id || null;
     if (!tenantId) return res.status(401).json({ error: "Unauthorized." });
-    const delResult = await getCustomerPool(req).query(`update truss_internal.api_keys set revoked = true where id = $1 and tenant_id = $2`, [req.params.id, tenantId]);
+    const delResult = await getPool().query(`update truss_internal.api_keys set revoked = true where id = $1 and tenant_id = $2`, [req.params.id, tenantId]);
     if (delResult.rowCount === 0) return res.status(404).json({ error: "Key not found." });
     writeAuditLog('dashboard', 'delete', 'api_key', req.params.id, {}, tenantId);
     const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.ip || null;
@@ -176,7 +183,7 @@ router.delete("/api/keys/:id", async (req, res) => {
 });
 
 router.patch("/api/keys/:id", async (req, res) => {
-  if (!getCustomerPool(req)) return res.status(500).json({ error: "DATABASE_URL is not set." });
+  if (!getPool()) return res.status(500).json({ error: "DATABASE_URL is not set." });
   try {
     await ensureInternalSchema();
     const tenantId = req.tenant?.id || null;
@@ -185,7 +192,7 @@ router.patch("/api/keys/:id", async (req, res) => {
     const rateLimit = rawLimit != null && rawLimit !== 0 && rawLimit !== ""
       ? Math.max(1, Math.min(100000, parseInt(rawLimit, 10) || 0)) || null
       : null;
-    const result = await getCustomerPool(req).query(
+    const result = await getPool().query(
       `update truss_internal.api_keys set rate_limit = $1 where id = $2 and tenant_id = $3 returning id, rate_limit`,
       [rateLimit, req.params.id, tenantId]
     );
@@ -225,6 +232,13 @@ router.post("/v1/sql", apiKeyAuth, async (req, res) => {
   const params = Array.isArray(req.body?.params) ? req.body.params : [];
   const timeout = Math.min(Number(req.body?.timeout) || QUERY_TIMEOUT_MS, 30000);
   const rowLimit = Math.min(Number(req.body?.row_limit) || 10000, 50000);
+  if (req.body?.read_only === true) {
+    try {
+      return res.json(await runReadOnlySql(getCustomerPool(req), sql, { params, rowLimit, timeoutMs: timeout }));
+    } catch (error) {
+      return res.status(400).json({ error: error.message || "Query failed.", code: error.code || null, hint: error.hint || null, position: error.position || null });
+    }
+  }
   // Use a dedicated client (connect/release) instead of pool.query for isolation
   const client = await getCustomerPool(req).connect();
   try {
@@ -283,6 +297,11 @@ router.post("/v1/sql/transaction", apiKeyAuth, async (req, res) => {
       return res.status(400).json({ error: "Transaction contains a blocked operation (COPY, pg_read_file, CREATE EXTENSION, ALTER SYSTEM, etc.)." });
     }
   }
+  // Dry run: execute everything, report the effect, then roll back.
+  const dryRun = req.body?.dry_run === true;
+  if (dryRun && statements.some((stmt) => isTransactionControl(stmt?.sql || ""))) {
+    return res.status(400).json({ error: "A dry run cannot contain transaction control statements (BEGIN, COMMIT, ROLLBACK, ...)." });
+  }
   const client = await getCustomerPool(req).connect();
   try {
     await client.query("BEGIN");
@@ -292,7 +311,8 @@ router.post("/v1/sql/transaction", apiKeyAuth, async (req, res) => {
       const sql = typeof stmt.sql === "string" ? stmt.sql.trim() : "";
       if (!sql) { results.push({ error: "Empty statement skipped." }); continue; }
       const params = Array.isArray(stmt.params) ? stmt.params : [];
-      const result = await client.query(sql, params);
+      // Extended protocol in a dry run: Postgres refuses "a; COMMIT" smuggled into one statement.
+      const result = await client.query({ text: sql, values: params, ...(dryRun ? { queryMode: "extended" } : {}) });
       results.push({
         rows: result.rows,
         rowCount: result.rowCount,
@@ -300,8 +320,11 @@ router.post("/v1/sql/transaction", apiKeyAuth, async (req, res) => {
         command: result.command,
       });
     }
-    await client.query("COMMIT");
-    return res.json({ results });
+    await client.query(dryRun ? "ROLLBACK" : "COMMIT");
+    if (!dryRun) {
+      writeAuditLog(req.apiKey?.id || "api", "execute", "sql_transaction", null, { commands: results.map((r) => r.command).filter(Boolean) }, req.apiKey?.tenantId || null);
+    }
+    return res.json({ results, dry_run: dryRun, committed: !dryRun });
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
     const pgError = error;
@@ -407,6 +430,8 @@ router.patch("/v1/db/:table", apiKeyAuth, async (req, res) => {
   if (!getCustomerPool(req)) return res.status(500).json({ error: "DATABASE_URL is not set." });
   const table = req.params.table;
   if (!TABLE_NAME_RE.test(table)) return res.status(400).json({ error: "Invalid table name." });
+  const filterError = invalidWriteFilter(req.query);
+  if (filterError) return res.status(400).json({ error: filterError });
 
 
   const updates = req.body;
@@ -451,6 +476,8 @@ router.delete("/v1/db/:table", apiKeyAuth, async (req, res) => {
   if (!getCustomerPool(req)) return res.status(500).json({ error: "DATABASE_URL is not set." });
   const table = req.params.table;
   if (!TABLE_NAME_RE.test(table)) return res.status(400).json({ error: "Invalid table name." });
+  const filterError = invalidWriteFilter(req.query);
+  if (filterError) return res.status(400).json({ error: filterError });
 
   const conditions = [];
   const params = [];
@@ -518,13 +545,6 @@ router.post("/v1/db/rpc/:function", apiKeyAuth, async (req, res) => {
 // All management endpoints require service_role key
 // ═══════════════════════════════════════════════════════════════════════════════
 
-function requireServiceRole(req, res, next) {
-  if (req.apiKey.keyType !== "service_role") {
-    return res.status(403).json({ error: "Management API requires a service_role key.", code: "INSUFFICIENT_PERMISSIONS" });
-  }
-  next();
-}
-
 // ─── GET /v1/status — Comprehensive platform overview (GitHub /user equivalent) ───
 
 router.get("/v1/status", apiKeyAuth, requireServiceRole, async (req, res) => {
@@ -589,7 +609,7 @@ router.get("/v1/status", apiKeyAuth, requireServiceRole, async (req, res) => {
 // ─── GET /v1/projects — List all projects ───
 
 router.get("/v1/projects", apiKeyAuth, requireServiceRole, async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
   try {
     await ensureInternalSchema();
@@ -614,7 +634,7 @@ router.get("/v1/projects", apiKeyAuth, requireServiceRole, async (req, res) => {
 // ─── GET /v1/projects/:id — Full project detail with everything ───
 
 router.get("/v1/projects/:id", apiKeyAuth, requireServiceRole, async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
   try {
     await ensureInternalSchema();
@@ -625,7 +645,7 @@ router.get("/v1/projects/:id", apiKeyAuth, requireServiceRole, async (req, res) 
 
     const [keys, tables, webhooks] = await Promise.all([
       pool.query(`SELECT id, key_type, key_prefix, label, created_at, last_used_at, revoked FROM truss_internal.api_keys WHERE project_id = $1 ORDER BY created_at DESC`, [p.id]),
-      pool.query(`SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_type = 'BASE TABLE' ORDER BY table_name`, [p.schema_name]),
+      getCustomerPool(req).query(`SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_type = 'BASE TABLE' ORDER BY table_name`, [p.schema_name]),
       pool.query(`SELECT id, name, table_schema, table_name, events, url, active, fail_count, last_fired_at, created_at FROM truss_internal.webhooks WHERE tenant_id = $1 ORDER BY created_at DESC`, [tenantId]),
     ]);
 
@@ -654,7 +674,7 @@ router.get("/v1/projects/:id", apiKeyAuth, requireServiceRole, async (req, res) 
 // ─── PATCH /v1/projects/:id — Update project ───
 
 router.patch("/v1/projects/:id", apiKeyAuth, requireServiceRole, async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
   try {
     await ensureInternalSchema();
@@ -681,7 +701,7 @@ router.patch("/v1/projects/:id", apiKeyAuth, requireServiceRole, async (req, res
 // ─── GET /v1/keys — List API keys with usage stats ───
 
 router.get("/v1/keys", apiKeyAuth, requireServiceRole, async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
   try {
     await ensureInternalSchema();
@@ -706,7 +726,7 @@ router.get("/v1/keys", apiKeyAuth, requireServiceRole, async (req, res) => {
 // ─── POST /v1/keys — Create API key ───
 
 router.post("/v1/keys", apiKeyAuth, requireServiceRole, async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
   const keyType = req.body?.key_type === "service_role" ? "service_role" : "anon";
   const label = typeof req.body?.label === "string" ? req.body.label.trim().slice(0, 100) : "";
@@ -731,7 +751,7 @@ router.post("/v1/keys", apiKeyAuth, requireServiceRole, async (req, res) => {
       `INSERT INTO truss_internal.api_keys (key_type, key_prefix, key_hash, label, project_id, tenant_id) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, key_type, key_prefix, label, project_id, created_at`,
       [keyType, prefix, hash, label, projectId, tenantId]
     );
-    writeAuditLog(req.apiKey?.id || 'api', 'create', 'api_key', result.rows[0].id, { key_type: keyType, label, project_id: projectId });
+    writeAuditLog(req.apiKey?.id || 'api', 'create', 'api_key', result.rows[0].id, { key_type: keyType, label, project_id: projectId }, req.apiKey?.tenantId || null);
     const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.ip || null;
     logSecurityEvent("api_key.created", { label, keyType }, ip, tenantId);
     if (req.tenant?.email) {
@@ -746,14 +766,14 @@ router.post("/v1/keys", apiKeyAuth, requireServiceRole, async (req, res) => {
 // ─── DELETE /v1/keys/:id — Revoke API key ───
 
 router.delete("/v1/keys/:id", apiKeyAuth, requireServiceRole, async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
   try {
     await ensureInternalSchema();
     const tenantId = req.tenant?.id || req.apiKey?.tenantId || null;
     const result = await pool.query(`UPDATE truss_internal.api_keys SET revoked = true WHERE id = $1 AND tenant_id = $2 RETURNING id, key_type, key_prefix, label, revoked`, [req.params.id, tenantId]);
     if (result.rows.length === 0) return res.status(404).json({ error: "Key not found." });
-    writeAuditLog(req.apiKey?.id || 'api', 'delete', 'api_key', req.params.id, { key_type: result.rows[0].key_type });
+    writeAuditLog(req.apiKey?.id || 'api', 'delete', 'api_key', req.params.id, { key_type: result.rows[0].key_type }, req.apiKey?.tenantId || null);
     const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.ip || null;
     logSecurityEvent("api_key.revoked", { keyId: req.params.id }, ip, tenantId);
     if (req.tenant?.email) {
@@ -768,7 +788,7 @@ router.delete("/v1/keys/:id", apiKeyAuth, requireServiceRole, async (req, res) =
 // ─── POST /v1/keys/:id/rotate — Rotate API key (revoke old, create new) ───
 
 router.post("/v1/keys/:id/rotate", apiKeyAuth, requireServiceRole, async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
   try {
     await ensureInternalSchema();
@@ -784,7 +804,7 @@ router.post("/v1/keys/:id/rotate", apiKeyAuth, requireServiceRole, async (req, r
       `INSERT INTO truss_internal.api_keys (key_type, key_prefix, key_hash, label, project_id, tenant_id) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, key_type, key_prefix, label, project_id, created_at`,
       [key_type, prefix, hash, label, project_id, tenantId]
     );
-    writeAuditLog(req.apiKey?.id || 'api', 'rotate', 'api_key', result.rows[0].id, { old_key_id: req.params.id, key_type: key_type });
+    writeAuditLog(req.apiKey?.id || 'api', 'rotate', 'api_key', result.rows[0].id, { old_key_id: req.params.id, key_type: key_type }, tenantId);
     return res.status(201).json({ old_key_id: req.params.id, old_key_revoked: true, new_key: result.rows[0], secret: fullKey });
   } catch (error) {
     return res.status(500).json({ error: error instanceof Error ? error.message : "Failed to rotate key." });
@@ -884,7 +904,7 @@ router.get("/v1/database/tables/:schema/:table", apiKeyAuth, requireServiceRole,
 // ─── GET /v1/branches — List branches with connection info ───
 
 router.get("/v1/branches", apiKeyAuth, requireServiceRole, async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
   try {
     await ensureInternalSchema();
@@ -906,7 +926,7 @@ router.get("/v1/branches", apiKeyAuth, requireServiceRole, async (req, res) => {
 // ─── GET /v1/backups — List backups ───
 
 router.get("/v1/backups", apiKeyAuth, requireServiceRole, async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
   try {
     await ensureInternalSchema();
@@ -921,7 +941,7 @@ router.get("/v1/backups", apiKeyAuth, requireServiceRole, async (req, res) => {
 // ─── GET /v1/webhooks — List webhooks with delivery stats ───
 
 router.get("/v1/webhooks", apiKeyAuth, requireServiceRole, async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
   try {
     await ensureInternalSchema();
@@ -942,7 +962,7 @@ router.get("/v1/webhooks", apiKeyAuth, requireServiceRole, async (req, res) => {
 // ─── GET /v1/webhooks/:id — Single webhook with recent logs ───
 
 router.get("/v1/webhooks/:id", apiKeyAuth, requireServiceRole, async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
   try {
     await ensureInternalSchema();
@@ -962,7 +982,7 @@ router.get("/v1/webhooks/:id", apiKeyAuth, requireServiceRole, async (req, res) 
 // ─── GET /v1/realtime — Realtime engine status + subscriptions ───
 
 router.get("/v1/realtime", apiKeyAuth, requireServiceRole, async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
   try {
     await ensureInternalSchema();
@@ -1050,7 +1070,7 @@ router.get("/v1/metrics", apiKeyAuth, requireServiceRole, (_req, res) => {
 // ─── GET /v1/audit-logs — Searchable audit logs ───
 
 router.get("/v1/audit-logs", apiKeyAuth, requireServiceRole, async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
   const limit = Math.min(Number(req.query.limit || 50), 200);
   const action = req.query.action || null;
@@ -1058,9 +1078,9 @@ router.get("/v1/audit-logs", apiKeyAuth, requireServiceRole, async (req, res) =>
   const since = req.query.since || null;
   try {
     await ensureInternalSchema();
-    const conditions = [];
-    const params = [];
-    let idx = 1;
+    const conditions = ["tenant_id = $1"];
+    const params = [req.apiKey?.tenantId || null];
+    let idx = 2;
     if (action) { conditions.push(`action = $${idx++}`); params.push(action); }
     if (resourceType) { conditions.push(`resource_type = $${idx++}`); params.push(resourceType); }
     if (since) { conditions.push(`created_at >= $${idx++}`); params.push(since); }

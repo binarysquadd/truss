@@ -175,6 +175,12 @@ func (r *TrussInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 	}
 
+	if !ti.Spec.Components.MCP.Enabled {
+		if err := r.removeMCP(ctx, &ti); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
 	// Resilience: optional ingress + PodDisruptionBudgets, gated on spec toggles.
 	// (Topology-spread is baked into the Deployment pod templates above.)
 	resObjs, err := r.desiredResilience(&ti)
@@ -217,6 +223,14 @@ func (r *TrussInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	ti.Status.ObservedGeneration = ti.Generation
 
 	fullyReady := apiCS.Ready >= apiCS.Desired && dashCS.Ready >= dashCS.Desired
+	if ti.Spec.Components.MCP.Enabled {
+		mcpCS, err := r.componentReadiness(ctx, &ti, mcpComponent, mcpReplicas(&ti))
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		ti.Status.ComponentStatus.MCP = &mcpCS
+		fullyReady = fullyReady && mcpCS.Ready >= mcpCS.Desired
+	}
 	if fullyReady {
 		ti.Status.Phase = phaseReady
 		if setCondition(&ti, condReady, metav1.ConditionTrue, "AllComponentsReady", "all components have their desired replicas ready") {

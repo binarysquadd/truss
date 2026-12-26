@@ -15,7 +15,7 @@ export function makeApiClient(baseUrl, apiKey) {
         method,
         headers,
         body: body !== undefined ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.timeout(20_000),
+        signal: AbortSignal.timeout(35_000),
       });
       let data;
       try { data = await res.json(); } catch { data = null; }

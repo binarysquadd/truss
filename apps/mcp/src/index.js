@@ -3,7 +3,8 @@
  * Truss MCP server — stdio transport (local: Claude Code / Desktop / Cursor).
  * For the hosted HTTP transport see http.js.
  *
- * Env: TRUSS_API_URL (default http://localhost:8787), TRUSS_API_KEY (service_role, required).
+ * Env: TRUSS_API_URL (default http://localhost:8787), TRUSS_API_KEY (service_role, required),
+ * TRUSS_MCP_READ_ONLY, TRUSS_MCP_TOOLSETS, TRUSS_MCP_MAX_CHARS.
  */
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { buildServer } from "./server.js";

@@ -29,6 +29,8 @@ services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
+    # Query stats for the slow-query view and the MCP diagnostics tools.
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements"]
     environment:
       POSTGRES_USER: truss
       POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required - set it in .env.selfhosted}
@@ -611,6 +613,10 @@ services:
     environment:
       TRUSS_API_URL: http://truss-api:8787
       MCP_PORT: "8765"
+      # Set to "true" to hide every tool that can change data.
+      TRUSS_MCP_READ_ONLY: ${TRUSS_MCP_READ_ONLY:-false}
+      # Comma-separated: database, diagnostics, auth, platform. Empty = all.
+      TRUSS_MCP_TOOLSETS: ${TRUSS_MCP_TOOLSETS:-}
     ports:
       - "8765:8765"
 

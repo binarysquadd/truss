@@ -132,6 +132,37 @@ type Components struct {
 	// dashboard is the Truss console SPA.
 	// +optional
 	Dashboard ComponentSpec `json:"dashboard,omitempty"`
+
+	// mcp is the optional MCP server for AI agents.
+	// +optional
+	MCP MCPSpec `json:"mcp,omitempty"`
+}
+
+// MCPSpec configures the optional MCP server, which lets AI agents work with this
+// instance at /mcp. Callers authenticate with their own Truss service_role key.
+type MCPSpec struct {
+	// enabled deploys the MCP server. Turning it off removes it again.
+	// +optional
+	Enabled bool `json:"enabled,omitempty"`
+
+	// replicas is the desired pod count.
+	// +kubebuilder:default=1
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	Replicas int32 `json:"replicas,omitempty"`
+
+	// readOnly hides every tool that can change data, whatever key the caller uses.
+	// +optional
+	ReadOnly bool `json:"readOnly,omitempty"`
+
+	// toolsets limits which tools are exposed. Empty means all.
+	// +kubebuilder:validation:items:Enum=database;diagnostics;auth;platform
+	// +optional
+	Toolsets []string `json:"toolsets,omitempty"`
+
+	// resources overrides the container resource requests/limits.
+	// +optional
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 }
 
 // ComponentSpec is the per-component knob set for a Truss workload.
@@ -287,6 +318,9 @@ type ComponentStatuses struct {
 	API ComponentStatus `json:"api,omitempty"`
 	// +optional
 	Dashboard ComponentStatus `json:"dashboard,omitempty"`
+	// mcp is only set while the MCP server is enabled.
+	// +optional
+	MCP *ComponentStatus `json:"mcp,omitempty"`
 }
 
 // TrussInstanceStatus defines the observed state of TrussInstance.

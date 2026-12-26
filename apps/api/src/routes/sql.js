@@ -1334,7 +1334,11 @@ router.get("/api/sql/slow-queries", async (req, res) => {
     );
     const enabled = extCheck.rows[0]?.enabled === true;
     if (!enabled) {
-      return res.json({ enabled: false, queries: [] });
+      return res.json({
+        enabled: false,
+        queries: [],
+        hint: "Enable pg_stat_statements: add it to shared_preload_libraries, restart Postgres, then run CREATE EXTENSION pg_stat_statements in this database.",
+      });
     }
     const result = await pool.query(`
       select
@@ -1350,7 +1354,8 @@ router.get("/api/sql/slow-queries", async (req, res) => {
         round((rows::numeric / nullif(calls, 0)), 2) as rows_per_call,
         round((shared_blks_hit::numeric / nullif(shared_blks_hit + shared_blks_read, 0) * 100), 1) as cache_hit_pct
       from pg_stat_statements
-      where query not like '%pg_stat_statements%'
+      where dbid = (select oid from pg_database where datname = current_database())
+        and query not like '%pg_stat_statements%'
         and query not like '%pg_extension%'
       order by total_exec_time desc
       limit 50

@@ -33,6 +33,8 @@ jobs:
       # JS (no compile step); its integration tests need a live stack and run in e2e.yml.
       - name: Typecheck + build dashboard
         run: npm run build
+      - name: Unit tests (API + MCP server)
+        run: npm run test:unit -w @truss/api && npm test -w @truss/mcp
 
   helm:
     name: Helm lint + template (both o11y states)

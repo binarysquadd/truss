@@ -37,6 +37,9 @@ Two key types: `anon` (prefix `truss_pk_`) respects RLS, `service_role` (prefix 
 
 `timeout` is in milliseconds (default 15000, max 30000). `row_limit` defaults to 10000 (max 50000) and is only applied when the query has no explicit `LIMIT`.
 
+Add `"read_only": true` to run one statement in a `READ ONLY` transaction. Postgres then rejects any
+write, and the response includes `truncated` when more rows were available.
+
 Response:
 ```json
 {
@@ -58,7 +61,23 @@ Response:
 }
 ```
 
-Max 20 statements. Rolls back on any failure.
+Max 20 statements. Rolls back on any failure. Add `"dry_run": true` to run everything, see the
+result, and roll back.
+
+### Diagnostics
+
+All need a `service_role` key.
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `POST` | `/v1/sql/explain` | Query plan; `"analyze": true` for real timings |
+| `GET` | `/v1/diagnostics/slow-queries` | Queries with the most total time |
+| `GET` | `/v1/diagnostics/locks` | Blocking chains and long transactions |
+| `GET` | `/v1/diagnostics/connections` | Connections, server version, size, extensions |
+| `GET` | `/v1/diagnostics/tables` | Dead rows, size, vacuum and analyze times |
+| `GET` | `/v1/advisors/performance` | Unused indexes and bloated tables |
+| `GET` | `/v1/advisors/security` | Tables without row-level security |
+| `GET` | `/v1/advisors/rls` | Tables that public keys can reach without a policy |
 
 ### Auto-REST (CRUD)
 

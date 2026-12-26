@@ -14,6 +14,14 @@ export function generateApiKey(keyType) {
   return { fullKey, prefix: fullKey.slice(0, 12), hash };
 }
 
+/** Express guard: use after apiKeyAuth on endpoints that need a service_role key. */
+export function requireServiceRole(req, res, next) {
+  if (req.apiKey?.keyType !== "service_role") {
+    return res.status(403).json({ error: "Management API requires a service_role key.", code: "INSUFFICIENT_PERMISSIONS" });
+  }
+  next();
+}
+
 export async function resolveApiKey(rawKey) {
   const pool = getPool();
   if (!pool || !rawKey) return null;

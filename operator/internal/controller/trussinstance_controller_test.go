@@ -22,6 +22,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
@@ -36,6 +37,17 @@ import (
 
 	appsv1alpha1 "github.com/binarysquadd/truss/operator/api/v1alpha1"
 )
+
+// finishMigration marks the pre-roll migration Job as succeeded. envtest runs no Job
+// controller, and the app tier only rolls out once that Job is done.
+func finishMigration(ctx context.Context, key types.NamespacedName) {
+	ti := &appsv1alpha1.TrussInstance{}
+	ExpectWithOffset(1, k8sClient.Get(ctx, key, ti)).To(Succeed())
+	job := &batchv1.Job{}
+	ExpectWithOffset(1, k8sClient.Get(ctx, types.NamespacedName{Name: migrationJobName(ti), Namespace: key.Namespace}, job)).To(Succeed())
+	job.Status.Succeeded = 1
+	ExpectWithOffset(1, k8sClient.Status().Update(ctx, job)).To(Succeed())
+}
 
 var _ = Describe("TrussInstance Controller", func() {
 	Context("finalizer + reconcile lifecycle", func() {
@@ -90,6 +102,11 @@ var _ = Describe("TrussInstance Controller", func() {
 				Data:       map[string][]byte{"database-url": []byte("postgres://user:pass@host:5432/truss")},
 			})).To(Succeed())
 			reconcileOnce()
+			Expect(errors.IsNotFound(k8sClient.Get(ctx, apiKey, &appsv1.Deployment{}))).To(BeTrue(), "the api must wait for migrations")
+
+			By("the app tier rolls out once migrations finish")
+			finishMigration(ctx, key)
+			reconcileOnce()
 			dashKey := types.NamespacedName{Name: resourceName + "-dashboard", Namespace: resourceNamespace}
 			Expect(k8sClient.Get(ctx, apiKey, &appsv1.Deployment{})).To(Succeed())
 			Expect(k8sClient.Get(ctx, dashKey, &appsv1.Deployment{})).To(Succeed())
@@ -128,6 +145,29 @@ var _ = Describe("TrussInstance Controller", func() {
 			Expect(k8sClient.Get(ctx, apiKey, apiDep)).To(Succeed())
 			Expect(*apiDep.Spec.Replicas).To(Equal(int32(1)))
 
+			By("enabling MCP deploys it with its limits, and disabling removes it")
+			mcpKey := types.NamespacedName{Name: resourceName + "-mcp", Namespace: resourceNamespace}
+			Expect(errors.IsNotFound(k8sClient.Get(ctx, mcpKey, &appsv1.Deployment{}))).To(BeTrue())
+			Expect(k8sClient.Get(ctx, key, ti)).To(Succeed())
+			ti.Spec.Components.MCP = appsv1alpha1.MCPSpec{Enabled: true, ReadOnly: true, Toolsets: []string{"database", "diagnostics"}}
+			Expect(k8sClient.Update(ctx, ti)).To(Succeed())
+			reconcileOnce()
+			mcpDep := &appsv1.Deployment{}
+			Expect(k8sClient.Get(ctx, mcpKey, mcpDep)).To(Succeed())
+			Expect(k8sClient.Get(ctx, mcpKey, &corev1.Service{})).To(Succeed())
+			Expect(mcpDep.Spec.Template.Spec.Containers[0].Env).To(ContainElements(
+				corev1.EnvVar{Name: "TRUSS_API_URL", Value: "http://" + resourceName + "-api:8787"},
+				corev1.EnvVar{Name: "TRUSS_MCP_READ_ONLY", Value: "true"},
+				corev1.EnvVar{Name: "TRUSS_MCP_TOOLSETS", Value: "database,diagnostics"},
+			))
+			Expect(k8sClient.Get(ctx, key, ti)).To(Succeed())
+			Expect(ti.Status.ComponentStatus.MCP).NotTo(BeNil())
+			ti.Spec.Components.MCP.Enabled = false
+			Expect(k8sClient.Update(ctx, ti)).To(Succeed())
+			reconcileOnce()
+			Expect(errors.IsNotFound(k8sClient.Get(ctx, mcpKey, &appsv1.Deployment{}))).To(BeTrue())
+			Expect(errors.IsNotFound(k8sClient.Get(ctx, mcpKey, &corev1.Service{}))).To(BeTrue())
+
 			By("delete + reconcile removes the finalizer and the object")
 			Expect(k8sClient.Delete(ctx, ti)).To(Succeed())
 			reconcileOnce()
@@ -161,7 +201,8 @@ var _ = Describe("TrussInstance Controller", func() {
 						PDB:            appsv1alpha1.PDBSpec{Enabled: true, MinAvailable: &minAvail},
 						TopologySpread: true,
 					},
-					Ingress: appsv1alpha1.IngressSpec{Enabled: true},
+					Ingress:    appsv1alpha1.IngressSpec{Enabled: true},
+					Components: appsv1alpha1.Components{MCP: appsv1alpha1.MCPSpec{Enabled: true}},
 					Observability: appsv1alpha1.ObservabilitySpec{
 						OTLPEndpoint:   "http://otel-collector:4318",
 						ServiceMonitor: true, // envtest has no Prometheus CRDs → must skip gracefully
@@ -171,7 +212,10 @@ var _ = Describe("TrussInstance Controller", func() {
 			})).To(Succeed())
 
 			r := &TrussInstanceReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
-			for i := 0; i < 2; i++ { // finalizer, then apply
+			for i := range 3 { // finalizer, migrate, then apply
+				if i == 2 {
+					finishMigration(ctx, rkey)
+				}
 				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: rkey})
 				Expect(err).NotTo(HaveOccurred())
 			}
@@ -180,6 +224,7 @@ var _ = Describe("TrussInstance Controller", func() {
 			ing := &networkingv1.Ingress{}
 			Expect(k8sClient.Get(ctx, rkey, ing)).To(Succeed())
 			Expect(ing.Spec.Rules[0].Host).To(Equal("res.truss.binarysquad.org"))
+			Expect(ing.Spec.Rules[0].HTTP.Paths[0].Path).To(Equal("/mcp"))
 
 			By("PDBs exist for both components")
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: resName + "-api", Namespace: ns}, &policyv1.PodDisruptionBudget{})).To(Succeed())
@@ -231,7 +276,10 @@ var _ = Describe("TrussInstance Controller", func() {
 			})).To(Succeed())
 
 			r := &TrussInstanceReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
-			for i := 0; i < 2; i++ { // finalizer, then apply
+			for i := range 3 { // finalizer, migrate, then apply
+				if i == 2 {
+					finishMigration(ctx, key)
+				}
 				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 				Expect(err).NotTo(HaveOccurred())
 			}
