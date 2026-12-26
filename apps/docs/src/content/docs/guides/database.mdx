@@ -143,7 +143,7 @@ curl -X POST http://localhost:8787/v1/db/rpc/my_function \
 Every `/v1/db` and `/v1/rpc` request runs inside a transaction under a Postgres role, so your RLS policies are enforced:
 
 - An **`anon` key with no token** runs as the `anon` role — RLS-enforced, **SELECT-only**, and **default-deny** (a table with RLS enabled but no policy returns nothing).
-- Attach a verified JWT via `Authorization: Bearer <jwt>` and the request runs as **`authenticated`** (full DML, still RLS-enforced), with the claims available to policies:
+- Attach a user's signed JWT via `Authorization: Bearer <jwt>` and, once [its signature is verified](./api-keys/#which-tokens-are-trusted), the request runs as **`authenticated`** (full DML, still RLS-enforced), with the claims available to policies:
   - `current_setting('request.jwt.claims', true)` — full JWT payload (JSON)
   - `current_setting('request.jwt.sub', true)` — the `sub` claim (user ID), Supabase `auth.uid()` style
 - A **`service_role` key** runs as the database **owner** and bypasses **non-FORCE** RLS (a table with `FORCE ROW LEVEL SECURITY` still applies).
@@ -265,7 +265,9 @@ curl -X DELETE http://localhost:8787/api/environments/{id}
 
 ## Backups and Point-in-Time Recovery (PITR)
 
-Truss provides backup management through the dashboard and API. Backups use `pg_dump` under the hood.
+Truss provides backup management through the dashboard and API. Backups use `pg_dump` under the hood, for Postgres servers up to version 18.
+
+Backup files are kept in `/app/backups` in the API container. Docker Compose and Helm mount a volume there. The Kubernetes operator does not, so use its scheduled CloudNativePG backups instead. Copy files off the server as well: a backup on the same machine does not survive losing it.
 
 ### Creating a backup
 
@@ -292,7 +294,7 @@ curl http://localhost:8787/api/backups
 Each backup entry includes:
 - **label** — your descriptive name
 - **size_bytes** — the backup file size
-- **status** — `completed`, `in_progress`, or `failed`
+- **status** — `completed`, `running`, or `failed`
 - **created_at** — timestamp
 
 ### Restoring from a backup
@@ -301,7 +303,7 @@ Each backup entry includes:
 curl -X POST http://localhost:8787/api/backups/{id}/restore
 ```
 
-Restore replays the backup into a new branch database, allowing you to inspect the restored state before switching your main connection.
+Restore loads the backup into a **new branch database**, so your live database is never touched. When it is ready it appears under Branches, where you can inspect it or get its connection string. The result, including any error, is recorded in the audit log.
 
 ### Point-in-time recovery
 

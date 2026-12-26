@@ -1,13 +1,14 @@
 import express from "express";
 import path from "node:path";
 import pg from "pg";
-import { spawn } from "node:child_process";
+import { access, mkdir, stat, unlink } from "node:fs/promises";
 import {
   getPool, getCustomerPool, getActiveDatabaseUrl, QUERY_TIMEOUT_MS,
   buildPool, setPool, setActiveDatabaseUrl,
   consumptionMetrics,
 } from "../lib/state.js";
 import { ensureInternalSchema, measureStorageSizeBytes, measureAuthMau, writeAuditLog } from "../lib/internal.js";
+import { runPgTool } from "../lib/pg-tools.js";
 import { maskConnectionString } from "../lib/helpers.js";
 import { adminMiddleware } from "../lib/session.js";
 import logger from "../lib/logger.js";
@@ -219,47 +220,31 @@ router.post("/api/backups/snapshot", adminMiddleware, async (req, res) => {
     const backupDir = path.resolve("backups");
 
     // Ensure backup directory exists
-    const { mkdir } = await import("node:fs/promises");
     await mkdir(backupDir, { recursive: true });
 
     const filePath = path.join(backupDir, filename);
 
-    // Insert backup record
     const insertResult = await getPool().query(
       `insert into truss_internal.backups (filename, status, tenant_id) values ($1, 'running', $2) returning *`,
       [filename, tenantId]
     );
     const backupId = insertResult.rows[0].id;
 
-    // Run pg_dump in background (password passed via PGPASSWORD env, never as CLI arg)
-    const url = new URL(getActiveDatabaseUrl());
-    const dumpArgs = ["-h", url.hostname, "-p", url.port || "5432", "-U", url.username, "-d", dbName, "-F", "p", "-f", filePath];
-    const env = { ...process.env, PGPASSWORD: decodeURIComponent(url.password) };
     _activeBackups++;
-    const child = spawn("pg_dump", dumpArgs, { env });
-
-    child.on("close", async (code) => {
-      _activeBackups--;
-      try {
-        if (code === 0) {
-          const { stat } = await import("node:fs/promises");
-          const fileInfo = await stat(filePath);
-          await getPool().query(
-            `update truss_internal.backups set status = 'completed', size_bytes = $1, completed_at = now() where id = $2`,
-            [fileInfo.size, backupId]
-          );
-        } else {
-          await getPool().query(`update truss_internal.backups set status = 'failed', completed_at = now() where id = $1`, [backupId]);
-        }
-      } catch {}
-    });
-
-    child.on("error", async () => {
-      _activeBackups--;
-      try {
+    runPgTool("pg_dump", customerPool, dbName, ["-F", "p", "-f", filePath])
+      .then(async () => {
+        const { size } = await stat(filePath);
+        await getPool().query(
+          `update truss_internal.backups set status = 'completed', size_bytes = $1, completed_at = now() where id = $2`,
+          [size, backupId]
+        );
+      })
+      .catch(async (error) => {
+        log.error({ err: error.message, backupId }, "backup failed");
         await getPool().query(`update truss_internal.backups set status = 'failed', completed_at = now() where id = $1`, [backupId]);
-      } catch {}
-    });
+      })
+      .catch((error) => log.error({ err: error.message, backupId }, "could not record the backup result"))
+      .finally(() => { _activeBackups--; });
 
     return res.status(202).json({ backup: insertResult.rows[0], message: "Backup started." });
   } catch (error) {
@@ -281,20 +266,31 @@ router.post("/api/backups/:id/restore", adminMiddleware, async (req, res) => {
     const backupDir = path.resolve("backups");
     const filePath = path.join(backupDir, backup.filename);
 
-    const url = new URL(getActiveDatabaseUrl());
-    const customerPool = getCustomerPool(req);
-    const dbResult = await customerPool.query(`select current_database() as db`);
-    const dbName = dbResult.rows[0].db;
-    const restoreArgs = ["-h", url.hostname, "-p", url.port || "5432", "-U", url.username, "-d", dbName, "-f", filePath];
-    const env = { ...process.env, PGPASSWORD: decodeURIComponent(url.password) };
-    const child = spawn("psql", restoreArgs, { env });
+    await access(filePath).catch(() => { throw new Error("The backup file no longer exists on this server."); });
 
-    child.on("close", (code) => {
-      // Restore is fire-and-forget from the spawn perspective
-      log.info({ filename: backup.filename, exitCode: code }, "Backup restore finished");
-    });
+    // Restore into a new branch database, so the live one is never touched.
+    const suffix = Date.now().toString(36);
+    const branchDb = `truss_restore_${suffix}`;
+    const label = `Restore of ${new Date(backup.created_at).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+    await getPool().query(`CREATE DATABASE "${branchDb}"`);
 
-    return res.status(202).json({ message: "Restore started.", backup });
+    runPgTool("psql", getPool(), branchDb, ["-X", "-q", "-v", "ON_ERROR_STOP=1", "--single-transaction", "-f", filePath])
+      .then(async () => {
+        await getPool().query(
+          `insert into truss_internal.branches (parent_db, branch_db, label, ttl_hours, tenant_id) values (current_database(), $1, $2, 0, $3)`,
+          [branchDb, label, tenantId]
+        );
+        log.info({ filename: backup.filename, branchDb }, "backup restored");
+        await writeAuditLog("dashboard", "restore", "backup", backup.id, { filename: backup.filename, branch_db: branchDb }, tenantId);
+      })
+      .catch(async (error) => {
+        log.error({ err: error.message, filename: backup.filename }, "restore failed");
+        await getPool().query(`DROP DATABASE IF EXISTS "${branchDb}"`);
+        await writeAuditLog("dashboard", "restore_failed", "backup", backup.id, { filename: backup.filename, error: error.message }, tenantId);
+      })
+      .catch((error) => log.error({ err: error.message, branchDb }, "could not finish the restore clean-up"));
+
+    return res.status(202).json({ message: `Restoring into a new branch: "${label}". It appears under Branches when it is ready.`, backup, branch_db: branchDb });
   } catch (error) {
     return res.status(500).json({ error: error.message });
   }
@@ -310,7 +306,6 @@ router.delete("/api/backups/:id", adminMiddleware, async (req, res) => {
 
     // Try to delete the file
     try {
-      const { unlink } = await import("node:fs/promises");
       await unlink(path.join(path.resolve("backups"), result.rows[0].filename));
     } catch {}
 

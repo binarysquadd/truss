@@ -2,11 +2,17 @@ FROM node:22-alpine
 
 WORKDIR /app
 
+# Backups need a pg_dump that matches the server, so each supported version is installed.
+RUN apk add --no-cache postgresql16-client postgresql17-client postgresql18-client
+
 COPY package.json ./
 RUN npm install --omit=dev && npm cache clean --force
 
 COPY src ./src
 COPY db ./db
+
+# Mount a volume here to keep backups when the container is replaced.
+RUN mkdir backups && chown node:node backups
 
 EXPOSE 8787
 

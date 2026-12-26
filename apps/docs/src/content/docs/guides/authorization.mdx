@@ -27,7 +27,7 @@ The `anon` key is safe to ship in client-side code. On its own it maps to the Po
 
 ### `authenticated` — anon key + verified JWT
 
-Pass a verified user JWT in the `Authorization: Bearer` header alongside the `anon` key. Truss promotes the request to the `authenticated` role, decodes the token, and sets the `request.jwt.claims` and `request.jwt.sub` session GUCs. Your policies read these the same way Supabase's `auth.uid()` does — for example `USING (user_id = current_setting('request.jwt.sub', true)::uuid)`. The request retains full DML, still gated by RLS.
+Pass the user's signed JWT in the `Authorization: Bearer` header alongside the `anon` key. Truss [verifies it](./api-keys/#which-tokens-are-trusted), promotes the request to the `authenticated` role, and sets the `request.jwt.claims` and `request.jwt.sub` session GUCs. Your policies read these the same way Supabase's `auth.uid()` does — for example `USING (user_id = current_setting('request.jwt.sub', true)::uuid)`. The request retains full DML, still gated by RLS.
 
 ### `service_role` — the owner key
 

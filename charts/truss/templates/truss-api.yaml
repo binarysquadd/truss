@@ -13,12 +13,22 @@ metadata:
   name: truss-api
 spec:
   replicas: 1
+  {{- if .Values.backups.persistence.enabled }}
+  # The backup volume attaches to one pod at a time.
+  strategy: { type: Recreate, rollingUpdate: null }
+  {{- end }}
   selector:
     matchLabels: { app: truss-api }
   template:
     metadata:
       labels: { app: truss-api }
     spec:
+      {{- if .Values.backups.persistence.enabled }}
+      securityContext: { fsGroup: 1000 }
+      volumes:
+        - name: backups
+          persistentVolumeClaim: { claimName: truss-backups }
+      {{- end }}
       initContainers:
         - name: wait-deps
           image: busybox:1.36
@@ -37,6 +47,9 @@ spec:
             capabilities:
               drop: ["ALL"]
           ports: [{ containerPort: 8787 }]
+          {{- if .Values.backups.persistence.enabled }}
+          volumeMounts: [{ name: backups, mountPath: /app/backups }]
+          {{- end }}
           env:
             - { name: TRUSS_SELF_HOSTED, value: "true" }
             - { name: TRUSS_AUTH_REQUIRED, value: "true" }
@@ -64,6 +77,15 @@ spec:
             - { name: KETO_WRITE_URL, value: "http://truss-keto:4467" }
             - { name: HYDRA_PUBLIC_URL, value: "http://truss-hydra:4444" }
             - { name: HYDRA_ADMIN_URL, value: "http://truss-hydra:4445" }
+            {{- with .Values.userTokens }}
+            - { name: TRUSS_JWT_JWKS_URL, value: {{ .jwksUrl | quote }} }
+            - { name: TRUSS_JWT_ISSUER, value: {{ .issuer | quote }} }
+            - { name: TRUSS_JWT_AUDIENCE, value: {{ .audience | quote }} }
+            {{- if .existingSecret }}
+            - name: TRUSS_JWT_SECRET
+              valueFrom: { secretKeyRef: { name: {{ .existingSecret }}, key: jwt-secret } }
+            {{- end }}
+            {{- end }}
             - { name: OATHKEEPER_PROXY_URL, value: "http://truss-oathkeeper:4455" }
             - { name: OATHKEEPER_ADMIN_URL, value: "http://truss-oathkeeper:4456" }
             - { name: VALKEY_HOST, value: "truss-valkey" }
@@ -86,3 +108,14 @@ spec:
           readinessProbe: { httpGet: { path: /api/health, port: 8787 }, initialDelaySeconds: 10, periodSeconds: 10 }
           livenessProbe: { httpGet: { path: /api/health, port: 8787 }, initialDelaySeconds: 30, periodSeconds: 30 }
           resources: {{- toYaml .Values.resources.medium | nindent 12 }}
+{{- if .Values.backups.persistence.enabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: truss-backups
+  annotations: { helm.sh/resource-policy: keep }
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: {{ .Values.backups.persistence.size }} } }
+{{- end }}

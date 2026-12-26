@@ -54,6 +54,20 @@ secrets:
 
 postgres:
   storage: 5Gi
+# Database backups taken from the dashboard. The volume is kept on uninstall.
+# When enabled, the API restarts briefly on upgrade because the volume attaches to one pod.
+backups:
+  persistence:
+    enabled: true
+    size: 5Gi
+# Which signed user tokens the Data API trusts (anon key + Authorization: Bearer).
+# Empty = tokens from the bundled OAuth2 server. Set jwksUrl for your own login provider, or
+# existingSecret (key: jwt-secret, 32+ characters) for HS256. issuer/audience are recommended.
+userTokens:
+  jwksUrl: ""
+  issuer: ""
+  audience: ""
+  existingSecret: ""
 rustfs:
   storage: 10Gi
   bucket: truss

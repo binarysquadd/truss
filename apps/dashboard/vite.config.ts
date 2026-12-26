@@ -68,7 +68,6 @@ export default defineConfig(({ mode }) => {
       rollupOptions: {
         output: {
           manualChunks: {
-            monaco: ["monaco-editor", "@monaco-editor/react"],
             reactflow: ["@xyflow/react"],
             phosphor: ["@phosphor-icons/react"],
           },

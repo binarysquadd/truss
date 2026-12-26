@@ -1,5 +1,5 @@
 import type { BeforeMount } from "@monaco-editor/react";
-import type * as Monaco from "monaco-editor";
+import type * as Monaco from "monaco-editor/editor/editor.api";
 
 /* Accent hex values — keep in sync with @theme in index.css
    Monaco's defineTheme API doesn't support CSS variables,

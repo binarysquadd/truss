@@ -558,6 +558,14 @@ services:
       HYDRA_PUBLIC_URL: http://hydra:4444
       HYDRA_ADMIN_URL: http://hydra:4445
 
+      # ── End-user tokens (anon key + Authorization: Bearer) ──
+      # Tokens from the bundled OAuth2 server are trusted by default. To use your own login
+      # provider, set its JWKS URL, or a shared HS256 secret of at least 32 characters.
+      TRUSS_JWT_JWKS_URL: "${TRUSS_JWT_JWKS_URL:-}"
+      TRUSS_JWT_SECRET: "${TRUSS_JWT_SECRET:-}"
+      TRUSS_JWT_ISSUER: "${TRUSS_JWT_ISSUER:-}"
+      TRUSS_JWT_AUDIENCE: "${TRUSS_JWT_AUDIENCE:-}"
+
       # ── Ory Oathkeeper (API gateway) — internal Docker DNS ──
       OATHKEEPER_PROXY_URL: http://oathkeeper:4455
       OATHKEEPER_ADMIN_URL: http://oathkeeper:4456
@@ -575,6 +583,8 @@ services:
       VALKEY_HOST: valkey
       VALKEY_PORT: "6379"
       VALKEY_PASSWORD: ${VALKEY_PASSWORD}
+    volumes:
+      - truss_backups:/app/backups
     # API port is internal — Nginx proxies /api and /v1 to it.
     expose:
       - "8787"
@@ -621,6 +631,7 @@ services:
       - "8765:8765"
 
 volumes:
+  truss_backups:
   truss_postgres_data:
   truss_rustfs_data:
   flagd_data:

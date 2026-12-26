@@ -160,7 +160,7 @@ Backup statuses:
 
 | Status | Meaning |
 |--------|---------|
-| `in_progress` | The backup is currently running |
+| `running` | The backup is currently running |
 | `completed` | The backup finished successfully |
 | `failed` | The backup encountered an error |
 
@@ -170,7 +170,7 @@ Backup statuses:
 curl -X POST http://localhost:8787/api/backups/1/restore
 ```
 
-Restore replays the backup into a **new branch database**, not the main database. This lets you inspect the restored state before deciding to switch. From the dashboard, you can browse the restored branch, verify the data, and then switch your main connection if everything looks correct.
+Restore loads the backup into a **new branch database**, so your live database is never touched. When it is ready it appears under Branches, where you can inspect it or get its connection string. The result, including any error, is recorded in the audit log.
 
 ### Point-in-Time Recovery
 

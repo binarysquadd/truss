@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { loader } from "@monaco-editor/react";
 import { registerSqlCompletion } from "./editorConfig";
 import {
   Broadcast,
@@ -403,6 +402,7 @@ function App() {
   const [backups, setBackups] = useState<Array<Record<string, any>>>([]);
   const [isBackupsLoading, setIsBackupsLoading] = useState(false);
   const [backupError, setBackupError] = useState<string | null>(null);
+  const [backupNotice, setBackupNotice] = useState<string | null>(null);
 
   // --- S7: Consumption ---
   const [consumption, setConsumption] = useState<Record<string, any> | null>(null);
@@ -1445,10 +1445,12 @@ function App() {
 
   const restoreBackup = useCallback(async (id: string) => {
     setBackupError(null);
+    setBackupNotice(null);
     try {
       const response = await apiFetch(`${apiBaseUrl}/api/backups/${id}/restore`, { method: "POST" });
       const body = await parseApiResponse(response);
       if (!response.ok) throw new Error(body.error || "Failed to start restore.");
+      setBackupNotice(body.message || null);
     } catch (err: any) {
       setBackupError(err.message);
     }
@@ -1707,7 +1709,7 @@ function App() {
   // Re-register SQL autocomplete when table metadata changes
   useEffect(() => {
     if (flattenedTables.length > 0) {
-      loader.init().then(monaco => registerSqlCompletion(monaco, flattenedTables));
+      import("./monaco").then(({ monaco }) => registerSqlCompletion(monaco, flattenedTables));
     }
   }, [flattenedTables]);
 
@@ -4655,7 +4657,7 @@ function App() {
     newProjectGenerateKeys, setNewProjectGenerateKeys,
     provisioningProgress, setProvisioningStepProgress, provisioningMessage, setProvisioningMessage,
     branches, setBranches, isBranchesLoading, setIsBranchesLoading, branchError, setBranchError,
-    backups, setBackups, isBackupsLoading, setIsBackupsLoading, backupError, setBackupError, consumption,
+    backups, setBackups, isBackupsLoading, setIsBackupsLoading, backupError, setBackupError, backupNotice, consumption,
     setConsumption, consumptionHistory, setConsumptionHistory, isConsumptionLoading, setIsConsumptionLoading,
     consumptionLive, setConsumptionLive, consumptionDays, setConsumptionDays, realtimeStatus, setRealtimeStatus,
     realtimeSubscriptions, setRealtimeSubscriptions, realtimeEvents, setRealtimeEvents, realtimeTables,

@@ -263,7 +263,7 @@ function ExtensionsView({ apiBaseUrl }: { apiBaseUrl: string }) {
 export function renderDatabaseMain(s: any): React.JSX.Element | null {
   const {
     activeTab, activeTabId, activeTableBrowserTab, activeTableBrowserTabId, allSavedQueryTags,
-    apiBaseUrl, autovacuumData, autovacuumError, backupError, backupSchedule, backups, billingRestrictions,
+    apiBaseUrl, autovacuumData, autovacuumError, backupError, backupNotice, backupSchedule, backups, billingRestrictions,
     branchError, branches, connInspector, connInspectorError, connStrPassword, connStrTab, connectSection,
     consumption, consumptionDays, consumptionHistory, consumptionLive, copiedBlock, copyText, createBackup,
     createBranch, createMigrationFile, currentConnection, databaseCatalog, databaseCatalogError,
@@ -4042,6 +4042,7 @@ export function renderDatabaseMain(s: any): React.JSX.Element | null {
             </div>
 
             {backupError && <p className="mb-3 text-xs text-red-300">{backupError}</p>}
+            {backupNotice && <p className="mb-3 text-xs text-slate-300">{backupNotice}</p>}
 
             {/* Backup Schedule */}
             <div className="mb-4 rounded border border-slate-800 bg-slate-900/40 p-4">

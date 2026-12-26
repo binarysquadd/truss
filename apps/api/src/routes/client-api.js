@@ -14,6 +14,7 @@ import { isConfigured as isCacheConfigured } from "../lib/cache.js";
 import { ListBucketsCommand, ListObjectsV2Command } from "@aws-sdk/client-s3";
 import logger from "../lib/logger.js";
 import { logSecurityEvent } from "../lib/observability.js";
+import { verifyEndUser } from "../lib/end-user-token.js";
 import { sendApiKeyNotification } from "../lib/email.js";
 
 const log = logger.child({ module: "client-api" });
@@ -26,28 +27,23 @@ export const router = express.Router();
 //   service_role        -> runs as the DB owner (this login role); bypasses non-FORCE RLS
 //   anon key + Bearer JWT -> SET ROLE authenticated + request.jwt.claims GUC (policies read it)
 //   anon key, no JWT     -> SET ROLE anon
-// MUST run inside a transaction on a DEDICATED client (SET ROLE is connection-scoped).
+// MUST run inside a transaction. SET LOCAL ends with it, so the role never leaks to the next
+// request that gets this pooled connection.
 // FAILS CLOSED: if the role switch errors (e.g. anon/authenticated not provisioned — the login
 // role lacks CREATEROLE), this throws and the caller rejects the request. It never silently
 // runs the query as the table owner, which would bypass RLS entirely.
-// NOTE: the JWT is decoded, not verified, here — signature verification is the auth layer's job.
+// Claims come only from verifyEndUser, which has checked the token's signature.
 async function applyRlsContext(client, req) {
   const keyType = req.apiKey?.keyType;
   if (keyType === "service_role") return; // owner role; bypasses non-FORCE RLS by design
 
-  const jwt = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
-  if (jwt) {
-    let payload;
-    try {
-      payload = JSON.parse(Buffer.from(jwt.split(".")[1] || "", "base64url").toString());
-    } catch {
-      throw new Error("Malformed bearer token");
-    }
-    await client.query(`SELECT set_config('request.jwt.claims', $1, true)`, [JSON.stringify(payload)]);
-    if (payload?.sub) await client.query(`SELECT set_config('request.jwt.sub', $1, true)`, [String(payload.sub)]);
-    await client.query(`SET ROLE authenticated`);
+  if (req.endUser) {
+    await client.query(`SELECT set_config('request.jwt.claims', $1, true)`, [JSON.stringify(req.endUser)]);
+    await client.query(`SELECT set_config('request.jwt.sub', $1, true)`, [String(req.endUser.sub)]);
+    await client.query(`SET LOCAL ROLE authenticated`);
   } else {
-    await client.query(`SET ROLE anon`);
+    if (req.headers.authorization) throw new Error("The user token was not verified.");
+    await client.query(`SET LOCAL ROLE anon`);
   }
 }
 
@@ -341,7 +337,7 @@ router.post("/v1/sql/transaction", apiKeyAuth, async (req, res) => {
 // ─── Client API: Auto-REST Data API (/v1/db) — PostgREST-style ───
 
 // GET /v1/db/:table — Select rows
-router.get("/v1/db/:table", apiKeyAuth, async (req, res) => {
+router.get("/v1/db/:table", apiKeyAuth, verifyEndUser, async (req, res) => {
   if (!getCustomerPool(req)) return res.status(500).json({ error: "DATABASE_URL is not set." });
   const table = req.params.table;
   if (!TABLE_NAME_RE.test(table)) return res.status(400).json({ error: "Invalid table name." });
@@ -395,7 +391,7 @@ router.get("/v1/db/:table", apiKeyAuth, async (req, res) => {
 });
 
 // POST /v1/db/:table — Insert row(s)
-router.post("/v1/db/:table", apiKeyAuth, async (req, res) => {
+router.post("/v1/db/:table", apiKeyAuth, verifyEndUser, async (req, res) => {
   if (!getCustomerPool(req)) return res.status(500).json({ error: "DATABASE_URL is not set." });
   const table = req.params.table;
   if (!TABLE_NAME_RE.test(table)) return res.status(400).json({ error: "Invalid table name." });
@@ -426,7 +422,7 @@ router.post("/v1/db/:table", apiKeyAuth, async (req, res) => {
 });
 
 // PATCH /v1/db/:table — Update rows matching filters
-router.patch("/v1/db/:table", apiKeyAuth, async (req, res) => {
+router.patch("/v1/db/:table", apiKeyAuth, verifyEndUser, async (req, res) => {
   if (!getCustomerPool(req)) return res.status(500).json({ error: "DATABASE_URL is not set." });
   const table = req.params.table;
   if (!TABLE_NAME_RE.test(table)) return res.status(400).json({ error: "Invalid table name." });
@@ -472,7 +468,7 @@ router.patch("/v1/db/:table", apiKeyAuth, async (req, res) => {
 });
 
 // DELETE /v1/db/:table — Delete rows matching filters
-router.delete("/v1/db/:table", apiKeyAuth, async (req, res) => {
+router.delete("/v1/db/:table", apiKeyAuth, verifyEndUser, async (req, res) => {
   if (!getCustomerPool(req)) return res.status(500).json({ error: "DATABASE_URL is not set." });
   const table = req.params.table;
   if (!TABLE_NAME_RE.test(table)) return res.status(400).json({ error: "Invalid table name." });
@@ -510,7 +506,7 @@ router.delete("/v1/db/:table", apiKeyAuth, async (req, res) => {
 });
 
 // POST /v1/db/rpc/:function — Call a Postgres function
-router.post("/v1/db/rpc/:function", apiKeyAuth, async (req, res) => {
+router.post("/v1/db/rpc/:function", apiKeyAuth, verifyEndUser, async (req, res) => {
   if (!getCustomerPool(req)) return res.status(500).json({ error: "DATABASE_URL is not set." });
   const funcName = req.params.function;
   if (!TABLE_NAME_RE.test(funcName)) return res.status(400).json({ error: "Invalid function name." });

@@ -19,7 +19,7 @@ Anon keys are safe to expose in client-side code. They respect PostgreSQL Row-Le
 A bare `anon` key (no `Authorization` header) maps to the Postgres `anon` role, which is **SELECT-only and default-deny**: it can only read, and only rows a matching policy allows — a table with RLS on and no policy returns nothing.
 
 When a request uses an anon key with a JWT in the Authorization header, Truss:
-1. Decodes the JWT payload
+1. Verifies the signature, expiry and `sub` claim, and answers `401` if any check fails
 2. Sets `request.jwt.claims` and `request.jwt.sub` as Postgres session config
 3. Switches to the `authenticated` role (full DML, still RLS-enforced)
 
@@ -159,7 +159,7 @@ curl -X POST http://localhost:8787/v1/sql \
 
 ### With JWT (anon key + authenticated user)
 
-When using an anon key with a JWT, include the token in the `Authorization` header. Truss extracts the claims and passes them to Postgres for RLS evaluation.
+When using an anon key with a JWT, include the token in the `Authorization` header. Truss verifies it, then passes the claims to Postgres for RLS evaluation.
 
 ```javascript
 const res = await fetch('http://localhost:8787/v1/db/messages', {
@@ -169,6 +169,21 @@ const res = await fetch('http://localhost:8787/v1/db/messages', {
   }
 });
 ```
+
+### Which tokens are trusted
+
+Tokens signed by the bundled OAuth2 server are trusted by default. To use your own login provider, set **one** key source on the API:
+
+| Setting | Meaning |
+|---|---|
+| `TRUSS_JWT_JWKS_URL` | Public keys of your provider (RS, PS, ES or EdDSA signatures) |
+| `TRUSS_JWT_SECRET` | A shared HS256 secret, at least 32 characters |
+| `TRUSS_JWT_ISSUER` | Required `iss` value |
+| `TRUSS_JWT_AUDIENCE` | Accepted `aud` values, comma-separated |
+
+In Helm these are `userTokens.jwksUrl`, `userTokens.existingSecret`, `userTokens.issuer` and `userTokens.audience`.
+
+Set the issuer and audience whenever you can. Without an audience, a token your provider issued for a *different* app is accepted too. Unsigned tokens, tokens without an expiry, and client-credentials tokens are always rejected.
 
 ### Management endpoints
 
