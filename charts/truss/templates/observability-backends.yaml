@@ -24,6 +24,8 @@ data:
 {{ .Files.Get "files/observability/otel-collector.yaml" | indent 4 }}
   prometheus.yml: |
 {{ .Files.Get "files/observability/prometheus.yml" | indent 4 }}
+  alerts.yaml: |
+{{ .Files.Get "files/observability/alerts.yaml" | indent 4 }}
   loki-config.yaml: |
 {{ .Files.Get "files/observability/loki-config.yaml" | indent 4 }}
   tempo.yaml: |
@@ -109,7 +111,7 @@ spec:
   template:
     metadata:
       labels: { app: prometheus }
-      annotations: { checksum/config: {{ .Files.Get "files/observability/prometheus.yml" | sha256sum }} }
+      annotations: { checksum/config: {{ printf "%s%s" (.Files.Get "files/observability/prometheus.yml") (.Files.Get "files/observability/alerts.yaml") | sha256sum }} }
     spec:
       containers:
         - name: prometheus
@@ -126,7 +128,7 @@ spec:
             - { name: data, mountPath: /prometheus }
       volumes:
         - name: config
-          configMap: { name: truss-otel-configs, items: [{ key: prometheus.yml, path: prometheus.yml }] }
+          configMap: { name: truss-otel-configs, items: [{ key: prometheus.yml, path: prometheus.yml }, { key: alerts.yaml, path: alerts.yaml }] }
         - { name: data, emptyDir: {} }
 ---
 # ── Loki — log store (Loki 3.x native OTLP ingest at /otlp) ──

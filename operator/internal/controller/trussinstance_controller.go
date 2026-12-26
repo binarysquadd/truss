@@ -193,15 +193,18 @@ func (r *TrussInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 	}
 
-	// Observability: Prometheus-operator objects (ServiceMonitor / PrometheusRule), created only
-	// when requested AND their CRDs exist, so a cluster without the operator is unaffected.
+	// Observability: created only when requested, and removed when switched off. Prometheus-operator
+	// objects also need their CRDs, so a cluster without that operator is unaffected.
+	if err := r.removeDisabledObservability(ctx, &ti); err != nil {
+		return ctrl.Result{}, err
+	}
 	obsObjs, err := r.desiredObservability(&ti)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	for _, o := range obsObjs {
 		gvk := o.GetObjectKind().GroupVersionKind()
-		if !r.crdPresent(gvk) {
+		if gvk.Group != "" && !r.crdPresent(gvk) {
 			log.Info("skipping observability object; CRD not installed", "kind", gvk.Kind)
 			continue
 		}

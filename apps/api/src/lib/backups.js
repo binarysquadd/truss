@@ -5,6 +5,7 @@ import { ensureInternalSchema } from "./internal.js";
 import { runPgTool } from "./pg-tools.js";
 import { ensureTenantDatabase } from "./tenant-db.js";
 import logger from "./logger.js";
+import { countBackup } from "./metrics.js";
 
 const log = logger.child({ module: "backups" });
 
@@ -63,9 +64,11 @@ export async function runBackup(backup) {
       `update truss_internal.backups set status = 'completed', size_bytes = $1, completed_at = now() where id = $2`,
       [size, backup.id]
     );
+    countBackup(true);
     return true;
   } catch (error) {
     log.error({ err: error.message, backupId: backup.id, database: backup.db_name }, "backup failed");
+    countBackup(false);
     await rm(filePath, { force: true }).catch(() => {});
     await getPool()
       .query(`update truss_internal.backups set status = 'failed', completed_at = now() where id = $1`, [backup.id])

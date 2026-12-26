@@ -1,0 +1,65 @@
+# Truss alerts. One source for the Helm chart, the operator and the bundled Compose stack.
+# Objective: 99.5% of requests succeed over 30 days, so the error budget is 0.5%.
+groups:
+  - name: truss-api.slo
+    rules:
+      - alert: TrussApiErrorBudgetBurnFast
+        expr: |
+          (
+            sum(rate(truss_http_request_duration_seconds_count{status_code=~"5.."}[1h]))
+              / sum(rate(truss_http_request_duration_seconds_count[1h])) > (14.4 * 0.005)
+          ) and (
+            sum(rate(truss_http_request_duration_seconds_count{status_code=~"5.."}[5m]))
+              / sum(rate(truss_http_request_duration_seconds_count[5m])) > (14.4 * 0.005)
+          )
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "Truss API is failing requests fast enough to spend its monthly error budget in about two days"
+      - alert: TrussApiErrorBudgetBurnSlow
+        expr: |
+          (
+            sum(rate(truss_http_request_duration_seconds_count{status_code=~"5.."}[6h]))
+              / sum(rate(truss_http_request_duration_seconds_count[6h])) > (6 * 0.005)
+          ) and (
+            sum(rate(truss_http_request_duration_seconds_count{status_code=~"5.."}[30m]))
+              / sum(rate(truss_http_request_duration_seconds_count[30m])) > (6 * 0.005)
+          )
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "Truss API is failing requests fast enough to spend its monthly error budget in about five days"
+      - alert: TrussApiHighLatencyP95
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(truss_http_request_duration_seconds_bucket[5m]))) > 0.5
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Truss API p95 latency has been above 500ms for 10 minutes"
+  - name: truss-api.health
+    rules:
+      - alert: TrussApiNoMetrics
+        expr: absent(truss_db_pool_connections)
+        for: 10m
+        labels: { severity: critical }
+        annotations:
+          summary: "No metrics from the Truss API for 10 minutes. It is down, or monitoring lost it"
+      - alert: TrussApiDbPoolSaturated
+        expr: truss_db_pool_connections{state="waiting"} > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Truss API requests are waiting for a database connection"
+      - alert: TrussBackupFailed
+        expr: sum(increase(truss_backup_runs_total{result="failed"}[1h])) > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "A Truss database backup failed in the last hour"
+      - alert: TrussWebhooksFailing
+        expr: |
+          sum(rate(truss_webhook_deliveries_total{result="failed"}[15m]))
+            / sum(rate(truss_webhook_deliveries_total[15m])) > 0.5
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "More than half of Truss webhook deliveries are failing"

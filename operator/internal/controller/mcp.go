@@ -96,20 +96,22 @@ func (r *TrussInstanceReconciler) desiredMCP(ti *appsv1alpha1.TrussInstance) ([]
 // removeMCP deletes the MCP objects this instance owns, so switching it off really closes
 // the endpoint. Objects with the same name that belong to something else are left alone.
 func (r *TrussInstanceReconciler) removeMCP(ctx context.Context, ti *appsv1alpha1.TrussInstance) error {
-	key := client.ObjectKey{Name: ti.Name + "-" + mcpComponent, Namespace: ti.Namespace}
-	for _, obj := range []client.Object{&appsv1.Deployment{}, &corev1.Service{}} {
-		if err := r.Get(ctx, key, obj); err != nil {
-			if client.IgnoreNotFound(err) != nil {
-				return err
-			}
-			continue
-		}
-		if !metav1.IsControlledBy(obj, ti) {
-			continue
-		}
-		if err := r.Delete(ctx, obj); client.IgnoreNotFound(err) != nil {
+	meta := metav1.ObjectMeta{Name: ti.Name + "-" + mcpComponent, Namespace: ti.Namespace}
+	for _, obj := range []client.Object{&appsv1.Deployment{ObjectMeta: meta}, &corev1.Service{ObjectMeta: meta}} {
+		if err := r.deleteOwned(ctx, ti, obj); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// deleteOwned deletes obj if it exists and this instance controls it.
+func (r *TrussInstanceReconciler) deleteOwned(ctx context.Context, ti *appsv1alpha1.TrussInstance, obj client.Object) error {
+	if err := r.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !metav1.IsControlledBy(obj, ti) {
+		return nil
+	}
+	return client.IgnoreNotFound(r.Delete(ctx, obj))
 }

@@ -5,6 +5,7 @@ import { ensureInternalSchema } from "./internal.js";
 import { quoteIdent } from "./helpers.js";
 import { fetchPublic } from "./ssrf.js";
 import logger from "./logger.js";
+import { countWebhook } from "./metrics.js";
 
 const log = logger.child({ module: "realtime" });
 
@@ -187,6 +188,7 @@ export async function fireWebhook(webhook, eventType, payload) {
     responseBody = e.message;
   }
   const latencyMs = Date.now() - start;
+  countWebhook(statusCode >= 200 && statusCode < 300);
   try {
     const pool = getPool();
     if (pool) {

@@ -117,10 +117,16 @@ type ObservabilitySpec struct {
 	// +optional
 	ServiceMonitor bool `json:"serviceMonitor,omitempty"`
 
-	// prometheusRule creates multi-window burn-rate SLO alerts for the api. Requires
+	// prometheusRule creates the Truss alerts (error budget, latency, health,
+	// backups, webhooks). Requires
 	// the Prometheus operator CRDs.
 	// +optional
 	PrometheusRule bool `json:"prometheusRule,omitempty"`
+
+	// grafanaDashboard creates the Truss dashboard as a ConfigMap labeled
+	// grafana_dashboard, which the Grafana sidecar loads.
+	// +optional
+	GrafanaDashboard bool `json:"grafanaDashboard,omitempty"`
 }
 
 // Components configures the Truss application tier.

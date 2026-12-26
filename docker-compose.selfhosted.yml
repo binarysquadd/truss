@@ -538,6 +538,22 @@ services:
       # OTel Collector; or point it at your own collector. Metrics (/metrics) + JSON logs are
       # always on regardless.
       OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-}"
+      # Standard OpenTelemetry settings, passed on only when set in the env file.
+      OTEL_EXPORTER_OTLP_HEADERS:
+      OTEL_EXPORTER_OTLP_PROTOCOL:
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:
+      OTEL_EXPORTER_OTLP_METRICS_ENDPOINT:
+      OTEL_EXPORTER_OTLP_LOGS_ENDPOINT:
+      OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE:
+      OTEL_TRACES_EXPORTER:
+      OTEL_METRICS_EXPORTER:
+      OTEL_LOGS_EXPORTER:
+      OTEL_TRACES_SAMPLER:
+      OTEL_TRACES_SAMPLER_ARG:
+      OTEL_RESOURCE_ATTRIBUTES:
+      OTEL_SERVICE_NAME:
+      OTEL_SDK_DISABLED:
+      LOG_LEVEL:
 
       # ── Database ──
       DATABASE_URL: postgres://truss:${DB_PASSWORD}@postgres:5432/truss?sslmode=disable

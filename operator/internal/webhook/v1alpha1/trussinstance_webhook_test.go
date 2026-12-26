@@ -63,9 +63,9 @@ func TestDefaulter_BackupSchedule(t *testing.T) {
 
 func TestDefaulter_DepModeInference(t *testing.T) {
 	cases := []struct {
-		name   string
-		in     appsv1alpha1.DepSpec
-		want   string
+		name string
+		in   appsv1alpha1.DepSpec
+		want string
 	}{
 		{"empty -> managed", appsv1alpha1.DepSpec{}, "managed"},
 		{"secret, no mode -> byo", appsv1alpha1.DepSpec{ExistingSecret: "my-pg"}, "byo"},

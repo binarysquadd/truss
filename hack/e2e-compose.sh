@@ -80,6 +80,8 @@ for _ in $(seq 1 30); do
 done
 [[ -n "$log_ok" ]] && echo "OK: logs → Loki (service_name=truss-api present)" || { echo "FAIL: no truss-api logs in Loki"; pass=0; }
 
+node hack/check-observability.mjs http://localhost:9090 http://localhost:3001 < charts/truss/dashboards/truss-api.json || pass=0
+
 say "stack status"
 docker compose "${FILES[@]}" ps --format 'table {{.Service}}\t{{.Status}}'
 [[ "$pass" == 1 ]] || { echo "E2E FAILED"; exit 1; }

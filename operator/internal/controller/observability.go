@@ -17,12 +17,26 @@ limitations under the License.
 package controller
 
 import (
+	"context"
+	_ "embed"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/yaml"
 
 	appsv1alpha1 "github.com/binarysquadd/truss/operator/api/v1alpha1"
+)
+
+// Copies of the Helm chart's files; a test keeps them identical.
+var (
+	//go:embed assets/alerts.yaml
+	alertRules []byte
+	//go:embed assets/truss-api.json
+	apiDashboard string
 )
 
 // Prometheus-operator GVKs the operator can create when asked (and when the CRDs exist).
@@ -64,32 +78,15 @@ func (r *TrussInstanceReconciler) desiredServiceMonitor(ti *appsv1alpha1.TrussIn
 }
 
 func (r *TrussInstanceReconciler) desiredPrometheusRule(ti *appsv1alpha1.TrussInstance) (*unstructured.Unstructured, error) {
-	// Multi-window burn-rate SLO alerts (99.5%/30d, 0.5% budget) on the RED error ratio.
+	var spec map[string]any
+	if err := yaml.Unmarshal(alertRules, &spec); err != nil {
+		return nil, err
+	}
 	rule := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "monitoring.coreos.com/v1",
 		"kind":       "PrometheusRule",
 		"metadata":   map[string]any{"name": ti.Name + "-api", "namespace": ti.Namespace, "labels": labelsAsAny(componentLabels(ti, "api"))},
-		"spec": map[string]any{
-			"groups": []any{map[string]any{
-				"name": "truss-api.slo",
-				"rules": []any{
-					map[string]any{
-						"alert":       "TrussApiErrorBudgetBurnFast",
-						"expr":        "(sum(rate(truss_http_request_duration_seconds_count{status_code=~\"5..\"}[1h]))/sum(rate(truss_http_request_duration_seconds_count[1h])) > (14.4*0.005)) and (sum(rate(truss_http_request_duration_seconds_count{status_code=~\"5..\"}[5m]))/sum(rate(truss_http_request_duration_seconds_count[5m])) > (14.4*0.005))",
-						"for":         "2m",
-						"labels":      map[string]any{"severity": "critical"},
-						"annotations": map[string]any{"summary": "Truss API burning error budget fast (14.4x over 1h and 5m)"},
-					},
-					map[string]any{
-						"alert":       "TrussApiErrorBudgetBurnSlow",
-						"expr":        "(sum(rate(truss_http_request_duration_seconds_count{status_code=~\"5..\"}[6h]))/sum(rate(truss_http_request_duration_seconds_count[6h])) > (6*0.005)) and (sum(rate(truss_http_request_duration_seconds_count{status_code=~\"5..\"}[30m]))/sum(rate(truss_http_request_duration_seconds_count[30m])) > (6*0.005))",
-						"for":         "15m",
-						"labels":      map[string]any{"severity": "warning"},
-						"annotations": map[string]any{"summary": "Truss API burning error budget slowly (6x over 6h and 30m)"},
-					},
-				},
-			}},
-		},
+		"spec":       spec,
 	}}
 	if err := controllerutil.SetControllerReference(ti, rule, r.Scheme); err != nil {
 		return nil, err
@@ -97,7 +94,22 @@ func (r *TrussInstanceReconciler) desiredPrometheusRule(ti *appsv1alpha1.TrussIn
 	return rule, nil
 }
 
-// desiredObservability returns the Prometheus-operator objects requested via the spec.
+// desiredDashboard is the Grafana dashboard as a ConfigMap, found by the Grafana sidecar through its label.
+func (r *TrussInstanceReconciler) desiredDashboard(ti *appsv1alpha1.TrussInstance) (*corev1.ConfigMap, error) {
+	labels := componentLabels(ti, "api")
+	labels["grafana_dashboard"] = "1"
+	cm := &corev1.ConfigMap{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+		ObjectMeta: metav1.ObjectMeta{Name: ti.Name + "-api-dashboard", Namespace: ti.Namespace, Labels: labels},
+		Data:       map[string]string{"truss-api.json": apiDashboard},
+	}
+	if err := controllerutil.SetControllerReference(ti, cm, r.Scheme); err != nil {
+		return nil, err
+	}
+	return cm, nil
+}
+
+// desiredObservability returns the monitoring objects requested via the spec.
 // The caller skips any whose CRD is absent, so this never fails on a plain cluster.
 func (r *TrussInstanceReconciler) desiredObservability(ti *appsv1alpha1.TrussInstance) ([]client.Object, error) {
 	var objs []client.Object
@@ -115,5 +127,42 @@ func (r *TrussInstanceReconciler) desiredObservability(ti *appsv1alpha1.TrussIns
 		}
 		objs = append(objs, pr)
 	}
+	if ti.Spec.Observability.GrafanaDashboard {
+		cm, err := r.desiredDashboard(ti)
+		if err != nil {
+			return nil, err
+		}
+		objs = append(objs, cm)
+	}
 	return objs, nil
+}
+
+// removeDisabledObservability deletes monitoring objects this instance owns whose switch is off.
+func (r *TrussInstanceReconciler) removeDisabledObservability(ctx context.Context, ti *appsv1alpha1.TrussInstance) error {
+	obs := ti.Spec.Observability
+	var off []client.Object
+	monitoring := func(gvk schema.GroupVersionKind) {
+		if r.crdPresent(gvk) {
+			o := &unstructured.Unstructured{}
+			o.SetGroupVersionKind(gvk)
+			o.SetName(ti.Name + "-api")
+			off = append(off, o)
+		}
+	}
+	if !obs.ServiceMonitor {
+		monitoring(serviceMonitorGVK)
+	}
+	if !obs.PrometheusRule {
+		monitoring(prometheusRuleGVK)
+	}
+	if !obs.GrafanaDashboard {
+		off = append(off, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: ti.Name + "-api-dashboard"}})
+	}
+	for _, o := range off {
+		o.SetNamespace(ti.Namespace)
+		if err := r.deleteOwned(ctx, ti, o); err != nil {
+			return err
+		}
+	}
+	return nil
 }

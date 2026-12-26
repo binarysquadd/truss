@@ -106,6 +106,15 @@ mcp:
 # Observability — all OFF by default ("instrument, don't impose"). The API always exposes
 # Prometheus metrics at /metrics and structured JSON logs to stdout regardless; these toggles
 # only add integration artifacts for clusters already running the Prometheus operator / Grafana.
+# Extra settings for the API pod.
+api:
+  # Any environment variable, such as OTEL_EXPORTER_OTLP_HEADERS from a Secret:
+  #   - name: OTEL_EXPORTER_OTLP_HEADERS
+  #     valueFrom: { secretKeyRef: { name: my-otlp, key: headers } }
+  extraEnv: []
+  # Pod annotations, for example for an agent that finds /metrics by annotation.
+  podAnnotations: {}
+
 observability:
   # OTLP endpoint for trace/metric/log export, e.g. http://otel-collector.monitoring:4318.
   # Empty = the app's OTEL push is off (it still serves /metrics for scraping). When

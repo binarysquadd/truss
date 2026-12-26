@@ -790,7 +790,7 @@ ensureInternalSchema().then(async () => {
       // Close DB pool
       const pool = getPool();
       if (pool) pool.end().catch(() => {});
-      process.exit(0);
+      Promise.resolve(globalThis.__trussTelemetryShutdown?.()).finally(() => process.exit(0));
     });
     // Close all WebSocket connections gracefully
     for (const [, clients] of realtimeChannels) {

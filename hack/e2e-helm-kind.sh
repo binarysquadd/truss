@@ -41,7 +41,7 @@ PRELOAD=(
   otel/opentelemetry-collector-contrib:0.117.0 prom/prometheus:v3.1.0
   grafana/loki:3.3.2 grafana/tempo:2.7.0 grafana/grafana:11.5.1
   postgres:16-alpine oryd/kratos:v1.2.0 oryd/keto:v0.12.0-alpha.0 oryd/hydra:v2.2.0
-  oryd/oathkeeper:v0.40.7 rustfs/rustfs:latest
+  oryd/oathkeeper:v0.40.7 rustfs/rustfs:1.0.3
   ghcr.io/open-feature/flagd:v0.11.1 valkey/valkey:8-alpine
 )
 arch_tar="$(mktemp -d)/img.tar"
@@ -100,6 +100,12 @@ for _ in $(seq 1 30); do
   sleep 3
 done
 [[ -n "$lok" ]] && echo "OK: logs → Loki" || { echo "FAIL: no truss-api logs in Loki"; pass=0; }
+
+kubectl -n "$NS" port-forward svc/prometheus 19090:9090 >/dev/null & PF1=$!
+kubectl -n "$NS" port-forward svc/grafana 13001:3000 >/dev/null & PF2=$!
+sleep 3
+node hack/check-observability.mjs http://localhost:19090 http://localhost:13001 < charts/truss/dashboards/truss-api.json || pass=0
+kill "$PF1" "$PF2" 2>/dev/null || true
 
 [[ "$pass" == 1 ]] || { echo "HELM E2E FAILED"; exit 1; }
 printf '\n\xE2\x9C\x94 HELM E2E PASSED\n'

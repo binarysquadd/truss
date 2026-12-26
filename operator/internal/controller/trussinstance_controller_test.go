@@ -207,6 +207,8 @@ var _ = Describe("TrussInstance Controller", func() {
 						OTLPEndpoint:   "http://otel-collector:4318",
 						ServiceMonitor: true, // envtest has no Prometheus CRDs → must skip gracefully
 						PrometheusRule: true,
+
+						GrafanaDashboard: true,
 					},
 				},
 			})).To(Succeed())
@@ -225,6 +227,17 @@ var _ = Describe("TrussInstance Controller", func() {
 			Expect(k8sClient.Get(ctx, rkey, ing)).To(Succeed())
 			Expect(ing.Spec.Rules[0].Host).To(Equal("res.truss.binarysquad.org"))
 			Expect(ing.Spec.Rules[0].HTTP.Paths[0].Path).To(Equal("/mcp"))
+
+			By("the Grafana dashboard is created, then removed when switched off")
+			dash := types.NamespacedName{Name: resName + "-api-dashboard", Namespace: ns}
+			Expect(k8sClient.Get(ctx, dash, &corev1.ConfigMap{})).To(Succeed())
+			live := &appsv1alpha1.TrussInstance{}
+			Expect(k8sClient.Get(ctx, rkey, live)).To(Succeed())
+			live.Spec.Observability.GrafanaDashboard = false
+			Expect(k8sClient.Update(ctx, live)).To(Succeed())
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: rkey})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(errors.IsNotFound(k8sClient.Get(ctx, dash, &corev1.ConfigMap{}))).To(BeTrue())
 
 			By("PDBs exist for both components")
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: resName + "-api", Namespace: ns}, &policyv1.PodDisruptionBudget{})).To(Succeed())

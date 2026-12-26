@@ -11,8 +11,24 @@ datasources:
     uid: loki
     access: proxy
     url: http://loki:3100
+    jsonData:
+      # A log line with a trace id links to its trace.
+      derivedFields:
+        - name: trace
+          matcherType: label
+          matcherRegex: trace_id
+          url: "$${__value.raw}"
+          datasourceUid: tempo
   - name: Tempo
     type: tempo
     uid: tempo
     access: proxy
     url: http://tempo:3200
+    jsonData:
+      # A trace links to the logs written while it ran.
+      tracesToLogsV2:
+        datasourceUid: loki
+        spanStartTimeShift: "-5m"
+        spanEndTimeShift: "5m"
+        filterByTraceID: true
+        tags: [{ key: service.name, value: service_name }]

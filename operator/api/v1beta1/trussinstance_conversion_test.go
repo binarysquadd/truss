@@ -21,8 +21,8 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
@@ -74,7 +74,7 @@ func fullyPopulated() *TrussInstance {
 				Annotations: map[string]string{"cert-manager.io/cluster-issuer": "le"},
 				TLS:         true,
 			},
-			Observability: ObservabilitySpec{OTLPEndpoint: "http://otel:4318", ServiceMonitor: true, PrometheusRule: true},
+			Observability: ObservabilitySpec{OTLPEndpoint: "http://otel:4318", ServiceMonitor: true, PrometheusRule: true, GrafanaDashboard: true},
 			Backup:        BackupSpec{Enabled: true, Schedule: "0 0 2 * * *", RetentionPolicy: "30d", DestinationPath: "s3://b/truss", EndpointURL: "http://rustfs", ExistingSecret: "store-creds"},
 		},
 		Status: TrussInstanceStatus{

@@ -24,27 +24,26 @@ services:
       # Accept remote-write from the OTel Collector (the app's metrics path).
       - "--web.enable-remote-write-receiver"
     volumes:
-      - ./selfhosted/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./charts/truss/files/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./charts/truss/files/observability/alerts.yaml:/etc/prometheus/alerts.yaml:ro
+      - prometheus_data:/prometheus
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
 
   loki:
     image: grafana/loki:3.3.2
     restart: unless-stopped
     command: ["-config.file=/etc/loki/config.yaml"]
     volumes:
-      - ./selfhosted/observability/loki-config.yaml:/etc/loki/config.yaml:ro
+      - ./charts/truss/files/observability/loki-config.yaml:/etc/loki/config.yaml:ro
       - loki_data:/loki
-
-  # (Promtail removed — logs now arrive via the app's OTLP push → collector → Loki, not
-  # by tailing container stdout, so there is one unified log path.)
 
   tempo:
     image: grafana/tempo:2.7.0
     restart: unless-stopped
     command: ["-config.file=/etc/tempo/config.yaml"]
     volumes:
-      - ./selfhosted/observability/tempo.yaml:/etc/tempo/config.yaml:ro
+      - ./charts/truss/files/observability/tempo.yaml:/etc/tempo/config.yaml:ro
       - tempo_data:/var/tempo
 
   otel-collector:
@@ -52,7 +51,7 @@ services:
     restart: unless-stopped
     command: ["--config=/etc/otelcol/config.yaml"]
     volumes:
-      - ./selfhosted/observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+      - ./charts/truss/files/observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro
     depends_on: [tempo]
 
   grafana:
@@ -63,12 +62,15 @@ services:
       GF_AUTH_ANONYMOUS_ORG_ROLE: "Admin"
       GF_AUTH_DISABLE_LOGIN_FORM: "true"
     volumes:
-      - ./selfhosted/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./selfhosted/observability/dashboards.yaml:/etc/grafana/provisioning/dashboards/dashboards.yaml:ro
+      - ./charts/truss/files/observability/grafana/datasources:/etc/grafana/provisioning/datasources:ro
       - ./charts/truss/dashboards:/var/lib/grafana/dashboards:ro
     ports:
-      - "3001:3000"
+      # No login, so only this machine can reach it. Set a login before opening it up.
+      - "127.0.0.1:3001:3000"
     depends_on: [prometheus, loki, tempo]
 
 volumes:
+  prometheus_data:
   loki_data:
   tempo_data:

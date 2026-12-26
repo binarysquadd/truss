@@ -479,6 +479,11 @@ spec:
               observability:
                 description: observability wires the deployed instance for metrics/traces/logs.
                 properties:
+                  grafanaDashboard:
+                    description: |-
+                      grafanaDashboard creates the Truss dashboard as a ConfigMap labeled
+                      grafana_dashboard, which the Grafana sidecar loads.
+                    type: boolean
                   otlpEndpoint:
                     description: |-
                       otlpEndpoint, when set, points the app's OpenTelemetry export at a collector
@@ -487,7 +492,8 @@ spec:
                     type: string
                   prometheusRule:
                     description: |-
-                      prometheusRule creates multi-window burn-rate SLO alerts for the api. Requires
+                      prometheusRule creates the Truss alerts (error budget, latency, health,
+                      backups, webhooks). Requires
                       the Prometheus operator CRDs.
                     type: boolean
                   serviceMonitor:
@@ -1143,6 +1149,11 @@ spec:
               observability:
                 description: observability wires the deployed instance for metrics/traces/logs.
                 properties:
+                  grafanaDashboard:
+                    description: |-
+                      grafanaDashboard creates the Truss dashboard as a ConfigMap labeled
+                      grafana_dashboard, which the Grafana sidecar loads.
+                    type: boolean
                   otlpEndpoint:
                     description: |-
                       otlpEndpoint, when set, points the app's OpenTelemetry export at a collector
@@ -1151,7 +1162,8 @@ spec:
                     type: string
                   prometheusRule:
                     description: |-
-                      prometheusRule creates multi-window burn-rate SLO alerts for the api. Requires
+                      prometheusRule creates the Truss alerts (error budget, latency, health,
+                      backups, webhooks). Requires
                       the Prometheus operator CRDs.
                     type: boolean
                   serviceMonitor:

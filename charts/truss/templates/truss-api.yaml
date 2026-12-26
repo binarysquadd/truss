@@ -22,6 +22,9 @@ spec:
   template:
     metadata:
       labels: { app: truss-api }
+      {{- with .Values.api.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
     spec:
       {{- if .Values.backups.persistence.enabled }}
       securityContext: { fsGroup: 1000 }
@@ -105,6 +108,9 @@ spec:
             # a random one is generated + printed to the API logs; read it with
             # `kubectl -n truss logs deploy/truss-api`. Override via secret if you want.
             - { name: TRUSS_BOOTSTRAP_ADMIN_EMAIL, value: {{ .Values.bootstrapAdminEmail | quote }} }
+            {{- with .Values.api.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           readinessProbe: { httpGet: { path: /api/health, port: 8787 }, initialDelaySeconds: 10, periodSeconds: 10 }
           livenessProbe: { httpGet: { path: /api/health, port: 8787 }, initialDelaySeconds: 30, periodSeconds: 30 }
           resources: {{- toYaml .Values.resources.medium | nindent 12 }}

@@ -82,6 +82,7 @@ spec:
     otlpEndpoint: http://otel-collector:4318
     serviceMonitor: true
     prometheusRule: true
+    grafanaDashboard: true
 EOF
 
 say "run the manager against the cluster"
@@ -112,6 +113,15 @@ if ! kubectl get prometheusrule e2e-api -n "$NS" -o yaml 2>/dev/null | grep -q T
   echo "FAIL: PrometheusRule missing or lacks the burn-rate alert"; exit 1
 fi
 echo "OK: PrometheusRule e2e-api created (burn-rate SLO alert present)"
+kubectl get configmap e2e-api-dashboard -n "$NS" >/dev/null || { echo "FAIL: Grafana dashboard not created"; exit 1; }
+kubectl patch trussinstance e2e -n "$NS" --type=merge -p '{"spec":{"observability":{"serviceMonitor":false,"prometheusRule":false,"grafanaDashboard":false}}}'
+off=""
+for _ in $(seq 1 30); do
+  if [[ -z "$(kubectl get servicemonitor,prometheusrule e2e-api -n "$NS" -o name --ignore-not-found)$(kubectl get configmap e2e-api-dashboard -n "$NS" -o name --ignore-not-found)" ]]; then off=1; break; fi
+  sleep 2
+done
+[[ -n "$off" ]] || { echo "FAIL: monitoring objects were not removed after switching them off"; exit 1; }
+echo "OK: switching monitoring off removed its objects"
 
 say "delete the TrussInstance -> owner-reference GC removes owned objects"
 kubectl delete trussinstance e2e -n "$NS" --wait=true --timeout=60s

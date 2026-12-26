@@ -5,6 +5,7 @@
  * src/otel.js, which runs via `node --import` before this module loads. Here we only create the
  * instruments and the middleware.
  *
+ *   - truss_backup_runs_total / truss_webhook_deliveries_total  outcomes, by `result`
  *   - truss_http_request_duration_seconds  RED histogram (Rate/Errors/Duration derive from it)
  *   - truss_db_pool_connections            USE gauge (Postgres pool saturation)
  *
@@ -38,6 +39,16 @@ meter
     result.observe(pool.waitingCount ?? 0, { state: "waiting" });
   });
 
+// Starting each series at zero lets alerts see the very first failure.
+function outcomeCounter(name, description) {
+  const counter = meter.createCounter(name, { description });
+  counter.add(0, { result: "success" });
+  counter.add(0, { result: "failed" });
+  return (ok) => counter.add(1, { result: ok ? "success" : "failed" });
+}
+export const countBackup = outcomeCounter("truss_backup_runs_total", "Database backups finished, by result.");
+export const countWebhook = outcomeCounter("truss_webhook_deliveries_total", "Webhook deliveries attempted, by result.");
+
 // Times every request and records duration on response finish.
 export function metricsMiddleware(req, res, next) {
   const start = process.hrtime.bigint();
@@ -56,7 +67,7 @@ export function metricsMiddleware(req, res, next) {
 export async function metricsHandler(req, res) {
   const exporter = globalThis.__trussPrometheusExporter;
   if (!exporter) {
-    res.status(503).type("text/plain").end("# metrics provider not initialized\n");
+    res.status(503).type("text/plain").end("# metrics are turned off (OTEL_SDK_DISABLED)\n");
     return;
   }
   exporter.getMetricsRequestHandler(req, res);
