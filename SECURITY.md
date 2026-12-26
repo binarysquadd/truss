@@ -18,7 +18,7 @@ Truss self-hosts a Postgres/auth/storage stack. When reporting, note that:
   write/DDL bypass is in scope.
 - Auth/authorization bypass, tenant/data isolation, SSRF, secret exposure, and RCE are in scope.
 - Misconfiguration of *your own* deployment (e.g. not setting `CORS_ALLOWED_ORIGINS`,
-  weak `ENCRYPTION_KEY`) is out of scope — see the README hardening notes.
+  weak `ENCRYPTION_KEY`) is out of scope — see [Before you go live](docs/INSTALL.md#before-you-go-live).
 
 ## Supported versions
 

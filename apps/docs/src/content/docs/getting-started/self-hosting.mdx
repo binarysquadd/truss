@@ -64,15 +64,14 @@ rather than tracking the newest.
 Bring your own secrets with `--set secrets.encryptionKey=…` (or from an external secret manager);
 any left blank are generated. Images are pinned in the chart and overridable via `images.*`. For
 production set `publicUrl` + `corsAllowedOrigins` and front it with TLS. Toggle optional components
-with their flags (e.g. `--set mcp.enabled=false`), and turn on the bundled 4-signal observability
+with their flags (e.g. `--set mcp.enabled=false`), and turn on the bundled observability
 stack (Grafana / Prometheus / Loki / Tempo) with `--set observability.backends.enabled=true`.
 
 ## Kubernetes (Operator)
 
 The operator is the declarative, fleet-friendly path: you apply a `TrussInstance` custom resource
 and a controller reconciles the whole stack to match — healing drift, reporting status conditions,
-and (optionally) emitting a `ServiceMonitor` + multi-window burn-rate SLO `PrometheusRule` for your
-Prometheus stack.
+and (optionally) adding a `ServiceMonitor`, alerts and a Grafana dashboard for your monitoring.
 
 It manages the **app tier** (API + dashboard) and, when you ask for it, the **full dependency
 stack**: managed Postgres with HA via [CloudNativePG](https://cloudnative-pg.io) (the `medium` /
@@ -110,6 +109,7 @@ spec:
   observability:
     serviceMonitor: true         # created only if the Prometheus-operator CRDs exist
     prometheusRule: true
+    grafanaDashboard: true       # versions newer than 0.4.0
     otlpEndpoint: http://otel-collector.monitoring:4318   # optional: push traces/metrics/logs
 EOF
 

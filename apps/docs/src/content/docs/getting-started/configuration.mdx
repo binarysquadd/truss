@@ -136,13 +136,19 @@ and the rest of Truss runs normally.
 
 ## Observability
 
-Metrics (`/metrics`) and structured JSON logs are always on. Tracing is opt-in. See the
-[Observability guide](../../guides/observability/) for the full setup.
+Metrics at `/metrics` and JSON logs are available from the start. Sending metrics, logs and traces to
+another system is off until you set an endpoint. The standard OpenTelemetry settings work. See the
+[Observability guide](../../guides/observability/) for steps per product.
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP/HTTP endpoint for trace export (e.g. `http://collector:4318`). Unset = tracing off. | (none) |
-| `OTEL_SERVICE_NAME` | Service name attached to spans | `truss-api` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Where to send metrics, logs and traces, e.g. `http://collector:4318` | (none) |
+| `OTEL_EXPORTER_OTLP_{METRICS,LOGS,TRACES}_ENDPOINT` | Full address for one signal, used instead of the one above | (none) |
+| `OTEL_EXPORTER_OTLP_HEADERS` | Headers to add, such as an API key | (none) |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf`, `http/json` or `grpc` | `http/protobuf` |
+| `OTEL_{METRICS,LOGS,TRACES}_EXPORTER` | `none` stops sending that signal | `otlp` when an endpoint is set |
+| `OTEL_SDK_DISABLED` | `true` turns off all telemetry, including `/metrics` | `false` |
+| `OTEL_SERVICE_NAME` | Name shown in your monitoring | `truss-api` |
 | `LOG_LEVEL` | pino log level (`debug`/`info`/`warn`/`error`) | `info` |
 
 ## Cross-Origin

@@ -1,0 +1,93 @@
+# Install Truss
+
+Three ways to run it, all from the same signed images. You do not need to clone this repository.
+
+| | Best for |
+|---|---|
+| [Docker Compose](#docker-compose) | One machine, or trying it out |
+| [Helm chart](#kubernetes-with-helm) | A Kubernetes cluster, everything included |
+| [Operator](#kubernetes-with-the-operator) | Highly available Postgres, or several installs |
+
+The [docs site](https://docs.truss.binarysquad.org/getting-started/self-hosting/) goes deeper, and
+lists [every setting](https://docs.truss.binarysquad.org/getting-started/configuration/).
+
+## Docker Compose
+
+You need Docker with Compose v2, about 4 GB of memory, and ports 3000 and 4444 free.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/binarysquadd/truss/main/install.sh | sh
+```
+
+This creates a `truss` folder, generates strong secrets in `truss/.env.selfhosted`, and starts
+everything at `http://localhost:3000`. Running it again updates the images and keeps your secrets.
+
+For day-to-day commands, backups and a reverse proxy, see
+[selfhosted/README.md](../selfhosted/README.md).
+
+## Kubernetes with Helm
+
+```bash
+helm install truss oci://ghcr.io/binarysquadd/charts/truss --version 0.4.0 \
+  -n truss --create-namespace
+
+kubectl -n truss port-forward svc/truss-dashboard 3000:8080   # http://localhost:3000
+```
+
+Secrets you leave empty are generated on the first install and kept across upgrades. For a real
+address, set `publicUrl` and `corsAllowedOrigins`, and put TLS in front. All options are in
+[charts/truss/values.yaml](../charts/truss/values.yaml).
+
+## Kubernetes with the operator
+
+You describe the install in a `TrussInstance`, and the operator keeps the cluster matching it. It
+needs [cert-manager](https://cert-manager.io), plus [CloudNativePG](https://cloudnative-pg.io) if it
+should run Postgres for you. Authentication, permissions and OAuth2 (Ory) are services you provide.
+
+```bash
+kubectl apply -f https://github.com/binarysquadd/truss/releases/download/v0.4.0/install.yaml
+kubectl create namespace truss
+kubectl apply -f - <<'EOF'
+apiVersion: apps.truss.binarysquad.org/v1beta1
+kind: TrussInstance
+metadata: { name: truss, namespace: truss }
+spec:
+  version: "0.4.0"
+  host: truss.example.com
+  scaling: { profile: small }    # small, medium or large
+  dependencies:
+    postgres: { mode: managed }  # or: { mode: byo, existingSecret: <secret with database-url> }
+EOF
+```
+
+## Your first sign-in
+
+On first start Truss creates one admin, `admin@truss.local`, and prints a random password once in
+the API logs:
+
+```bash
+docker compose -f docker-compose.selfhosted.yml logs truss-api | grep "Default admin"   # Compose
+kubectl -n truss logs deploy/truss-api | grep "Default admin"                            # Helm
+```
+
+Change it under **Settings → Account**. To choose the password yourself, set
+`TRUSS_BOOTSTRAP_ADMIN_PASSWORD` before the first start. To skip the admin and register the first
+person yourself, set `TRUSS_BOOTSTRAP_ADMIN=false`.
+
+## Monitoring (optional)
+
+Nothing is sent anywhere until you ask. You can connect what you already use, or start the included
+Grafana stack. The [observability guide](https://docs.truss.binarysquad.org/guides/observability/)
+has steps for Grafana Cloud, VictoriaMetrics, Datadog and Prometheus.
+
+## Before you go live
+
+- **Back up `ENCRYPTION_KEY`.** It protects saved connection passwords. If it is lost, they cannot
+  be recovered.
+- **Set `CORS_ALLOWED_ORIGINS`** if the console and API have different addresses. Other origins are
+  refused.
+- **Choose your admins.** Database roles, migrations, backups and authorization rules need an admin.
+  Put their identity ids in `TRUSS_ADMIN_IDENTITY_IDS`, separated by commas.
+- **Use TLS**, and set `TRUSS_PUBLIC_URL` to the public https address.
+- **Turn on scheduled backups**, copy them to another machine, and try restoring one.
+- **Set up email** (`SMTP_*`). Password recovery and verification need it.

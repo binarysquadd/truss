@@ -52,6 +52,9 @@ jobs:
             --set observability.backends.enabled=true \
             --set observability.serviceMonitor.enabled=true \
             --set observability.prometheusRule.enabled=true \
+            --set observability.grafanaDashboard.enabled=true \
+            --set "api.extraEnv[0].name=OTEL_METRICS_EXPORTER" --set "api.extraEnv[0].value=none" \
+            --set api.podAnnotations.example=on \
             --set secrets.encryptionKey=ci-encryption-key-0123456789-abcdefghij > /dev/null
 
   operator:
