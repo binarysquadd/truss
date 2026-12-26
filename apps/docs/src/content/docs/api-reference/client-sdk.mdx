@@ -154,7 +154,7 @@ const { url, headers } = await fetch(`${TRUSS_URL}/api/storage/buckets/my-bucket
   method: 'POST',
   credentials: 'include',
   headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ key: 'photos/avatar.jpg', contentType: 'image/jpeg' }),
+  body: JSON.stringify({ key: 'photos/avatar.jpg', contentType: 'image/jpeg', size: file.size }),
 }).then(r => r.json());
 
 // 2. Upload directly to S3

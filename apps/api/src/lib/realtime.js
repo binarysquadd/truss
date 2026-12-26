@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import { getPool, getActiveDatabaseUrl } from "./state.js";
 import { ensureInternalSchema } from "./internal.js";
 import { quoteIdent } from "./helpers.js";
-import { assertPublicUrl } from "./ssrf.js";
+import { fetchPublic } from "./ssrf.js";
 import logger from "./logger.js";
 
 const log = logger.child({ module: "realtime" });
@@ -178,10 +178,9 @@ export async function fireWebhook(webhook, eventType, payload) {
   let statusCode = null;
   let responseBody = "";
   try {
-    await assertPublicUrl(webhook.url);  // SSRF guard: re-check at delivery (DNS rebinding) + block internal targets
-    const resp = await fetch(webhook.url, { method: "POST", headers, body, redirect: "manual", signal: AbortSignal.timeout(10000) });
+    const resp = await fetchPublic(webhook.url, { method: "POST", headers, body, maxBytes: 4000 });
     statusCode = resp.status;
-    responseBody = (await resp.text()).slice(0, 4000);
+    responseBody = resp.text;
   } catch (e) {
     responseBody = e.message;
   }

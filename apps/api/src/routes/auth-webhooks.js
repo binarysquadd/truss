@@ -1,9 +1,8 @@
 import express from "express";
 import crypto from "node:crypto";
 import { getPool } from "../lib/state.js";
-import { fetchWithTimeout } from "../lib/helpers.js";
 import { adminMiddleware } from "../lib/session.js";
-import { assertPublicUrl } from "../lib/ssrf.js";
+import { assertPublicUrl, fetchPublic } from "../lib/ssrf.js";
 
 import logger from "../lib/logger.js";
 
@@ -80,11 +79,7 @@ router.post("/api/auth/webhooks/test", adminMiddleware, async (req, res) => {
   }
 
   try {
-    const resp = await fetchWithTimeout(url, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(payload),
-    }, 10000);
+    const resp = await fetchPublic(url, { method: "POST", headers, body: JSON.stringify(payload) });
     return res.json({ ok: true, status: resp.status });
   } catch (e) {
     return res.status(502).json({ error: e instanceof Error ? e.message : "Webhook request failed" });
@@ -119,8 +114,7 @@ export function fireAuthWebhooks(tenantId, event, payload, pool) {
 
       // SSRF guard at DELIVERY time (not just /test): a stored url could point at
       // cloud metadata / internal hosts and this fires on every auth event.
-      assertPublicUrl(hook.url)
-        .then(() => fetchWithTimeout(hook.url, { method: "POST", headers, body }, 10000))
+      fetchPublic(hook.url, { method: "POST", headers, body })
         .catch((err) => log.warn({ webhook: hook.name, url: hook.url, event, err: err?.message }, "Auth webhook delivery skipped/failed"));
     }
   }).catch((err) => log.warn({ tenantId, event, err: err?.message }, "Failed to load auth webhooks for delivery"));

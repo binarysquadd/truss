@@ -3688,7 +3688,7 @@ export const openApiBase = {
         parameters: [{ name: "name", in: "path", required: true, schema: { type: "string" } }],
         requestBody: {
           required: true,
-          content: { "application/json": { schema: { type: "object", required: ["key"], properties: { key: { type: "string" }, content_type: { type: "string" }, expires_in: { type: "integer", default: 3600 } } } } },
+          content: { "application/json": { schema: { type: "object", required: ["key", "size"], properties: { key: { type: "string" }, size: { type: "integer", description: "Exact file size in bytes, up to 100 MB" }, contentType: { type: "string" }, expiresIn: { type: "integer", default: 900, maximum: 3600 } } } } },
         },
         responses: {
           200: ok("Presigned upload URL"),
@@ -3918,7 +3918,7 @@ export const openApiBase = {
         parameters: [{ name: "name", in: "path", required: true, schema: { type: "string" } }],
         requestBody: {
           required: true,
-          content: { "application/json": { schema: { type: "object", required: ["key", "upload_id", "part_number"], properties: { key: { type: "string" }, upload_id: { type: "string" }, part_number: { type: "integer" } } } } },
+          content: { "application/json": { schema: { type: "object", required: ["key", "uploadId", "partNumber", "size"], properties: { key: { type: "string" }, uploadId: { type: "string" }, partNumber: { type: "integer" }, size: { type: "integer", description: "Exact part size in bytes" } } } } },
         },
         responses: {
           200: ok("Presigned part URL"),

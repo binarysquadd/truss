@@ -151,8 +151,19 @@ const LOGO_SVG = `<svg viewBox="0 0 32 26" width="24" height="20" fill="none" xm
   <circle cx="16" cy="22" r="2.5" fill="#9f1239"/><circle cx="30" cy="22" r="2.5" fill="#9f1239"/>
 </svg>`;
 
+const escapeHtml = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+// Template tag that escapes every value, except markup built by this same tag.
+export function html(strings, ...values) {
+  const out = strings.reduce((acc, part, i) => {
+    const v = values[i - 1];
+    return acc + (v?.isMarkup ? v : escapeHtml(v)) + part;
+  });
+  return Object.assign(new String(out), { isMarkup: true });
+}
+
 function htmlBtn(text, href) {
-  return `<a href="${href}" style="display: inline-block; padding: 12px 28px; background: #9f1239; color: #ffffff; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; margin: 8px 0;">${text}</a>`;
+  return html`<a href="${href}" style="display: inline-block; padding: 12px 28px; background: #9f1239; color: #ffffff; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; margin: 8px 0;">${text}</a>`;
 }
 
 function htmlWrap(inner) {
@@ -200,14 +211,14 @@ export async function sendBillingAlert({ to, tenantEmail, planName, metric, curr
     SIG_TEXT,
   ].join("\n");
 
-  const html = htmlWrap(`
+  const markup = htmlWrap(html`
     <p>Hey ${name},</p>
     <p>Just a heads up \u2014 your <strong>${metric}</strong> usage hit <strong>${pct}%</strong> of your <strong>${planName}</strong> limit.</p>
     <p>Current: <strong>${currentValue}</strong><br>Limit: <strong>${limitValue}</strong></p>
     <p>Not urgent yet, but worth keeping an eye on. You can add a booster ($5/mo) or upgrade your plan if you need more room.</p>
   `);
 
-  return sendEmail({ to, subject, text, html });
+  return sendEmail({ to, subject, text, html: markup });
 }
 
 export async function sendWelcomeEmail({ to, displayName }) {
@@ -225,13 +236,13 @@ export async function sendWelcomeEmail({ to, displayName }) {
     SIG_TEXT,
   ].join("\n");
 
-  const html = htmlWrap(`
+  const markup = htmlWrap(html`
     <p>Hey ${name},</p>
     <p>Thanks for setting up Truss. You've got the full stack running \u2014 database, auth, storage, permissions, the works.</p>
     <p>If you hit any snags, just reply here.</p>
   `);
 
-  return sendEmail({ to, subject, text, html });
+  return sendEmail({ to, subject, text, html: markup });
 }
 
 export async function sendInviteEmail({ to, orgName, inviterName, inviteToken }) {
@@ -251,7 +262,7 @@ export async function sendInviteEmail({ to, orgName, inviterName, inviteToken })
     SIG_TEXT,
   ].join("\n");
 
-  const html = htmlWrap(`
+  const markup = htmlWrap(html`
     <p>Hey,</p>
     <p>${inviter} wants you on <strong>${orgName}</strong> in Truss.</p>
     <p>Your invite token:</p>
@@ -259,7 +270,7 @@ export async function sendInviteEmail({ to, orgName, inviterName, inviteToken })
     <p>Log in and accept to join the team.</p>
   `);
 
-  return sendEmail({ to, subject, text, html });
+  return sendEmail({ to, subject, text, html: markup });
 }
 
 // ─── Trial lifecycle ───
@@ -285,7 +296,7 @@ export async function sendTrialWelcome({ to, displayName, daysLeft = 14, dashboa
     SIG_TEXT,
   ].join("\n");
 
-  const html = htmlWrap(`
+  const markup = htmlWrap(html`
     <p>Hey ${name},</p>
     <p>Your 14-day trial is live. Full access, every feature, no credit card.</p>
     <p>Your dashboard is ready \u2014 database, auth, storage, permissions, realtime, feature flags, and everything else. All connected, all yours.</p>
@@ -298,7 +309,7 @@ export async function sendTrialWelcome({ to, displayName, daysLeft = 14, dashboa
     <p style="color: #64748b; font-size: 13px; text-align: center;">${daysLeft} days remaining on your trial</p>
   `);
 
-  return sendEmail({ to, subject, text, html });
+  return sendEmail({ to, subject, text, html: markup });
 }
 
 export async function sendTrialMidpoint({ to, displayName, daysLeft = 7 }) {
@@ -321,7 +332,7 @@ export async function sendTrialMidpoint({ to, displayName, daysLeft = 7 }) {
     SIG_TEXT,
   ].join("\n");
 
-  const html = htmlWrap(`
+  const markup = htmlWrap(html`
     <p>Hey ${name},</p>
     <p>You're a week into your trial. Quick question: have you connected your app yet?</p>
     <p>If not, here's what most people do first:</p>
@@ -333,7 +344,7 @@ export async function sendTrialMidpoint({ to, displayName, daysLeft = 7 }) {
     <p>If something's confusing or broken, tell me. I'd rather fix it now than lose you.</p>
   `);
 
-  return sendEmail({ to, subject, text, html });
+  return sendEmail({ to, subject, text, html: markup });
 }
 
 export async function sendTrialUrgent({ to, displayName, daysLeft = 2 }) {
@@ -353,14 +364,14 @@ export async function sendTrialUrgent({ to, displayName, daysLeft = 2 }) {
     SIG_TEXT,
   ].join("\n");
 
-  const html = htmlWrap(`
+  const markup = htmlWrap(html`
     <p>Hey ${name},</p>
     <p>Quick note \u2014 your trial wraps up in <strong>${daysLeft} day${daysLeft !== 1 ? "s" : ""}</strong>.</p>
     <p>After that, your data stays safe (I don't delete anything), but writes get paused until you pick a plan.</p>
     <p>Plans start at $9/month. If the price doesn't work for your situation, reply and tell me \u2014 I'm flexible for early users.</p>
   `);
 
-  return sendEmail({ to, subject, text, html });
+  return sendEmail({ to, subject, text, html: markup });
 }
 
 export async function sendTrialExpired({ to, displayName, billingUrl = "" }) {
@@ -384,16 +395,16 @@ export async function sendTrialExpired({ to, displayName, billingUrl = "" }) {
     SIG_TEXT,
   ].join("\n");
 
-  const html = htmlWrap(`
+  const markup = htmlWrap(html`
     <p>Hey ${name},</p>
     <p>Your 14-day trial wrapped up. Nothing's been deleted \u2014 your database, files, and settings are all still there.</p>
     <p>You just can't write new data until you upgrade.</p>
-    <p>Plans start at $9/month${billingUrl ? `: <a href="${billingUrl}" style="color: #9f1239;">pick a plan</a>` : ""}.</p>
+    <p>Plans start at $9/month${billingUrl ? html`: <a href="${billingUrl}" style="color: #9f1239;">pick a plan</a>` : ""}.</p>
     <p>If you decided Truss isn't for you, no worries. Your data stays for 90 days in case you change your mind.</p>
     <p>If there's something I could've done better, I'd genuinely love to hear it.</p>
   `);
 
-  return sendEmail({ to, subject, text, html });
+  return sendEmail({ to, subject, text, html: markup });
 }
 
 // ─── Security notifications ───
@@ -411,13 +422,13 @@ export async function sendPasswordResetByAdmin({ to, displayName }) {
     SIG_TEXT,
   ].join("\n");
 
-  const html = htmlWrap(`
+  const markup = htmlWrap(html`
     <p>Hey ${name},</p>
     <p>An admin reset your password. You'll need to set a new one on your next login.</p>
     <p>If you didn't expect this, reply to this email immediately.</p>
   `);
 
-  return sendEmail({ to, subject, text, html });
+  return sendEmail({ to, subject, text, html: markup });
 }
 
 export async function sendAccountBanned({ to, displayName }) {
@@ -433,13 +444,13 @@ export async function sendAccountBanned({ to, displayName }) {
     SIG_TEXT,
   ].join("\n");
 
-  const html = htmlWrap(`
+  const markup = htmlWrap(html`
     <p>Hey ${name},</p>
     <p>Your Truss account has been suspended by an administrator.</p>
     <p>If you think this is a mistake, reply to this email and I'll look into it.</p>
   `);
 
-  return sendEmail({ to, subject, text, html });
+  return sendEmail({ to, subject, text, html: markup });
 }
 
 export async function sendSessionsRevoked({ to, displayName }) {
@@ -455,13 +466,13 @@ export async function sendSessionsRevoked({ to, displayName }) {
     SIG_TEXT,
   ].join("\n");
 
-  const html = htmlWrap(`
+  const markup = htmlWrap(html`
     <p>Hey ${name},</p>
     <p>All your active sessions were just revoked \u2014 you'll need to log in again on all devices.</p>
     <p>If this wasn't you, reply to this email right away.</p>
   `);
 
-  return sendEmail({ to, subject, text, html });
+  return sendEmail({ to, subject, text, html: markup });
 }
 
 export async function sendPaymentFailed({ to, displayName, graceDays = 7 }) {
@@ -483,7 +494,7 @@ export async function sendPaymentFailed({ to, displayName, graceDays = 7 }) {
     SIG_TEXT,
   ].join("\n");
 
-  const html = htmlWrap(`
+  const markup = htmlWrap(html`
     <p>Hey ${name},</p>
     <p>Your latest payment didn't go through.</p>
     <p>You've got <strong>${graceDays} days</strong> to update your card before writes get paused.</p>
@@ -491,7 +502,7 @@ export async function sendPaymentFailed({ to, displayName, graceDays = 7 }) {
     <p>If there's an issue with the charge, just reply here.</p>
   `);
 
-  return sendEmail({ to, subject, text, html });
+  return sendEmail({ to, subject, text, html: markup });
 }
 
 export async function sendGraceExpiring({ to, displayName, daysLeft = 2 }) {
@@ -511,14 +522,14 @@ export async function sendGraceExpiring({ to, displayName, daysLeft = 2 }) {
     SIG_TEXT,
   ].join("\n");
 
-  const html = htmlWrap(`
+  const markup = htmlWrap(html`
     <p>Hey ${name},</p>
     <p>Just a reminder \u2014 your grace period runs out in <strong>${daysLeft} day${daysLeft !== 1 ? "s" : ""}</strong>.</p>
     <p>After that, your plan downgrades and writes get paused.</p>
     <p>Update your card in <a href="#" style="color: #9f1239;">Settings > Billing</a> to keep things running.</p>
   `);
 
-  return sendEmail({ to, subject, text, html });
+  return sendEmail({ to, subject, text, html: markup });
 }
 
 export async function sendPlanChanged(to, name, newPlan) {
@@ -535,13 +546,13 @@ export async function sendPlanChanged(to, name, newPlan) {
     SIG_TEXT,
   ].join("\n");
 
-  const html = htmlWrap(`
+  const markup = htmlWrap(html`
     <p>Hey ${name || "there"},</p>
     <p>Your Truss plan has been changed to <strong>${newPlan}</strong>. Your new limits are now active.</p>
     <p>You can review your plan details in the <a href="${DASHBOARD_URL}" style="color: #9f1239;">billing dashboard</a>.</p>
   `);
 
-  return sendEmail({ to, subject, text, html });
+  return sendEmail({ to, subject, text, html: markup });
 }
 
 export async function sendPaymentConfirmation(to, name, amountCents) {
@@ -559,13 +570,13 @@ export async function sendPaymentConfirmation(to, name, amountCents) {
     SIG_TEXT,
   ].join("\n");
 
-  const html = htmlWrap(`
+  const markup = htmlWrap(html`
     <p>Hey ${name || "there"},</p>
     <p>We received your payment of <strong>$${amount}</strong>. Thank you for using Truss!</p>
     <p>View your invoices in the <a href="${DASHBOARD_URL}" style="color: #9f1239;">billing dashboard</a>.</p>
   `);
 
-  return sendEmail({ to, subject, text, html });
+  return sendEmail({ to, subject, text, html: markup });
 }
 
 export async function sendApiKeyNotification({ to, displayName, action, keyLabel, keyPrefix }) {
@@ -585,11 +596,11 @@ export async function sendApiKeyNotification({ to, displayName, action, keyLabel
     SIG_TEXT,
   ].join("\n");
 
-  const html = htmlWrap(`
+  const markup = htmlWrap(html`
     <p>Hey ${name},</p>
     <p>An API key was <strong>${verb}</strong> on your account: <strong>${label}</strong>${keyPrefix ? ` (${keyPrefix}...)` : ""}.</p>
     <p>If this wasn't you, check your account security and reply to this email.</p>
   `);
 
-  return sendEmail({ to, subject, text, html });
+  return sendEmail({ to, subject, text, html: markup });
 }

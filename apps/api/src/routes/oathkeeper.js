@@ -2,7 +2,7 @@ import express from "express";
 import { OATHKEEPER_ADMIN_URL, OATHKEEPER_ADMIN_TOKEN, OATHKEEPER_PROXY_URL, getPool } from "../lib/state.js";
 import { oathkeeperAdminRequest } from "../lib/oathkeeper.js";
 import { ensureInternalSchema } from "../lib/internal.js";
-import { assertPublicUrl } from "../lib/ssrf.js";
+import { assertPublicUrl, fetchPublic } from "../lib/ssrf.js";
 import { adminMiddleware } from "../lib/session.js";
 import logger from "../lib/logger.js";
 
@@ -219,24 +219,12 @@ router.post("/api/oathkeeper/judge", adminMiddleware, async (req, res) => {
   if (!url) return res.status(400).json({ error: "url is required." });
   try { await assertPublicUrl(url); } catch (e) { return res.status(400).json({ error: e.message }); }
   try {
-    const r = await fetch(url, {
-      method: method || "GET",
-      redirect: "manual",
-      headers: {
-        ...(customHeaders || {}),
-      },
-    });
-    const status = r.status;
-    const responseHeaders = {};
-    r.headers.forEach((v, k) => { responseHeaders[k] = v; });
-    let body;
-    const ct = r.headers.get("content-type") || "";
-    if (ct.includes("application/json")) {
-      body = await r.json().catch(() => null);
-    } else {
-      body = await r.text().catch(() => "");
+    const r = await fetchPublic(url, { method: method || "GET", headers: customHeaders || {} });
+    let body = r.text;
+    if ((r.headers["content-type"] || "").includes("application/json")) {
+      try { body = JSON.parse(r.text); } catch { body = null; }
     }
-    return res.json({ status, headers: responseHeaders, body });
+    return res.json({ status: r.status, headers: r.headers, body });
   } catch (e) {
     return res.status(502).json({ error: e instanceof Error ? e.message : "Request failed." });
   }

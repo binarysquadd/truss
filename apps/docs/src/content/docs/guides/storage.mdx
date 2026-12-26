@@ -68,7 +68,7 @@ The recommended upload flow: get a presigned URL from the API, then upload direc
 # 1. Get presigned upload URL
 curl -X POST http://localhost:8787/api/storage/buckets/my-bucket/objects/presign-upload \
   -H "Content-Type: application/json" \
-  -d '{"key": "images/photo.jpg", "contentType": "image/jpeg"}'
+  -d '{"key": "images/photo.jpg", "contentType": "image/jpeg", "size": 48213}'
 
 # 2. Upload directly to the returned URL
 curl -X PUT "$PRESIGNED_URL" \
@@ -81,7 +81,7 @@ curl -X PUT "$PRESIGNED_URL" \
 const { url, headers } = await fetch('/api/storage/buckets/my-bucket/objects/presign-upload', {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ key: 'images/photo.jpg', contentType: 'image/jpeg' })
+  body: JSON.stringify({ key: 'images/photo.jpg', contentType: 'image/jpeg', size: file.size })
 }).then(r => r.json());
 
 await fetch(url, {
@@ -90,6 +90,8 @@ await fetch(url, {
   body: file // File object from input
 });
 ```
+
+`size` is the exact file size in bytes and is required. It is signed into the URL, so storage rejects an upload of any other length. A single upload can be up to 100 MB; larger files use a multipart upload, up to `STORAGE_MAX_OBJECT_MB` (default 5120). Presigned URLs last at most one hour.
 
 ### Download via presigned URL
 

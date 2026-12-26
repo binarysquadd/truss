@@ -3435,7 +3435,7 @@ function App() {
           const presignRes = await apiFetch(`${apiBaseUrl}/api/storage/buckets/${bucket}/objects/multipart/presign-part`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ key, uploadId, partNumber: i + 1 }),
+            body: JSON.stringify({ key, uploadId, partNumber: i + 1, size: blob.size }),
           });
           const presignBody = await parseApiResponse(presignRes);
           if (!presignRes.ok) throw new Error(presignBody.error || `Failed to presign part ${i + 1}.`);
@@ -3463,6 +3463,7 @@ function App() {
             body: JSON.stringify({
               key,
               contentType: uploadFile.type || "application/octet-stream",
+              size: uploadFile.size,
               expiresIn: 900,
             }),
           }
