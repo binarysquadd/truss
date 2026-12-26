@@ -55,8 +55,9 @@ func (src *TrussInstance) ConvertTo(dstRaw conversion.Hub) error {
 		},
 		Scaling: v1alpha1.Scaling(s.Scaling),
 		Resilience: v1alpha1.Resilience{
-			PDB:            v1alpha1.PDBSpec(s.Resilience.PDB),
-			TopologySpread: s.Resilience.TopologySpread,
+			PDB:                v1alpha1.PDBSpec(s.Resilience.PDB),
+			TopologySpread:     s.Resilience.TopologySpread,
+			DatabaseDurability: s.Resilience.DatabaseDurability,
 		},
 		Ingress:       v1alpha1.IngressSpec(s.Ingress),
 		Observability: v1alpha1.ObservabilitySpec(s.Observability),
@@ -72,6 +73,7 @@ func (src *TrussInstance) ConvertTo(dstRaw conversion.Hub) error {
 			Dashboard: v1alpha1.ComponentStatus(src.Status.ComponentStatus.Dashboard),
 			MCP:       (*v1alpha1.ComponentStatus)(src.Status.ComponentStatus.MCP),
 		},
+		Database: databaseToHub(src.Status.Database),
 	}
 	return nil
 }
@@ -103,8 +105,9 @@ func (dst *TrussInstance) ConvertFrom(srcRaw conversion.Hub) error {
 		},
 		Scaling: Scaling(s.Scaling),
 		Resilience: Resilience{
-			PDB:            PDBSpec(s.Resilience.PDB),
-			TopologySpread: s.Resilience.TopologySpread,
+			PDB:                PDBSpec(s.Resilience.PDB),
+			TopologySpread:     s.Resilience.TopologySpread,
+			DatabaseDurability: s.Resilience.DatabaseDurability,
 		},
 		Ingress:       IngressSpec(s.Ingress),
 		Observability: ObservabilitySpec(s.Observability),
@@ -120,6 +123,27 @@ func (dst *TrussInstance) ConvertFrom(srcRaw conversion.Hub) error {
 			Dashboard: ComponentStatus(src.Status.ComponentStatus.Dashboard),
 			MCP:       (*ComponentStatus)(src.Status.ComponentStatus.MCP),
 		},
+		Database: databaseToSpoke(src.Status.Database),
 	}
 	return nil
+}
+
+func databaseToHub(d *DatabaseStatus) *v1alpha1.DatabaseStatus {
+	if d == nil {
+		return nil
+	}
+	return &v1alpha1.DatabaseStatus{
+		Primary: d.Primary, Timeline: d.Timeline, Ready: d.Ready, Desired: d.Desired,
+		Transition: d.Transition, LastChange: (*v1alpha1.DatabaseChange)(d.LastChange),
+	}
+}
+
+func databaseToSpoke(d *v1alpha1.DatabaseStatus) *DatabaseStatus {
+	if d == nil {
+		return nil
+	}
+	return &DatabaseStatus{
+		Primary: d.Primary, Timeline: d.Timeline, Ready: d.Ready, Desired: d.Desired,
+		Transition: d.Transition, LastChange: (*DatabaseChange)(d.LastChange),
+	}
 }

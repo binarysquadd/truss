@@ -35,6 +35,10 @@ import (
 // in the cluster is the only coupling.
 var cnpgClusterGVK = schema.GroupVersionKind{Group: "postgresql.cnpg.io", Version: "v1", Kind: "Cluster"}
 
+// managedPGImage is what new clusters run. It includes pgvector. Its major version must not
+// be newer than pg_dump in the API image (apps/api/Dockerfile), or backups fail.
+const managedPGImage = "ghcr.io/cloudnative-pg/postgresql:18-standard-trixie"
+
 // cnpgClusterName is the CNPG Cluster the operator owns for ti.
 func cnpgClusterName(ti *appsv1alpha1.TrussInstance) string { return ti.Name + "-pg" }
 
@@ -74,9 +78,18 @@ func (r *TrussInstanceReconciler) desiredManagedPostgres(ti *appsv1alpha1.TrussI
 				"owner":    "truss",
 				// Let the app role create the per-tenant RLS roles (anon/authenticated).
 				// postInitSQL runs once, as superuser, right after initdb.
-				"postInitSQL": []any{`ALTER ROLE "truss" CREATEROLE`},
+				// CREATEDB is for the database per organization, branches and restores.
+				"postInitSQL": []any{`ALTER ROLE "truss" CREATEROLE CREATEDB`},
+				// Only a superuser can add pgvector, so put it where new databases copy from.
+				"postInitTemplateSQL":    []any{`CREATE EXTENSION IF NOT EXISTS vector`},
+				"postInitApplicationSQL": []any{`CREATE EXTENSION IF NOT EXISTS vector`},
 			},
 		},
+	}
+	if instances > 1 && ti.Spec.Resilience.DatabaseDurability != "fast" {
+		spec["postgresql"] = map[string]any{"synchronous": map[string]any{
+			"method": "any", "number": int64(1), "dataDurability": "required", "failoverQuorum": true,
+		}}
 	}
 	// Backups/PITR: wire CNPG's object-store archive (WAL + base backups). This
 	// enables point-in-time recovery; the ScheduledBackup (applied separately) drives
@@ -159,6 +172,25 @@ func (r *TrussInstanceReconciler) ensureManagedPostgres(ctx context.Context, ti 
 	if err != nil {
 		return depResult{}, err
 	}
+	// Pin the version of a new cluster. An existing one keeps its image and first-start setup.
+	image := managedPGImage
+	existing := &unstructured.Unstructured{}
+	existing.SetGroupVersionKind(cnpgClusterGVK)
+	if err := r.Get(ctx, client.ObjectKeyFromObject(obj), existing); err == nil {
+		image, _, _ = unstructured.NestedString(existing.Object, "spec", "imageName")
+		if bootstrap, ok, _ := unstructured.NestedMap(existing.Object, "spec", "bootstrap"); ok {
+			if err := unstructured.SetNestedMap(obj.Object, bootstrap, "spec", "bootstrap"); err != nil {
+				return depResult{}, err
+			}
+		}
+	} else if !apierrors.IsNotFound(err) {
+		return depResult{}, err
+	}
+	if image != "" {
+		if err := unstructured.SetNestedField(obj.Object, image, "spec", "imageName"); err != nil {
+			return depResult{}, err
+		}
+	}
 	if err := r.applySSA(ctx, obj); err != nil {
 		return depResult{}, err
 	}
@@ -180,8 +212,8 @@ func (r *TrussInstanceReconciler) ensureManagedPostgres(ctx context.Context, ti 
 		}
 	}
 
-	// Gate on the cluster reaching a healthy state. CNPG reports .status.readyInstances
-	// against .spec.instances; treat the cluster as ready when every desired instance is.
+	// The first time, wait for every instance. After that one is enough: losing a replica
+	// must not stop the operator from repairing and upgrading everything else.
 	live := &unstructured.Unstructured{}
 	live.SetGroupVersionKind(cnpgClusterGVK)
 	if err := r.Get(ctx, client.ObjectKeyFromObject(obj), live); err != nil {
@@ -190,9 +222,9 @@ func (r *TrussInstanceReconciler) ensureManagedPostgres(ctx context.Context, ti 
 		}
 		return depResult{}, err
 	}
-	desired, _, _ := unstructured.NestedInt64(live.Object, "spec", "instances")
-	ready, _, _ := unstructured.NestedInt64(live.Object, "status", "readyInstances")
-	if desired == 0 || ready < desired {
+	firstTime := !observeDatabase(ti, live, r.event)
+	db := ti.Status.Database
+	if db.Desired == 0 || db.Ready == 0 || (firstTime && db.Ready < db.Desired) {
 		phase, _, _ := unstructured.NestedString(live.Object, "status", "phase")
 		return depResult{reason: "PostgresProvisioning", msg: "managed postgres not healthy yet: " + phase}, nil
 	}

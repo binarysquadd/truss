@@ -32,6 +32,17 @@ var reconcileTotal = prometheus.NewCounterVec(
 	[]string{"result"},
 )
 
+var (
+	databaseInstances = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "truss_operator_database_instances",
+		Help: "Managed Postgres instances by state (desired|ready).",
+	}, []string{"namespace", "name", "state"})
+	databasePrimaryChanges = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "truss_operator_database_primary_changes_total",
+		Help: "Changes of the managed Postgres primary by kind (Failover|Switchover|Unknown).",
+	}, []string{"namespace", "name", "kind"})
+)
+
 func init() {
-	metrics.Registry.MustRegister(reconcileTotal)
+	metrics.Registry.MustRegister(reconcileTotal, databaseInstances, databasePrimaryChanges)
 }

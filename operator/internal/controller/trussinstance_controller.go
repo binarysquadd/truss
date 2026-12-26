@@ -26,6 +26,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -236,6 +237,9 @@ func (r *TrussInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 	if fullyReady {
 		ti.Status.Phase = phaseReady
+		if db := ti.Status.Database; db != nil && db.Ready < db.Desired {
+			ti.Status.Phase = phaseDegraded
+		}
 		if setCondition(&ti, condReady, metav1.ConditionTrue, "AllComponentsReady", "all components have their desired replicas ready") {
 			r.event(&ti, corev1.EventTypeNormal, "Ready", "all components are ready")
 		}
@@ -254,6 +258,10 @@ func (r *TrussInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		// Re-check readiness until pods come up; watches also re-trigger us.
 		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 	}
+	if ti.Status.Database != nil {
+		// Notice a failover even when CloudNativePG was installed after this operator started.
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+	}
 	return ctrl.Result{}, nil
 }
 
@@ -261,13 +269,18 @@ func (r *TrussInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 // Owns() makes the controller re-reconcile when an owned Deployment/Service
 // changes, so if someone edits or deletes them, the operator heals them back.
 func (r *TrussInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&appsv1alpha1.TrussInstance{}).
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
 		Owns(&networkingv1.Ingress{}).
 		Owns(&policyv1.PodDisruptionBudget{}).
 		Owns(&batchv1.Job{}).
-		Named("trussinstance").
-		Complete(r)
+		Named("trussinstance")
+	if r.crdPresent(cnpgClusterGVK) {
+		cluster := &unstructured.Unstructured{}
+		cluster.SetGroupVersionKind(cnpgClusterGVK)
+		b = b.Owns(cluster)
+	}
+	return b.Complete(r)
 }

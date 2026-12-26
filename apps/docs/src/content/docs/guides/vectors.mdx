@@ -3,6 +3,12 @@ title: Vectors
 description: pgvector similarity search and embedding storage.
 ---
 
+:::caution[Needs a Postgres with pgvector]
+The Postgres in the Docker Compose file and the Helm chart does not include pgvector yet. To use
+vectors, connect Truss to a Postgres that has it. Most managed services do, and so do new databases
+created by the Truss operator in versions after 0.4.0.
+:::
+
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 Truss includes built-in support for pgvector — the PostgreSQL extension for vector similarity search. Store embeddings, create indexes, and run similarity queries from the dashboard or API.

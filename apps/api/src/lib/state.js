@@ -61,6 +61,9 @@ export const MIGRATIONS_DIR = path.resolve(path.dirname(fileURLToPath(import.met
 
 // ─── Mutable singletons ───
 
+// Without a connection timeout, a request waits minutes for a database server that vanished.
+const POOL_OPTIONS = { query_timeout: QUERY_TIMEOUT_MS, statement_timeout: QUERY_TIMEOUT_MS, connectionTimeoutMillis: QUERY_TIMEOUT_MS, keepAlive: true, max: 20 };
+
 // node-postgres emits 'error' on a pool when an idle backend dies (e.g. Postgres terminates it on DROP DATABASE); without a listener the process crashes.
 function withPoolErrorHandler(pool) {
   pool.on("error", (err) => logger.warn({ module: "pg-pool", err: err.message }, "idle pool client error (recovered)"));
@@ -68,7 +71,7 @@ function withPoolErrorHandler(pool) {
 }
 
 let _pool = DATABASE_URL
-  ? withPoolErrorHandler(new Pool({ connectionString: DATABASE_URL, query_timeout: QUERY_TIMEOUT_MS, statement_timeout: QUERY_TIMEOUT_MS, max: 20 }))
+  ? withPoolErrorHandler(new Pool({ connectionString: DATABASE_URL, ...POOL_OPTIONS }))
   : null;
 let _activeDatabaseUrl = DATABASE_URL;
 let _s3Client = null;
@@ -81,7 +84,7 @@ export function getS3ClientInstance() { return _s3Client; }
 export function setS3ClientInstance(c) { _s3Client = c; }
 
 export function buildPool(connectionString) {
-  return withPoolErrorHandler(new Pool({ connectionString, query_timeout: QUERY_TIMEOUT_MS, statement_timeout: QUERY_TIMEOUT_MS, max: 20 }));
+  return withPoolErrorHandler(new Pool({ connectionString, ...POOL_OPTIONS }));
 }
 
 // Database connection pools — tenant DBs + branch DBs (LRU-bounded)

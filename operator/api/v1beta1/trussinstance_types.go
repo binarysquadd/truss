@@ -290,6 +290,15 @@ type Resilience struct {
 	// pod anti-affinity to the app-tier pods.
 	// +optional
 	TopologySpread bool `json:"topologySpread,omitempty"`
+
+	// databaseDurability decides what a managed Postgres with replicas does when it
+	// must choose. "safe" confirms a write only once a replica has it, and promotes
+	// only a replica that is known to have every confirmed write. "fast" does not wait,
+	// so a failover can lose the last writes. No effect on a single instance.
+	// +kubebuilder:validation:Enum=safe;fast
+	// +kubebuilder:default=safe
+	// +optional
+	DatabaseDurability string `json:"databaseDurability,omitempty"`
 }
 
 // IngressSpec configures an Ingress fronting Truss.
@@ -330,10 +339,40 @@ type ComponentStatuses struct {
 	MCP *ComponentStatus `json:"mcp,omitempty"`
 }
 
+// DatabaseStatus describes the managed Postgres cluster.
+type DatabaseStatus struct {
+	// primary is the instance accepting writes.
+	// +optional
+	Primary string `json:"primary,omitempty"`
+	// timeline is the Postgres timeline. It goes up by one at every promotion, so
+	// of two instances that claim to be primary, the higher one is right.
+	// +optional
+	Timeline int64 `json:"timeline,omitempty"`
+	// +optional
+	Ready int64 `json:"ready"`
+	// +optional
+	Desired int64 `json:"desired"`
+	// transition is set while the primary is changing: Failover or Switchover.
+	// +optional
+	Transition string `json:"transition,omitempty"`
+	// lastChange describes the most recent change of primary.
+	// +optional
+	LastChange *DatabaseChange `json:"lastChange,omitempty"`
+}
+
+// DatabaseChange records one change of primary.
+type DatabaseChange struct {
+	// kind is Failover (the old primary was lost), Switchover (planned) or Unknown.
+	Kind string      `json:"kind"`
+	From string      `json:"from"`
+	To   string      `json:"to"`
+	Time metav1.Time `json:"time"`
+}
+
 // TrussInstanceStatus defines the observed state of TrussInstance.
 type TrussInstanceStatus struct {
 	// conditions represent the current state of the TrussInstance.
-	// Types: "Ready", "Progressing", "DependenciesReady", "Degraded".
+	// Types: "Ready", "Progressing", "DependenciesReady", "DatabaseRedundant".
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -351,6 +390,10 @@ type TrussInstanceStatus struct {
 	// componentStatus reports per-component readiness.
 	// +optional
 	ComponentStatus ComponentStatuses `json:"componentStatus,omitempty"`
+
+	// database reports the managed Postgres cluster.
+	// +optional
+	Database *DatabaseStatus `json:"database,omitempty"`
 }
 
 // +kubebuilder:object:root=true

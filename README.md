@@ -34,7 +34,7 @@ plain Postgres, on your own machines.
 
 | | |
 |---|---|
-| **Database** | A SQL editor that is read-only by default, schema browser and diagrams, instant REST API, row-level security, vectors, full-text search, branches and scheduled backups |
+| **Database** | A SQL editor that is read-only by default, schema browser and diagrams, instant REST API, row-level security, full-text search, vectors (with a Postgres that has pgvector), branches and scheduled backups |
 | **Authentication** | Email and password, magic links, social sign-in, passkeys and multi-factor |
 | **Permissions** | Fine-grained, relationship-based access control, for questions like "can this person edit this document?" |
 | **OAuth2 / OIDC** | Let other apps sign in with yours |

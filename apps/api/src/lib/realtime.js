@@ -254,6 +254,7 @@ export async function dropWebhookTrigger({ id: webhookId, table_schema: tableSch
 
 // ─── Listeners: one connection per database that has subscriptions ───
 
+const HEARTBEAT_MS = 15_000;
 const _listeners = new Map(); // Map<dbName or "", { client, channels: Set, delay, timer, connecting }>
 
 export function realtimeConnected() {
@@ -287,8 +288,11 @@ function connectListener(key, listener) {
 async function openListener(key, listener) {
   const url = new URL(getActiveDatabaseUrl());
   if (key) url.pathname = `/${key}`;
-  const client = new pg.Client({ connectionString: url.toString() });
+  const client = new pg.Client({ connectionString: url.toString(), connectionTimeoutMillis: 10_000, query_timeout: 10_000 });
+  // This connection is silent between events, so only a check shows that the server behind it is gone or was demoted.
+  let heartbeat;
   const lost = (err) => {
+    clearInterval(heartbeat);
     if (listener.client !== client) return;
     listener.client = null;
     client.end().catch(() => {});
@@ -306,6 +310,10 @@ async function openListener(key, listener) {
   }
   listener.client = client;
   listener.delay = 3000;
+  heartbeat = setInterval(() => {
+    client.query("SELECT pg_is_in_recovery() AS replica").then(({ rows }) => { if (rows[0].replica) lost(new Error("server is now a replica")); }, lost);
+  }, HEARTBEAT_MS);
+  heartbeat.unref();
   // Anything added while we were connecting
   for (const channel of listener.channels) await client.query(`LISTEN "${channel}"`);
 }

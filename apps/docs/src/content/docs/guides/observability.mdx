@@ -205,6 +205,10 @@ and webhooks.
 | `TrussApiDbPoolSaturated` | Requests wait for a database connection for 5 minutes |
 | `TrussBackupFailed` | A backup failed in the last hour |
 | `TrussWebhooksFailing` | Over half of webhook deliveries fail for 15 minutes |
+| `TrussDatabaseFailover` | The operator's managed Postgres lost its primary and a replica took over |
+| `TrussDatabaseNotRedundant` | The operator's managed Postgres misses an instance for 15 minutes |
+
+The last two need the operator's own metrics.
 
 The included stack shows alerts in Prometheus and Grafana, but does not message anyone. For that,
 connect an Alertmanager or a Grafana contact point.

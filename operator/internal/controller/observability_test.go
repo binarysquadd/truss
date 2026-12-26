@@ -35,7 +35,7 @@ func TestPrometheusRuleCarriesTheSharedAlerts(t *testing.T) {
 		t.Fatal(err)
 	}
 	groups := rule.Object["spec"].(map[string]any)["groups"].([]any)
-	if len(groups) != 2 {
-		t.Fatalf("groups = %d, want 2", len(groups))
+	if len(groups) != 3 {
+		t.Fatalf("groups = %d, want 3", len(groups))
 	}
 }

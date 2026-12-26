@@ -63,3 +63,19 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "More than half of Truss webhook deliveries are failing"
+  # From the Truss operator, for a Postgres it manages. Quiet on every other install.
+  - name: truss-operator.database
+    rules:
+      - alert: TrussDatabaseNotRedundant
+        expr: |
+          truss_operator_database_instances{state="ready"}
+            < ignoring(state) truss_operator_database_instances{state="desired"}
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "The managed Postgres of {{ $labels.name }} has been missing an instance for 15 minutes"
+      - alert: TrussDatabaseFailover
+        expr: increase(truss_operator_database_primary_changes_total{kind!="Switchover"}[10m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "The managed Postgres of {{ $labels.name }} lost its primary, and a replica took over"

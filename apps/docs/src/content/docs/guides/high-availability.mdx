@@ -127,6 +127,62 @@ spec:
 The `dev` profile gets a single Postgres instance; `medium` and `large` get a 3-instance HA
 cluster. Pair it with `spec.backup.enabled` for CNPG scheduled backups and PITR.
 
+### What happens when the primary fails
+
+The managed cluster needs CloudNativePG 1.30 or newer. Failover is its job. Truss sets it up safely,
+then tells you what happened.
+
+- **Only one replica can take over.** A replica must hold a lock in Kubernetes before it becomes the
+  primary.
+- **A cut-off primary stops itself.** A primary that can reach neither Kubernetes nor another
+  instance shuts down, so two servers never accept writes for long.
+- **Confirmed writes survive.** By default, a write is confirmed only once a replica also has it, and
+  only a replica known to have every confirmed write is promoted.
+
+A failed Postgres process is replaced within seconds. A node that disappears takes about 100 seconds,
+because Kubernetes first has to decide that it is gone. You can repeat our test with
+[drill-failover.sh](https://github.com/binarysquadd/truss/blob/main/operator/hack/drill-failover.sh).
+
+Keeping confirmed writes has a cost: each write waits for a replica, and writes pause while no replica is
+reachable. If you prefer speed over the last few writes, choose `fast`:
+
+```yaml
+spec:
+  resilience:
+    databaseDurability: fast   # default: safe
+```
+
+See the state of the database, and the last change of primary:
+
+```bash
+kubectl get trussinstance truss -o jsonpath='{.status.database}'
+```
+
+| Field | Meaning |
+|---|---|
+| `primary` | The instance accepting writes |
+| `timeline` | Goes up by one at each promotion. If two instances claim to be primary, the higher one is right |
+| `ready`, `desired` | Running instances, and how many there should be |
+| `lastChange` | When the primary last moved, between which instances, and whether it was a `Failover` or a planned `Switchover` |
+
+The `DatabaseRedundant` condition is `False` while an instance is missing. Truss keeps serving
+meanwhile, and shows the phase `Degraded`. Two alerts, `TrussDatabaseFailover` and
+`TrussDatabaseNotRedundant`, report the same if you collect the operator's metrics.
+
+### Move the primary on purpose
+
+Before maintenance on a node, move the primary yourself. It is quicker than a failover, and nothing
+is lost. With the [CloudNativePG plugin](https://cloudnative-pg.io/docs/current/kubectl-plugin):
+
+```bash
+kubectl cnpg promote truss-pg truss-pg-2
+```
+
+### Postgres version
+
+New clusters run Postgres 18 with pgvector. An existing cluster keeps the version it has: Truss never
+changes it for you.
+
 ### App-tier HA
 
 Scale and protect the API and dashboard tiers directly on the CR:

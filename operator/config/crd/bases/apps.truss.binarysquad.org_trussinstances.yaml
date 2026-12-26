@@ -511,6 +511,17 @@ spec:
                 description: resilience configures PodDisruptionBudgets and topology
                   spread.
                 properties:
+                  databaseDurability:
+                    default: safe
+                    description: |-
+                      databaseDurability decides what a managed Postgres with replicas does when it
+                      must choose. "safe" confirms a write only once a replica has it, and promotes
+                      only a replica that is known to have every confirmed write. "fast" does not wait,
+                      so a failover can lose the last writes. No effect on a single instance.
+                    enum:
+                    - safe
+                    - fast
+                    type: string
                   pdb:
                     description: pdb configures a PodDisruptionBudget per component.
                     properties:
@@ -598,7 +609,7 @@ spec:
               conditions:
                 description: |-
                   conditions represent the current state of the TrussInstance.
-                  Types: "Ready", "Progressing", "DependenciesReady", "Degraded".
+                  Types: "Ready", "Progressing", "DependenciesReady", "DatabaseRedundant".
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -657,6 +668,49 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              database:
+                description: database reports the managed Postgres cluster.
+                properties:
+                  desired:
+                    format: int64
+                    type: integer
+                  lastChange:
+                    description: lastChange describes the most recent change of primary.
+                    properties:
+                      from:
+                        type: string
+                      kind:
+                        description: kind is Failover (the old primary was lost),
+                          Switchover (planned) or Unknown.
+                        type: string
+                      time:
+                        format: date-time
+                        type: string
+                      to:
+                        type: string
+                    required:
+                    - from
+                    - kind
+                    - time
+                    - to
+                    type: object
+                  primary:
+                    description: primary is the instance accepting writes.
+                    type: string
+                  ready:
+                    format: int64
+                    type: integer
+                  timeline:
+                    description: |-
+                      timeline is the Postgres timeline. It goes up by one at every promotion, so
+                      of two instances that claim to be primary, the higher one is right.
+                    format: int64
+                    type: integer
+                  transition:
+                    description: 'transition is set while the primary is changing:
+                      Failover or Switchover.'
+                    type: string
+                type: object
               observedGeneration:
                 description: observedGeneration is the .metadata.generation the controller
                   last acted on.
@@ -1176,6 +1230,17 @@ spec:
                 description: resilience configures PodDisruptionBudgets and topology
                   spread.
                 properties:
+                  databaseDurability:
+                    default: safe
+                    description: |-
+                      databaseDurability decides what a managed Postgres with replicas does when it
+                      must choose. "safe" confirms a write only once a replica has it, and promotes
+                      only a replica that is known to have every confirmed write. "fast" does not wait,
+                      so a failover can lose the last writes. No effect on a single instance.
+                    enum:
+                    - safe
+                    - fast
+                    type: string
                   pdb:
                     description: pdb configures a PodDisruptionBudget per component.
                     properties:
@@ -1263,7 +1328,7 @@ spec:
               conditions:
                 description: |-
                   conditions represent the current state of the TrussInstance.
-                  Types: "Ready", "Progressing", "DependenciesReady", "Degraded".
+                  Types: "Ready", "Progressing", "DependenciesReady", "DatabaseRedundant".
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -1322,6 +1387,49 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              database:
+                description: database reports the managed Postgres cluster.
+                properties:
+                  desired:
+                    format: int64
+                    type: integer
+                  lastChange:
+                    description: lastChange describes the most recent change of primary.
+                    properties:
+                      from:
+                        type: string
+                      kind:
+                        description: kind is Failover (the old primary was lost),
+                          Switchover (planned) or Unknown.
+                        type: string
+                      time:
+                        format: date-time
+                        type: string
+                      to:
+                        type: string
+                    required:
+                    - from
+                    - kind
+                    - time
+                    - to
+                    type: object
+                  primary:
+                    description: primary is the instance accepting writes.
+                    type: string
+                  ready:
+                    format: int64
+                    type: integer
+                  timeline:
+                    description: |-
+                      timeline is the Postgres timeline. It goes up by one at every promotion, so
+                      of two instances that claim to be primary, the higher one is right.
+                    format: int64
+                    type: integer
+                  transition:
+                    description: 'transition is set while the primary is changing:
+                      Failover or Switchover.'
+                    type: string
+                type: object
               observedGeneration:
                 description: observedGeneration is the .metadata.generation the controller
                   last acted on.
