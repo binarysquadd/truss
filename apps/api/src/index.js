@@ -1,6 +1,7 @@
 import cors from "cors";
 import crypto from "node:crypto";
 import helmet from "helmet";
+import { signedStorageProxy } from "./lib/storage-links.js";
 import { createServer } from "node:http";
 import { execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -111,6 +112,9 @@ app.use(helmet({
   contentSecurityPolicy: false, // API serves JSON, not HTML — CSP not applicable
   crossOriginEmbedderPolicy: false, // Would break Swagger UI
 }));
+
+// Signed storage links authorize themselves, so they skip cookies, body parsing and CSRF.
+app.use(signedStorageProxy);
 
 // CORS: allow credentials (cookies) from configured frontend origins
 const ALLOWED_ORIGINS = (process.env.CORS_ALLOWED_ORIGINS || "").split(",").map(s => s.trim()).filter(Boolean);

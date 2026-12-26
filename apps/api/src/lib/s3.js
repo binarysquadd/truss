@@ -11,13 +11,13 @@ export function getS3BaseUrl() {
   return `http://${STORAGE_S3_ENDPOINT}`;
 }
 
-export function getS3Client() {
-  const endpoint = getS3BaseUrl();
+export function getS3Client(publicEndpoint) {
+  const endpoint = publicEndpoint || getS3BaseUrl();
   if (!endpoint || !STORAGE_ACCESS_KEY || !STORAGE_SECRET_KEY) {
     throw new Error("Storage is not configured. Set STORAGE_S3_ENDPOINT, STORAGE_ACCESS_KEY, and STORAGE_SECRET_KEY.");
   }
   const existing = getS3ClientInstance();
-  if (existing) return existing;
+  if (existing && !publicEndpoint) return existing;
   const client = new S3Client({
     // Otherwise a presigned upload URL carries the checksum of an empty body, and storage rejects the file.
     requestChecksumCalculation: "WHEN_REQUIRED",
@@ -26,7 +26,7 @@ export function getS3Client() {
     forcePathStyle: STORAGE_FORCE_PATH_STYLE,
     credentials: { accessKeyId: STORAGE_ACCESS_KEY, secretAccessKey: STORAGE_SECRET_KEY },
   });
-  setS3ClientInstance(client);
+  if (!publicEndpoint) setS3ClientInstance(client);
   return client;
 }
 

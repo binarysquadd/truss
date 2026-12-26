@@ -62,7 +62,7 @@ curl "http://localhost:8787/api/storage/buckets/my-bucket/objects?prefix=images/
 
 ### Upload via presigned URL
 
-The recommended upload flow: get a presigned URL from the API, then upload directly to S3.
+The recommended upload flow: get a presigned URL from the API, then upload to it.
 
 ```bash
 # 1. Get presigned upload URL
@@ -70,7 +70,7 @@ curl -X POST http://localhost:8787/api/storage/buckets/my-bucket/objects/presign
   -H "Content-Type: application/json" \
   -d '{"key": "images/photo.jpg", "contentType": "image/jpeg", "size": 48213}'
 
-# 2. Upload directly to the returned URL
+# 2. Upload to the returned URL
 curl -X PUT "$PRESIGNED_URL" \
   -H "Content-Type: image/jpeg" \
   --data-binary @photo.jpg
@@ -101,7 +101,7 @@ curl -X POST http://localhost:8787/api/storage/buckets/my-bucket/objects/presign
   -d '{"key": "images/photo.jpg", "expiresIn": 3600}'
 ```
 
-Returns a presigned GET URL valid for the specified duration (default 900 seconds, max 7 days).
+Returns a presigned GET URL valid for the specified duration (default 900 seconds, max one hour).
 
 ### Upload text content directly
 
@@ -224,17 +224,23 @@ Common CORS configurations:
 
 ## Presigned URLs
 
-Presigned URLs let clients upload or download files directly to/from S3 without routing traffic through your API server.
+Presigned URLs let clients upload or download one file without a session. Each URL is signed for a single object, action and expiry, and storage checks the signature.
+
+By default the URLs go through the Truss API at `/api/storage/signed/...`, so browsers can use them without storage being exposed. Any origin may use a signed URL. Files other than common images, audio, video, PDF and plain text are sent as downloads, so an uploaded page never runs on your dashboard's address.
+
+To send traffic straight to storage instead, set `STORAGE_PUBLIC_URL` to an address that browsers can reach, such as `https://files.example.com`. Your storage or proxy must then send the CORS headers itself, including `Access-Control-Expose-Headers: ETag` for multipart uploads.
+
+Set `TRUSS_PUBLIC_URL` so that the returned `url` uses your public address. The response also has a `path` that works relative to the dashboard.
 
 ### Upload URL
 
 ```bash
 curl -X POST http://localhost:8787/api/storage/buckets/my-bucket/objects/presign-upload \
   -H "Content-Type: application/json" \
-  -d '{"key": "uploads/report.pdf", "contentType": "application/pdf", "expiresIn": 600}'
+  -d '{"key": "uploads/report.pdf", "contentType": "application/pdf", "size": 120394, "expiresIn": 600}'
 ```
 
-The returned URL is valid for `expiresIn` seconds (default 900, max 604800). The client uploads directly to the S3 endpoint.
+The returned URL is valid for `expiresIn` seconds (default 900, max 3600).
 
 ### Download URL
 

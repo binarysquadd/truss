@@ -68,7 +68,7 @@ import {
   DEFAULT_SQL,
   SNIPPETS,
   DATABASE_NAV_SECTIONS,
-  databaseIcon, resolveApiBaseUrl, parseApiResponse, makeId, toCsv, apiFetch, setApiBaseUrl, setActiveEnvironmentIdGlobal,
+  databaseIcon, resolveApiBaseUrl, parseApiResponse, makeId, toCsv, apiFetch, storageLink, setApiBaseUrl, setActiveEnvironmentIdGlobal,
   downloadFile, loadConnectionProfilesFromApi, saveConnectionProfileToApi,
   ERD_NODE_TYPES, InteractiveErd, buildErdGraph,
 } from "./types";
@@ -3416,7 +3416,7 @@ function App() {
         query.set("prefix", storageObjectPrefix.trim());
       }
       query.set("max_keys", "500");
-      const response = await fetch(
+      const response = await apiFetch(
         `${apiBaseUrl}/api/storage/buckets/${encodeURIComponent(selectedStorageBucket)}/objects?${query.toString()}`
       );
       const body = await parseApiResponse(response);
@@ -3476,7 +3476,7 @@ function App() {
           });
           const presignBody = await parseApiResponse(presignRes);
           if (!presignRes.ok) throw new Error(presignBody.error || `Failed to presign part ${i + 1}.`);
-          const partUpload = await fetch(String(presignBody.url), { method: "PUT", body: blob });
+          const partUpload = await fetch(storageLink(presignBody), { method: "PUT", body: blob });
           if (!partUpload.ok) throw new Error(`Part ${i + 1} upload failed (${partUpload.status}).`);
           parts.push({ ETag: partUpload.headers.get("etag") || "", PartNumber: i + 1 });
           setStorageObjectsInfo(`Uploading: part ${i + 1}/${totalParts}`);
@@ -3511,14 +3511,14 @@ function App() {
         }
         const headers = new Headers();
         headers.set("Content-Type", uploadFile.type || "application/octet-stream");
-        const directUpload = await fetch(String(presignBody.url), {
+        const directUpload = await fetch(storageLink(presignBody), {
           method: "PUT",
           headers,
           body: uploadFile,
         });
         if (!directUpload.ok) {
           throw new Error(
-            `Direct upload failed (${directUpload.status}). Check bucket CORS and endpoint host for browser access.`
+            `Direct upload failed (${directUpload.status}). Check that storage is running and reachable.`
           );
         }
         setStorageObjectsInfo(`Uploaded: ${key}`);
@@ -3542,7 +3542,7 @@ function App() {
       setStorageObjectsInfo("");
       setDeletingObjectKey(key);
       try {
-        const response = await fetch(
+        const response = await apiFetch(
           `${apiBaseUrl}/api/storage/buckets/${encodeURIComponent(selectedStorageBucket)}/objects`,
           {
             method: "DELETE",
@@ -3573,7 +3573,7 @@ function App() {
       setStorageObjectsError("");
       setLatestDownloadUrl("");
       try {
-        const response = await fetch(
+        const response = await apiFetch(
           `${apiBaseUrl}/api/storage/buckets/${encodeURIComponent(selectedStorageBucket)}/objects/presign-download`,
           {
             method: "POST",
@@ -3585,7 +3585,7 @@ function App() {
         if (!response.ok) {
           throw new Error(body.error || "Failed to generate download URL.");
         }
-        const url = String(body.url);
+        const url = new URL(storageLink(body), window.location.origin).href;
         setLatestDownloadUrl(url);
         window.open(url, "_blank", "noopener,noreferrer");
       } catch (error) {
@@ -3602,7 +3602,7 @@ function App() {
     setStorageObjectsInfo("");
     try {
       const prefix = (storageObjectPrefix ? `${storageObjectPrefix.replace(/\/$/, "")}/` : "") + newFolderName.trim().replace(/\/+$/, "");
-      const response = await fetch(
+      const response = await apiFetch(
         `${apiBaseUrl}/api/storage/buckets/${encodeURIComponent(selectedStorageBucket)}/objects/mkdir`,
         {
           method: "POST",
@@ -3630,7 +3630,7 @@ function App() {
     setStorageObjectsInfo("");
     try {
       const keys = Array.from(selectedObjectKeys);
-      const response = await fetch(
+      const response = await apiFetch(
         `${apiBaseUrl}/api/storage/buckets/${encodeURIComponent(selectedStorageBucket)}/objects/bulk-delete`,
         {
           method: "POST",
@@ -3656,7 +3656,7 @@ function App() {
     setUrlDiag(null);
     setIsUrlDiagLoading(true);
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `${apiBaseUrl}/api/storage/buckets/${encodeURIComponent(selectedStorageBucket)}/objects/url-diagnostics`,
         {
           method: "POST",
@@ -3680,7 +3680,7 @@ function App() {
     setMetadataEditData({});
     setIsMetadataLoading(true);
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `${apiBaseUrl}/api/storage/buckets/${encodeURIComponent(selectedStorageBucket)}/objects/metadata?key=${encodeURIComponent(key)}`
       );
       const body = await parseApiResponse(response);
@@ -3701,7 +3701,7 @@ function App() {
   const saveObjectMetadata = useCallback(async () => {
     if (!selectedStorageBucket || !metadataEditKey) return;
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `${apiBaseUrl}/api/storage/buckets/${encodeURIComponent(selectedStorageBucket)}/objects/metadata`,
         {
           method: "PATCH",
@@ -3765,7 +3765,7 @@ function App() {
     setIsBucketPolicyLoading(true);
     setBucketPolicyError("");
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `${apiBaseUrl}/api/storage/buckets/${encodeURIComponent(selectedStorageBucket)}/policy`
       );
       const body = await parseApiResponse(response);
@@ -3791,7 +3791,7 @@ function App() {
     setIsBucketPolicySaving(true);
     try {
       const parsedPolicy = JSON.parse(bucketPolicyText);
-      const response = await fetch(
+      const response = await apiFetch(
         `${apiBaseUrl}/api/storage/buckets/${encodeURIComponent(selectedStorageBucket)}/policy`,
         {
           method: "PUT",
@@ -4952,7 +4952,7 @@ function App() {
                         if (!flowRes.ok) throw new Error("Failed to start recovery flow");
                         const flow = await flowRes.json();
                         (window as any).__recoveryFlowId = flow.id;
-                        const submitRes = await fetch(`${base}/api/auth/recovery`, {
+                        const submitRes = await apiFetch(`${base}/api/auth/recovery`, {
                           method: "POST",
                           headers: { "content-type": "application/json" },
                           credentials: "include",
@@ -5008,7 +5008,7 @@ function App() {
                         const base = (import.meta as any).env.VITE_API_BASE_URL || "";
                         const flowId = (window as any).__recoveryFlowId;
                         if (!flowId) throw new Error("Recovery flow expired. Please start over.");
-                        const submitRes = await fetch(`${base}/api/auth/recovery`, {
+                        const submitRes = await apiFetch(`${base}/api/auth/recovery`, {
                           method: "POST",
                           headers: { "content-type": "application/json" },
                           credentials: "include",

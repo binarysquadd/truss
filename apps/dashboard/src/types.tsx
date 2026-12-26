@@ -612,6 +612,11 @@ export function getActiveEnvironmentId(): string | null { return _activeEnvironm
 // API base URL — set once on startup so global utilities (DeveloperSDK, etc.) can reach the API
 let _apiBaseUrl = "";
 export function setApiBaseUrl(url: string) { _apiBaseUrl = url; }
+
+// Links served by the API come with a path, which works whatever address the dashboard is opened on.
+export function storageLink(link: { url?: unknown; path?: unknown }): string {
+  return link.path ? `${_apiBaseUrl}${String(link.path)}` : String(link.url);
+}
 export function getApiBaseUrl(): string { return _apiBaseUrl; }
 
 // Demo mode flag — set once on startup when URL contains /demo

@@ -14,16 +14,15 @@ import {
   PutBucketPolicyCommand,
   PutObjectCommand,
 } from "@aws-sdk/client-s3";
-import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { getS3Client, isValidBucketName, parseStorageError, getS3BaseUrl } from "../lib/s3.js";
 import {
   STORAGE_CONSOLE_URL,
   STORAGE_REGION,
   STORAGE_FORCE_PATH_STYLE,
-  STORAGE_S3_ENDPOINT,
   getPool,
 } from "../lib/state.js";
 import { ensureInternalSchema, upsertSettingsKey } from "../lib/internal.js";
+import { signedLink } from "../lib/storage-links.js";
 import logger from "../lib/logger.js";
 import { trackFeature } from "../lib/observability.js";
 
@@ -53,6 +52,27 @@ function isSafeObjectKey(key) {
 
 // ─── Tenant scoping helpers ───
 
+/** The tenant to scope buckets to; null (all buckets) with no tenant or with login turned off */
+function bucketTenant(req) {
+  const id = req.tenant?.id;
+  return id && id !== "local" ? id : null;
+}
+
+/** Create project buckets that storage does not have yet, such as the default project's */
+async function createMissingBuckets(client, owned, existing) {
+  const missing = [...(owned || [])].filter((name) => name && !existing.some((b) => b.Name === name));
+  for (const name of missing) {
+    try {
+      await client.send(new CreateBucketCommand({ Bucket: name }));
+      existing.push({ Name: name, CreationDate: new Date() });
+    } catch (error) {
+      if (error?.name === "BucketAlreadyOwnedByYou") existing.push({ Name: name });
+      else log.error({ err: error?.message, bucket: name }, "Failed to create project bucket");
+    }
+  }
+  return existing;
+}
+
 /** Return Set of bucket_name values owned by this tenant */
 async function getTenantBuckets(tenantId) {
   const pool = getPool();
@@ -66,7 +86,7 @@ async function getTenantBuckets(tenantId) {
 
 /** Returns true if the bucket belongs to the tenant (or no tenant is set) */
 async function assertBucketOwnership(req, bucketName) {
-  const tenantId = req.tenant?.id;
+  const tenantId = bucketTenant(req);
   if (!tenantId) return true; // no tenant context = platform admin, allow all
   const owned = await getTenantBuckets(tenantId);
   if (!owned) return false;
@@ -78,9 +98,9 @@ async function assertBucketOwnership(req, bucketName) {
 router.get("/api/storage/buckets", async (_req, res) => {
   try {
     const client = getS3Client();
-    const ownedBuckets = await getTenantBuckets(_req.tenant?.id);
+    const ownedBuckets = await getTenantBuckets(bucketTenant(_req));
     const result = await client.send(new ListBucketsCommand({}));
-    const buckets = (result.Buckets || [])
+    const buckets = (await createMissingBuckets(client, ownedBuckets, result.Buckets || []))
       .map((bucket) => ({
         name: bucket.Name || "",
         createdAt: bucket.CreationDate ? bucket.CreationDate.toISOString() : null,
@@ -120,7 +140,7 @@ router.post("/api/storage/buckets", async (req, res) => {
   // Tenant scoping: if tenant present, bucket must be registered to them in projects
   // (bucket creation for tenants is handled by project provisioning — direct creation
   // is only allowed for platform admins with no tenant context)
-  if (req.tenant?.id) {
+  if (bucketTenant(req)) {
     return res.status(403).json({ error: "Buckets are created automatically when provisioning a project." });
   }
   try {
@@ -267,17 +287,16 @@ router.post("/api/storage/buckets/:name/objects/presign-upload", async (req, res
     const sizeError = uploadSizeError(size);
     if (sizeError) return res.status(400).json({ error: sizeError });
 
-    const client = getS3Client();
     const command = new PutObjectCommand({
       Bucket: name,
       Key: key,
       ContentType: contentType,
       ContentLength: size,
     });
-    const url = await getSignedUrl(client, command, { expiresIn });
+    const link = await signedLink(req, command, expiresIn);
     return res.json({
       method: "PUT",
-      url,
+      ...link,
       key,
       bucket: name,
       expiresIn,
@@ -308,15 +327,14 @@ router.post("/api/storage/buckets/:name/objects/presign-download", async (req, r
     return res.status(403).json({ error: "Bucket not found or access denied." });
   }
   try {
-    const client = getS3Client();
     const command = new GetObjectCommand({
       Bucket: name,
       Key: key,
     });
-    const url = await getSignedUrl(client, command, { expiresIn });
+    const link = await signedLink(req, command, expiresIn);
     return res.json({
       method: "GET",
-      url,
+      ...link,
       key,
       bucket: name,
       expiresIn,
@@ -398,13 +416,10 @@ router.post("/api/storage/buckets/:name/objects/url-diagnostics", async (req, re
     return res.status(403).json({ error: "Bucket not found or access denied." });
   }
   try {
-    const client = getS3Client();
     const command = new GetObjectCommand({ Bucket: name, Key: key });
-    const url = await getSignedUrl(client, command, { expiresIn });
+    const { url, path } = await signedLink(req, command, expiresIn);
     const parsed = new URL(url);
-    const configuredEndpoint = STORAGE_S3_ENDPOINT
-      ? new URL(STORAGE_S3_ENDPOINT.startsWith("http") ? STORAGE_S3_ENDPOINT : `https://${STORAGE_S3_ENDPOINT}`)
-      : null;
+    const configuredEndpoint = new URL(process.env.STORAGE_PUBLIC_URL || process.env.TRUSS_PUBLIC_URL || url);
     const hostMatch = configuredEndpoint ? parsed.hostname === configuredEndpoint.hostname : null;
     const expiresAt = new Date(Date.now() + expiresIn * 1000).toISOString();
     return res.json({
@@ -418,8 +433,8 @@ router.post("/api/storage/buckets/:name/objects/url-diagnostics", async (req, re
       hostMatch,
       curlCommand: `curl -o "${key.split("/").pop()}" "${url}"`,
       warnings: [
-        ...(!hostMatch && hostMatch !== null ? [`Host mismatch: signed URL uses ${parsed.hostname} but STORAGE_S3_ENDPOINT is ${configuredEndpoint?.hostname}. Browser uploads will fail.`] : []),
-        ...(parsed.protocol === "http:" ? ["URL uses HTTP. Browsers may block mixed-content requests from HTTPS pages."] : []),
+        ...(!hostMatch && hostMatch !== null ? [`Host mismatch: signed URL uses ${parsed.hostname} but the configured host is ${configuredEndpoint?.hostname}. Browser uploads will fail.`] : []),
+        ...(!path && parsed.protocol === "http:" ? ["URL uses HTTP. Browsers may block mixed-content requests from HTTPS pages."] : []),
       ],
     });
   } catch (error) {
@@ -717,10 +732,9 @@ router.post("/api/storage/buckets/:name/objects/multipart/presign-part", async (
   }
   try {
     const { UploadPartCommand } = await import("@aws-sdk/client-s3");
-    const client = getS3Client();
     const command = new UploadPartCommand({ Bucket: bucket, Key: key, UploadId: uploadId, PartNumber: partNumber, ContentLength: size });
-    const url = await getSignedUrl(client, command, { expiresIn: 3600 });
-    return res.json({ url, partNumber });
+    const link = await signedLink(req, command, 3600);
+    return res.json({ ...link, partNumber });
   } catch (error) {
     return res.status(400).json({ error: parseStorageError(error, "Failed to presign part.") });
   }

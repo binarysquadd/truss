@@ -572,6 +572,8 @@ services:
 
       # ── RustFS (storage) — internal Docker DNS ──
       STORAGE_S3_ENDPOINT: http://rustfs:9000
+      # Leave empty to serve signed links through the API.
+      STORAGE_PUBLIC_URL: ${STORAGE_PUBLIC_URL:-}
       STORAGE_ACCESS_KEY: ${STORAGE_ACCESS_KEY}
       STORAGE_SECRET_KEY: ${STORAGE_SECRET_KEY}
 
