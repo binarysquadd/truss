@@ -1,8 +1,8 @@
 import crypto from "node:crypto";
-import { getPool } from "./state.js";
+import { getPool, getPoolForDatabase } from "./state.js";
 import { ensureInternalSchema } from "./internal.js";
 import { logSecurityEvent } from "./observability.js";
-import { getTenantPool } from "./tenant-db.js";
+import { ensureTenantDatabase } from "./tenant-db.js";
 
 // ─── API Key helpers ───
 
@@ -27,14 +27,19 @@ export async function resolveApiKey(rawKey) {
   if (!pool || !rawKey) return null;
   const hash = crypto.createHash("sha256").update(rawKey).digest("hex");
   const result = await pool.query(
-    `select id, key_type, label, revoked, rate_limit, tenant_id, project_id from truss_internal.api_keys where key_hash = $1 limit 1`,
+    `select k.id, k.key_type, k.label, k.revoked, k.rate_limit, k.tenant_id, k.project_id,
+            coalesce(k.data_tenant_id, o.owner_tenant_id, k.tenant_id) as data_tenant_id
+     from truss_internal.api_keys k
+     left join truss_internal.projects p on p.id::text = k.project_id::text
+     left join truss_internal.organizations o on o.id = p.org_id
+     where k.key_hash = $1 limit 1`,
     [hash]
   );
   if (result.rows.length === 0) return null;
   const row = result.rows[0];
   if (row.revoked) return null;
   pool.query(`update truss_internal.api_keys set last_used_at = now() where id = $1`, [row.id]).catch(() => {});
-  return { id: row.id, keyType: row.key_type, label: row.label, rateLimit: row.rate_limit, tenantId: row.tenant_id, projectId: row.project_id };
+  return { id: row.id, keyType: row.key_type, label: row.label, rateLimit: row.rate_limit, tenantId: row.tenant_id, projectId: row.project_id, dataTenantId: row.data_tenant_id };
 }
 
 // ─── Rate limiter (in-memory, per key) ───
@@ -90,10 +95,11 @@ export async function apiKeyAuth(req, res, next) {
     // Resolve tenant context from API key so /v1/ routes are tenant-scoped
     if (key.tenantId) {
       req.tenant = { id: key.tenantId, fromApiKey: true };
-      try {
-        const tenantPool = await getTenantPool(key.tenantId);
-        if (tenantPool) req.tenantPool = tenantPool;
-      } catch { /* fall through — getCustomerPool will use platform pool */ }
+      const dbName = await ensureTenantDatabase(key.dataTenantId);
+      if (dbName) {
+        req.tenantPool = getPoolForDatabase(dbName);
+        req.tenantDbName = dbName;
+      }
     }
 
     next();

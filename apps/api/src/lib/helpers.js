@@ -28,8 +28,7 @@ export function fingerprintConnectionString(connectionString) {
   }
 }
 
-export async function getConnectionInfo() {
-  const pool = getPool();
+export async function getConnectionInfo(pool = getPool()) {
   if (!pool) return null;
   const info = await pool.query(`
     select

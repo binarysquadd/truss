@@ -32,6 +32,7 @@ import { openApiBase } from "./docs/openapi-base.js";
 import rateLimit from "express-rate-limit";
 
 // ─── Route modules ───
+import { startBackupScheduler } from "./lib/backups.js";
 import { router as sqlRoutes } from "./routes/sql.js";
 import { router as clientApiRoutes } from "./routes/client-api.js";
 import { router as authRoutes } from "./routes/auth.js";
@@ -273,8 +274,8 @@ app.use(resolveEnvironment);
 // ─── Cloud post-session middleware (e.g. demo write protection in truss-cloud) ───
 cloudHooks.postSession.forEach((m) => app.use(m));
 
-// Single-instance core: no multi-tenant pool routing, trial, or freeze middleware
-// (those live in truss-cloud). getCustomerPool() serves the single configured DB.
+// ─── Data database: the console uses the same one as the organization's API keys ───
+app.use(resolveTenantPool);
 
 // ─── CSRF protection (double-submit cookie) ───
 app.use(csrfMiddleware);
@@ -755,6 +756,7 @@ ensureInternalSchema().then(async () => {
     bootstrapRealtimeListener();
     // First-boot default admin (no-op if any identity already exists)
     bootstrapAdmin();
+    startBackupScheduler();
     // Clean up old logs daily (24h interval)
     cleanupOldLogs();
     setInterval(cleanupOldLogs, 24 * 60 * 60 * 1000);

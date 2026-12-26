@@ -1,7 +1,7 @@
 import express from "express";
 import crypto from "node:crypto";
-import { getPool, getCustomerPool, API_PORT, getActiveDatabaseUrl } from "../lib/state.js";
-import { provisionTenantDatabase, getTenantDbName, listTenantDatabases } from "../lib/tenant-db.js";
+import { getPool, getPoolForDatabase, API_PORT, getActiveDatabaseUrl } from "../lib/state.js";
+import { provisionTenantDatabase, getTenantDbName, dataTenantId, listTenantDatabases } from "../lib/tenant-db.js";
 import { ensureInternalSchema, measureStorageSizeBytes, measureAuthMau, writeAuditLog } from "../lib/internal.js";
 import { generateApiKey } from "../lib/api-keys.js";
 import { getS3Client } from "../lib/s3.js";
@@ -93,13 +93,14 @@ router.post("/api/projects/provision", async (req, res) => {
     }
 
     // Provision tenant database if not already done (database-per-tenant isolation)
-    let dbName = await getTenantDbName(tenantId);
+    const ownerId = await dataTenantId(tenantId, orgId);
+    let dbName = await getTenantDbName(ownerId);
     if (!dbName) {
-      dbName = await provisionTenantDatabase(tenantId);
+      dbName = await provisionTenantDatabase(ownerId);
     }
 
     // Create project schema within tenant's database
-    const tenantPool = req.tenantPool || getCustomerPool(req);
+    const tenantPool = getPoolForDatabase(dbName);
     await tenantPool.query(`CREATE SCHEMA IF NOT EXISTS ${schemaName}`);
 
     // Bucket name includes tenant prefix for isolation
@@ -582,7 +583,7 @@ router.delete("/api/projects/:id", async (req, res) => {
 
     // Drop the schema from the tenant's database (or platform DB for legacy projects)
     const safeSchema = project.schema_name.replace(/[^a-z0-9_]/g, "");
-    const targetPool = getCustomerPool(req);
+    const targetPool = project.db_name ? getPoolForDatabase(project.db_name) : getPool();
     await targetPool.query(`DROP SCHEMA IF EXISTS ${safeSchema} CASCADE`);
 
     // Delete RustFS bucket (empty it first)

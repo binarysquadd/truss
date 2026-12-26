@@ -7,6 +7,18 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 Truss wraps PostgreSQL with a SQL workbench, schema browser, ERD visualizer, and a client API for your applications. The dashboard lets you browse tables, run queries, and visualize your schema. The client API gives you SQL-over-HTTP and automatic CRUD endpoints.
 
+## Which database your data is in
+
+Each organization has its own Postgres database, named `truss_t_` followed by 12 characters. The console, your API keys, realtime, webhooks and search all use it. **Database > Overview** shows its name, and that is the one to put in a connection string.
+
+The main database, `truss` by default, holds accounts, permissions and Truss settings. Keep your own tables out of it.
+
+If the database user is not allowed to create databases, Truss uses the main one for everything.
+
+:::note[Upgrading from 0.4 or earlier]
+Earlier versions showed the main database in the console, while API keys used the organization's own one. After upgrading, an admin sees a **Copy tables** notice if there are tables to bring across. It copies them in one transaction and leaves the originals as they are. If a table with the same name already exists in the new database, nothing is copied and the notice lists the clash. Point any direct connection strings at the new database as well.
+:::
+
 ## SQL-over-HTTP
 
 Run arbitrary SQL via the client API. Requires a `service_role` API key.
@@ -284,6 +296,24 @@ Creating, restoring, and deleting backups — like creating and deleting branche
 admin dashboard session (a `truss_session` cookie for an admin identity). Listing and reading
 branches or backups do not.
 :::
+
+A backup covers your organization's database and the main one, as two files.
+
+### Scheduled backups
+
+Turn on a schedule under **Database > Backups**, or through the API:
+
+```bash
+curl -X PUT http://localhost:8787/api/backups/schedule \
+  -H "Content-Type: application/json" \
+  -d '{"schedule": {"enabled": true, "frequency": "daily", "hour": 3, "retention_days": 7}}'
+```
+
+- **frequency** is `hourly`, `daily` or `weekly`. Weekly runs on Sunday.
+- **hour** is in UTC, and is ignored for hourly backups.
+- **retention_days** removes older scheduled backups. Manual ones, and the newest good scheduled one, are always kept.
+
+A backup missed while the API was down runs when it starts again. With several API replicas only one takes each backup, so give them a shared `/app/backups` volume.
 
 ### Listing backups
 

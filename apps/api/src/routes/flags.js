@@ -1,5 +1,5 @@
 import express from "express";
-import { getCustomerPool, getPool } from "../lib/state.js";
+import { getPool } from "../lib/state.js";
 import { writeAuditLog, ensureInternalSchema } from "../lib/internal.js";
 import logger from "../lib/logger.js";
 import { trackFeature } from "../lib/observability.js";
@@ -164,7 +164,7 @@ export const router = express.Router();
 
 // GET /api/flags — list flags
 router.get("/api/flags", async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(503).json({ error: "No database connected" });
   try {
     await ensureFlagTables(pool);
@@ -219,7 +219,7 @@ router.get("/api/flags", async (req, res) => {
 
 // GET /api/flags/config — flagd-compatible JSON config (for HTTP sync)
 router.get("/api/flags/config", async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(503).json({ error: "No database connected" });
   try {
     await ensureFlagTables(pool);
@@ -235,7 +235,7 @@ router.get("/api/flags/config", async (req, res) => {
 
 // GET /api/flags/segments — list segments (must be before /:key)
 router.get("/api/flags/segments", async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(503).json({ error: "No database connected" });
   try {
     await ensureFlagTables(pool);
@@ -253,7 +253,7 @@ router.get("/api/flags/segments", async (req, res) => {
 
 // GET /api/flags/segments/:key
 router.get("/api/flags/segments/:key", async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(503).json({ error: "No database connected" });
   try {
     await ensureFlagTables(pool);
@@ -271,7 +271,7 @@ router.get("/api/flags/segments/:key", async (req, res) => {
 
 // POST /api/flags/segments — create segment
 router.post("/api/flags/segments", async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(503).json({ error: "No database connected" });
   const segmentKey = String(req.body?.segmentKey || req.body?.segment_key || req.body?.key || "").trim();
   const name = String(req.body?.name || segmentKey).trim();
@@ -300,7 +300,7 @@ router.post("/api/flags/segments", async (req, res) => {
 
 // PUT /api/flags/segments/:key — update segment
 router.put("/api/flags/segments/:key", async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(503).json({ error: "No database connected" });
   try {
     await ensureFlagTables(pool);
@@ -330,7 +330,7 @@ router.put("/api/flags/segments/:key", async (req, res) => {
 
 // DELETE /api/flags/segments/:key
 router.delete("/api/flags/segments/:key", async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(503).json({ error: "No database connected" });
   try {
     await ensureFlagTables(pool);
@@ -351,7 +351,7 @@ router.delete("/api/flags/segments/:key", async (req, res) => {
 
 // GET /api/flags/status — flagd health + stats
 router.get("/api/flags/status", async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
 
   // Check flagd connectivity first (fast path — no DB needed)
   let connected = false;
@@ -396,7 +396,7 @@ router.get("/api/flags/status", async (req, res) => {
 
 // POST /api/flags/sync — force re-sync
 router.post("/api/flags/sync", async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(503).json({ error: "No database connected" });
   try {
     await ensureFlagTables(pool);
@@ -568,7 +568,7 @@ function MyComponent() {
 
 // POST /api/flags/evaluate — proxy evaluation to flagd
 router.post("/api/flags/evaluate", async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(503).json({ error: "No database connected" });
   const flagKey = String(req.body?.flagKey || "").trim();
   const context = req.body?.context || {};
@@ -655,7 +655,7 @@ router.post("/api/flags/evaluate", async (req, res) => {
 
 // POST /api/flags/evaluate/bulk — evaluate multiple flags
 router.post("/api/flags/evaluate/bulk", async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(503).json({ error: "No database connected" });
   const flagKeys = req.body?.flagKeys;
   const context = req.body?.context || {};
@@ -753,7 +753,7 @@ router.post("/api/flags/evaluate/bulk", async (req, res) => {
 
 // GET /api/flags/evaluation-log — recent evaluations
 router.get("/api/flags/evaluation-log", async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(503).json({ error: "No database connected" });
   try {
     await ensureFlagTables(pool);
@@ -784,7 +784,7 @@ router.get("/api/flags/evaluation-log", async (req, res) => {
 
 // PATCH /api/flags/bulk — bulk toggle
 router.patch("/api/flags/bulk", async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(503).json({ error: "No database connected" });
   const flagKeys = req.body?.flagKeys;
   const state = String(req.body?.state || "").toUpperCase();
@@ -811,7 +811,7 @@ router.patch("/api/flags/bulk", async (req, res) => {
 
 // GET /api/flags/:key — get single flag
 router.get("/api/flags/:key", async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(503).json({ error: "No database connected" });
   try {
     await ensureFlagTables(pool);
@@ -840,7 +840,7 @@ router.get("/api/flags/:key", async (req, res) => {
 
 // POST /api/flags — create flag
 router.post("/api/flags", async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(503).json({ error: "No database connected" });
   const flagKey = String(req.body?.flagKey || req.body?.flag_key || req.body?.key || "").trim();
   const name = String(req.body?.name || flagKey).trim();
@@ -913,7 +913,7 @@ router.post("/api/flags", async (req, res) => {
 
 // PUT /api/flags/:key — update flag
 router.put("/api/flags/:key", async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(503).json({ error: "No database connected" });
   try {
     await ensureFlagTables(pool);
@@ -955,7 +955,7 @@ router.put("/api/flags/:key", async (req, res) => {
 
 // DELETE /api/flags/:key — delete flag + cascade environments
 router.delete("/api/flags/:key", async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(503).json({ error: "No database connected" });
   try {
     await ensureFlagTables(pool);
@@ -990,7 +990,7 @@ router.delete("/api/flags/:key", async (req, res) => {
 
 // PATCH /api/flags/:key/toggle — toggle ENABLED↔DISABLED
 router.patch("/api/flags/:key/toggle", async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(503).json({ error: "No database connected" });
   try {
     await ensureFlagTables(pool);
@@ -1019,7 +1019,7 @@ router.patch("/api/flags/:key/toggle", async (req, res) => {
 
 // GET /api/flags/:key/environments — get per-environment configs
 router.get("/api/flags/:key/environments", async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(503).json({ error: "No database connected" });
   try {
     await ensureFlagTables(pool);
@@ -1037,7 +1037,7 @@ router.get("/api/flags/:key/environments", async (req, res) => {
 
 // PUT /api/flags/:key/environments/:env — update env config
 router.put("/api/flags/:key/environments/:env", async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(503).json({ error: "No database connected" });
   const env = req.params.env;
   if (!DEFAULT_ENVIRONMENTS.includes(env)) return res.status(400).json({ error: `Invalid environment: ${env}. Must be one of: ${DEFAULT_ENVIRONMENTS.join(", ")}` });
@@ -1077,7 +1077,7 @@ router.put("/api/flags/:key/environments/:env", async (req, res) => {
 
 // POST /api/flags/:key/promote — promote env config
 router.post("/api/flags/:key/promote", async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(503).json({ error: "No database connected" });
   const from = String(req.body?.from || "").trim();
   const to = String(req.body?.to || "").trim();

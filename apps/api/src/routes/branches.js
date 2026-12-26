@@ -1,14 +1,16 @@
 import express from "express";
 import path from "node:path";
 import pg from "pg";
-import { access, mkdir, stat, unlink } from "node:fs/promises";
+import { access, unlink } from "node:fs/promises";
 import {
   getPool, getCustomerPool, getActiveDatabaseUrl, QUERY_TIMEOUT_MS,
   buildPool, setPool, setActiveDatabaseUrl,
   consumptionMetrics,
 } from "../lib/state.js";
-import { ensureInternalSchema, measureStorageSizeBytes, measureAuthMau, writeAuditLog } from "../lib/internal.js";
+import { ensureInternalSchema, measureStorageSizeBytes, measureAuthMau, upsertSettingsKey, writeAuditLog } from "../lib/internal.js";
 import { runPgTool } from "../lib/pg-tools.js";
+import { databasesToBackUp, moveTables, recordBackup, runBackup, tablesToMove } from "../lib/backups.js";
+import { followMovedTables } from "../lib/realtime.js";
 import { maskConnectionString } from "../lib/helpers.js";
 import { adminMiddleware } from "../lib/session.js";
 import logger from "../lib/logger.js";
@@ -201,54 +203,62 @@ router.post("/api/backups/snapshot", adminMiddleware, async (req, res) => {
     await ensureInternalSchema();
     const tenantId = req.tenant?.id || null;
 
-    // Limit backups per tenant: max 10 per day
+    const [dbName, ...others] = await databasesToBackUp(req.tenantDbName);
+
+    // Limit manual backups per tenant: max 10 per day
     if (tenantId) {
       const recentBackups = await getPool().query(
-        `SELECT count(*)::int AS cnt FROM truss_internal.backups WHERE tenant_id = $1 AND created_at > now() - interval '24 hours'`,
-        [tenantId]
+        `SELECT count(*)::int AS cnt FROM truss_internal.backups
+         WHERE tenant_id = $1 AND schedule_slot IS NULL AND coalesce(db_name, $2) = $2 AND created_at > now() - interval '24 hours'`,
+        [tenantId, dbName]
       );
       if (recentBackups.rows[0]?.cnt >= 10) {
         return res.status(429).json({ error: "Backup limit reached (10 per day). Try again tomorrow." });
       }
     }
 
-    const customerPool = getCustomerPool(req);
-    const dbResult = await customerPool.query(`select current_database() as db`);
-    const dbName = dbResult.rows[0].db;
-    const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const filename = `truss_backup_${dbName}_${timestamp}.sql`;
-    const backupDir = path.resolve("backups");
-
-    // Ensure backup directory exists
-    await mkdir(backupDir, { recursive: true });
-
-    const filePath = path.join(backupDir, filename);
-
-    const insertResult = await getPool().query(
-      `insert into truss_internal.backups (filename, status, tenant_id) values ($1, 'running', $2) returning *`,
-      [filename, tenantId]
-    );
-    const backupId = insertResult.rows[0].id;
+    const backup = await recordBackup({ dbName, tenantId });
+    const more = await Promise.all(others.map((name) => recordBackup({ dbName: name, tenantId })));
 
     _activeBackups++;
-    runPgTool("pg_dump", customerPool, dbName, ["-F", "p", "-f", filePath])
-      .then(async () => {
-        const { size } = await stat(filePath);
-        await getPool().query(
-          `update truss_internal.backups set status = 'completed', size_bytes = $1, completed_at = now() where id = $2`,
-          [size, backupId]
-        );
-      })
-      .catch(async (error) => {
-        log.error({ err: error.message, backupId }, "backup failed");
-        await getPool().query(`update truss_internal.backups set status = 'failed', completed_at = now() where id = $1`, [backupId]);
-      })
-      .catch((error) => log.error({ err: error.message, backupId }, "could not record the backup result"))
+    (async () => { for (const item of [backup, ...more]) await runBackup(item); })()
       .finally(() => { _activeBackups--; });
 
-    return res.status(202).json({ backup: insertResult.rows[0], message: "Backup started." });
+    return res.status(202).json({ backup, message: "Backup started." });
   } catch (error) {
     return res.status(500).json({ error: error.message });
+  }
+});
+
+// Tables created in the console before it used the organization's own database.
+router.get("/api/database/move", adminMiddleware, async (req, res) => {
+  try {
+    const tables = process.env.TRUSS_MULTI_TENANT === "true" ? [] : await tablesToMove(req.tenantDbName);
+    return res.json({ tables: tables.map((t) => `${t.schema}.${t.name}`), database: req.tenantDbName || null });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+let _moving = false;
+router.post("/api/database/move", adminMiddleware, async (req, res) => {
+  if (process.env.TRUSS_MULTI_TENANT === "true" || !req.tenantDbName) return res.status(400).json({ error: "Nothing to move on this install." });
+  if (_moving) return res.status(409).json({ error: "The move is already running." });
+  _moving = true;
+  try {
+    const { tables, conflicts } = await moveTables(req.tenantDbName);
+    if (conflicts.length) {
+      return res.status(409).json({ error: `These tables already exist in the new database: ${conflicts.join(", ")}. Rename or remove them there first.` });
+    }
+    await followMovedTables(req.tenantDbName);
+    if (tables.some((t) => t.startsWith("sample_app."))) await upsertSettingsKey("sample_app_db", req.tenantDbName);
+    await writeAuditLog("dashboard", "move", "database", req.tenantDbName, { tables }, req.tenant?.id || null);
+    return res.json({ ok: true, tables });
+  } catch (error) {
+    log.error({ err: error.message }, "moving tables failed");
+    return res.status(500).json({ error: error.message });
+  } finally {
+    _moving = false;
   }
 });
 
@@ -277,8 +287,8 @@ router.post("/api/backups/:id/restore", adminMiddleware, async (req, res) => {
     runPgTool("psql", getPool(), branchDb, ["-X", "-q", "-v", "ON_ERROR_STOP=1", "--single-transaction", "-f", filePath])
       .then(async () => {
         await getPool().query(
-          `insert into truss_internal.branches (parent_db, branch_db, label, ttl_hours, tenant_id) values (current_database(), $1, $2, 0, $3)`,
-          [branchDb, label, tenantId]
+          `insert into truss_internal.branches (parent_db, branch_db, label, ttl_hours, tenant_id) values (coalesce($4, current_database()), $1, $2, 0, $3)`,
+          [branchDb, label, tenantId, backup.db_name]
         );
         log.info({ filename: backup.filename, branchDb }, "backup restored");
         await writeAuditLog("dashboard", "restore", "backup", backup.id, { filename: backup.filename, branch_db: branchDb }, tenantId);

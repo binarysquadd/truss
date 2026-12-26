@@ -1,6 +1,6 @@
 import pg from "pg";
 import crypto from "node:crypto";
-import { getPool, getActiveDatabaseUrl } from "./state.js";
+import { getPool, getPoolForDatabase, getActiveDatabaseUrl } from "./state.js";
 import { ensureInternalSchema } from "./internal.js";
 import { quoteIdent } from "./helpers.js";
 import { fetchPublic } from "./ssrf.js";
@@ -11,8 +11,6 @@ const log = logger.child({ module: "realtime" });
 // ─── Realtime state ───
 
 export const realtimeClients = new Set();
-let _realtimeListener = null;
-export function getRealtimeListener() { return _realtimeListener; }
 export const realtimeChannels = new Set();
 export const realtimeEventLog = [];
 export const REALTIME_LOG_MAX = 200;
@@ -115,12 +113,16 @@ export function realtimeBroadcast(event, tenantId) {
 
 // ─── Realtime triggers ───
 
-export async function createRealtimeTrigger(schema, table, tenantId) {
-  const pool = getPool();
+// Subscriptions and webhooks are recorded in the main database; their tables can live in another one.
+const tablePool = (dbName) => (dbName ? getPoolForDatabase(dbName) : getPool());
+
+export async function createRealtimeTrigger(schema, table, tenantId, dbName = null) {
+  const pool = tablePool(dbName);
   const channel = realtimeChannelName(schema, table, tenantId);
   const fnName = `truss_internal.${channel}_fn`;
   const trigName = `${channel}_trg`;
 
+  await pool.query(`CREATE SCHEMA IF NOT EXISTS truss_internal`);
   await pool.query(`
     CREATE OR REPLACE FUNCTION ${fnName}() RETURNS trigger AS $$
     DECLARE
@@ -156,8 +158,8 @@ export async function createRealtimeTrigger(schema, table, tenantId) {
   `);
 }
 
-export async function dropRealtimeTrigger(schema, table, tenantId) {
-  const pool = getPool();
+export async function dropRealtimeTrigger(schema, table, tenantId, dbName = null) {
+  const pool = tablePool(dbName);
   const channel = realtimeChannelName(schema, table, tenantId);
   const fnName = `truss_internal.${channel}_fn`;
   const trigName = `${channel}_trg`;
@@ -203,13 +205,13 @@ export async function fireWebhook(webhook, eventType, payload) {
 }
 
 export async function createWebhookTrigger(webhook) {
-  const pool = getPool();
-  if (!pool) return;
+  const pool = tablePool(webhook.db_name);
   const channel = `truss_wh_${webhook.id}`.replace(/[^a-z0-9_]/gi, "_").toLowerCase();
   const fnName = `truss_internal.${channel}_fn`;
   const trigName = `${channel}_trg`;
   const events = (webhook.events || ["INSERT", "UPDATE", "DELETE"]).map(e => e.toUpperCase()).join(" OR ");
 
+  await pool.query(`CREATE SCHEMA IF NOT EXISTS truss_internal`);
   await pool.query(`
     CREATE OR REPLACE FUNCTION ${fnName}() RETURNS trigger AS $$
     DECLARE payload jsonb;
@@ -233,85 +235,159 @@ export async function createWebhookTrigger(webhook) {
     FOR EACH ROW EXECUTE FUNCTION ${fnName}()
   `);
 
-  if (_realtimeListener) {
-    await _realtimeListener.query(`LISTEN "${channel}"`);
-  }
   webhookTriggers.set(webhook.id, channel);
+  await listenOn(webhook.db_name, channel);
 }
 
-export async function dropWebhookTrigger(webhookId, tableSchema, tableName) {
-  const pool = getPool();
+export async function dropWebhookTrigger({ id: webhookId, table_schema: tableSchema, table_name: tableName, db_name: dbName }) {
+  const pool = tablePool(dbName);
   const channel = `truss_wh_${webhookId}`.replace(/[^a-z0-9_]/gi, "_").toLowerCase();
   const fnName = `truss_internal.${channel}_fn`;
   const trigName = `${channel}_trg`;
   try { await pool.query(`DROP TRIGGER IF EXISTS ${quoteIdent(trigName)} ON ${quoteIdent(tableSchema)}.${quoteIdent(tableName)}`); } catch {}
   try { await pool.query(`DROP FUNCTION IF EXISTS ${fnName}() CASCADE`); } catch {}
-  if (_realtimeListener) {
-    try { await _realtimeListener.query(`UNLISTEN "${channel}"`); } catch {}
-  }
+  await unlistenOn(dbName, channel);
   webhookTriggers.delete(webhookId);
 }
 
-// ─── Listener lifecycle ───
+// ─── Listeners: one connection per database that has subscriptions ───
 
-let _reconnectDelay = 3000;
-let _reconnectTimer = null;
+const _listeners = new Map(); // Map<dbName or "", { client, channels: Set, delay, timer, connecting }>
 
-function scheduleReconnect() {
-  if (_reconnectTimer) return; // already scheduled
-  _realtimeListener = null;
-  _reconnectTimer = setTimeout(async () => {
-    _reconnectTimer = null;
-    try { await bootstrapRealtimeListener(); _reconnectDelay = 3000; }
-    catch { _reconnectDelay = Math.min(_reconnectDelay * 2, 60000); scheduleReconnect(); }
-  }, _reconnectDelay);
+export function realtimeConnected() {
+  return [..._listeners.values()].some((l) => l.client);
 }
 
-export async function ensureRealtimeListener() {
-  if (_realtimeListener) return;
-  const dbUrl = getActiveDatabaseUrl();
-  if (!dbUrl) return;
+/** Start receiving a channel from one database. A null dbName means the main one. */
+export async function listenOn(dbName, channel) {
+  const key = dbName || "";
+  if (!_listeners.has(key)) _listeners.set(key, { client: null, channels: new Set(), delay: 3000, timer: null, connecting: null });
+  const listener = _listeners.get(key);
+  listener.channels.add(channel);
+  realtimeChannels.add(channel);
+  if (listener.client) await listener.client.query(`LISTEN "${channel}"`);
+  else await connectListener(key, listener).catch((err) => scheduleReconnect(key, listener, err));
+}
 
-  const client = new pg.Client({ connectionString: dbUrl });
-  await client.connect();
-  client.on("notification", (msg) => {
-    try {
-      const data = JSON.parse(msg.payload);
-      const tenantId = channelTenantMap.get(msg.channel) ?? undefined;
-      const event = { channel: msg.channel, ...data, tenant_id: tenantId !== undefined ? tenantId : null, received_at: new Date().toISOString() };
-      realtimeEventLog.unshift(event);
-      if (realtimeEventLog.length > REALTIME_LOG_MAX) realtimeEventLog.length = REALTIME_LOG_MAX;
-      realtimeBroadcast(event, tenantId);
-    } catch { /* malformed payload */ }
-    if (msg.channel.startsWith("truss_wh_")) {
-      (async () => {
-        try {
-          const pool = getPool();
-          for (const [whId, ch] of webhookTriggers.entries()) {
-            if (ch === msg.channel) {
-              const { rows } = await pool.query(`SELECT * FROM truss_internal.webhooks WHERE id = $1 AND active = true`, [whId]);
-              if (rows.length > 0) {
-                const data = JSON.parse(msg.payload);
-                await fireWebhook(rows[0], data.type, data);
-              }
-              break;
-            }
-          }
-        } catch { /* fire-and-forget */ }
-      })();
-    }
-  });
-  client.on("error", (err) => {
-    log.error({ err: err.message }, "realtime listener error");
-    scheduleReconnect();
-  });
-  client.on("end", () => {
-    scheduleReconnect();
-  });
-  _realtimeListener = client;
+export async function unlistenOn(dbName, channel) {
+  realtimeChannels.delete(channel);
+  const listener = _listeners.get(dbName || "");
+  if (!listener) return;
+  listener.channels.delete(channel);
+  try { await listener.client?.query(`UNLISTEN "${channel}"`); } catch { /* reconnecting anyway */ }
+}
 
-  for (const ch of realtimeChannels) {
-    await client.query(`LISTEN "${ch}"`);
+function connectListener(key, listener) {
+  listener.connecting ??= openListener(key, listener).finally(() => { listener.connecting = null; });
+  return listener.connecting;
+}
+
+async function openListener(key, listener) {
+  const url = new URL(getActiveDatabaseUrl());
+  if (key) url.pathname = `/${key}`;
+  const client = new pg.Client({ connectionString: url.toString() });
+  const lost = (err) => {
+    if (listener.client !== client) return;
+    listener.client = null;
+    client.end().catch(() => {});
+    scheduleReconnect(key, listener, err);
+  };
+  client.on("error", lost);
+  client.on("end", () => lost(new Error("connection closed")));
+  client.on("notification", onNotification);
+  try {
+    await client.connect();
+    for (const channel of listener.channels) await client.query(`LISTEN "${channel}"`);
+  } catch (err) {
+    client.end().catch(() => {});
+    throw err;
+  }
+  listener.client = client;
+  listener.delay = 3000;
+  // Anything added while we were connecting
+  for (const channel of listener.channels) await client.query(`LISTEN "${channel}"`);
+}
+
+function scheduleReconnect(key, listener, err) {
+  if (listener.timer) return;
+  log.warn({ database: key || "main", err: err?.message, retryMs: listener.delay }, "realtime listener lost, reconnecting");
+  listener.timer = setTimeout(() => {
+    listener.timer = null;
+    connectListener(key, listener).catch((e) => scheduleReconnect(key, listener, e));
+  }, listener.delay);
+  listener.delay = Math.min(listener.delay * 2, 60_000);
+}
+
+function onNotification(msg) {
+  try {
+    const data = JSON.parse(msg.payload);
+    const tenantId = channelTenantMap.get(msg.channel) ?? undefined;
+    const event = { channel: msg.channel, ...data, tenant_id: tenantId !== undefined ? tenantId : null, received_at: new Date().toISOString() };
+    realtimeEventLog.unshift(event);
+    if (realtimeEventLog.length > REALTIME_LOG_MAX) realtimeEventLog.length = REALTIME_LOG_MAX;
+    realtimeBroadcast(event, tenantId);
+  } catch { /* malformed payload */ }
+  if (msg.channel.startsWith("truss_wh_")) {
+    (async () => {
+      for (const [whId, ch] of webhookTriggers.entries()) {
+        if (ch !== msg.channel) continue;
+        const { rows } = await getPool().query(`SELECT * FROM truss_internal.webhooks WHERE id = $1 AND active = true`, [whId]);
+        if (rows.length > 0) {
+          const data = JSON.parse(msg.payload);
+          await fireWebhook(rows[0], data.type, data);
+        }
+        break;
+      }
+    })().catch((err) => log.warn({ err: err.message }, "webhook delivery skipped"));
+  }
+}
+
+/** Create the trigger, remember the subscription and start listening. */
+export async function subscribeTable({ schema, table, tenantId = null, dbName = null }) {
+  await createRealtimeTrigger(schema, table, tenantId, dbName);
+  await getPool().query(
+    `INSERT INTO truss_internal.realtime_subscriptions (schema_name, table_name, active, tenant_id, db_name)
+     VALUES ($1, $2, true, $3, $4)
+     ON CONFLICT ${tenantId == null
+       ? "(schema_name, table_name) WHERE tenant_id IS NULL"
+       : "(schema_name, table_name, tenant_id) WHERE tenant_id IS NOT NULL"}
+     DO UPDATE SET active = true, db_name = excluded.db_name`,
+    [schema, table, tenantId, dbName]
+  );
+  const channel = realtimeChannelName(schema, table, tenantId);
+  if (tenantId != null) channelTenantMap.set(channel, tenantId);
+  await listenOn(dbName, channel);
+  return channel;
+}
+
+export async function unsubscribeTable({ schema, table, tenantId = null }) {
+  const { rows } = await getPool().query(
+    `UPDATE truss_internal.realtime_subscriptions SET active = false
+     WHERE schema_name = $1 AND table_name = $2 AND tenant_id IS NOT DISTINCT FROM $3 RETURNING db_name`,
+    [schema, table, tenantId]
+  );
+  const dbName = rows[0]?.db_name || null;
+  await dropRealtimeTrigger(schema, table, tenantId, dbName);
+  const channel = realtimeChannelName(schema, table, tenantId);
+  channelTenantMap.delete(channel);
+  await unlistenOn(dbName, channel);
+}
+
+/** After the tables moved, listen where they are now and forget the old copies. */
+export async function followMovedTables(dbName) {
+  const pool = getPool();
+  const { rows } = await pool.query(
+    `UPDATE truss_internal.realtime_subscriptions SET db_name = $1 WHERE db_name IS NULL RETURNING schema_name, table_name, tenant_id, active`, [dbName]
+  );
+  for (const row of rows.filter((r) => r.active)) {
+    const channel = realtimeChannelName(row.schema_name, row.table_name, row.tenant_id);
+    await unlistenOn(null, channel);
+    await listenOn(dbName, channel);
+  }
+  const { rows: webhooks } = await pool.query(`UPDATE truss_internal.webhooks SET db_name = $1 WHERE db_name IS NULL RETURNING *`, [dbName]);
+  for (const webhook of webhooks.filter((w) => w.active)) {
+    await unlistenOn(null, webhookTriggers.get(webhook.id));
+    await createWebhookTrigger(webhook).catch((err) => log.warn({ webhookId: webhook.id, err: err.message }, "webhook trigger not restored"));
   }
 }
 
@@ -319,25 +395,20 @@ export async function bootstrapRealtimeListener() {
   const pool = getPool();
   if (!pool) return;
   try {
-    const { rows } = await pool.query(`SELECT schema_name, table_name, tenant_id FROM truss_internal.realtime_subscriptions WHERE active = true`);
+    await ensureInternalSchema();
+    const { rows } = await pool.query(`SELECT schema_name, table_name, tenant_id, db_name FROM truss_internal.realtime_subscriptions WHERE active = true`);
     for (const row of rows) {
-      const ch = realtimeChannelName(row.schema_name, row.table_name, row.tenant_id);
-      realtimeChannels.add(ch);
-      if (row.tenant_id != null) channelTenantMap.set(ch, row.tenant_id);
+      const channel = realtimeChannelName(row.schema_name, row.table_name, row.tenant_id);
+      if (row.tenant_id != null) channelTenantMap.set(channel, row.tenant_id);
+      await listenOn(row.db_name, channel);
     }
-    await ensureRealtimeListener();
-    log.info({ count: rows.length }, "realtime subscriptions loaded");
-    try {
-      await ensureInternalSchema();
-      const whResult = await pool.query(`SELECT * FROM truss_internal.webhooks WHERE active = true`);
-      for (const wh of whResult.rows) {
-        const channel = `truss_wh_${wh.id}`.replace(/[^a-z0-9_]/gi, "_").toLowerCase();
-        webhookTriggers.set(wh.id, channel);
-        realtimeChannels.add(channel);
-        try { await createWebhookTrigger(wh); } catch { /* trigger may already exist */ }
-      }
-    } catch { /* webhooks table may not exist yet */ }
+    const { rows: webhooks } = await pool.query(`SELECT * FROM truss_internal.webhooks WHERE active = true`);
+    for (const webhook of webhooks) {
+      try { await createWebhookTrigger(webhook); }
+      catch (err) { log.warn({ webhookId: webhook.id, err: err.message }, "webhook trigger not restored"); }
+    }
+    log.info({ subscriptions: rows.length, webhooks: webhooks.length }, "realtime restored");
   } catch (e) {
-    if (e.code !== "42P01") log.error({ err: e.message }, "realtime bootstrap error");
+    log.error({ err: e.message }, "realtime bootstrap error");
   }
 }

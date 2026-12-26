@@ -2,7 +2,7 @@ import express from "express";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { getCustomerPool, getActiveDatabaseUrl, MIGRATIONS_DIR } from "../lib/state.js";
+import { getPool, getActiveDatabaseUrl, MIGRATIONS_DIR } from "../lib/state.js";
 import {
   listMigrationFiles,
   migrationBaseName,
@@ -21,7 +21,7 @@ function quoteIdent(name) {
 // ─── Feature: Migration safety checks + diff preview ───
 
 router.post("/api/migrations/check", async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   const activeDatabaseUrl = getActiveDatabaseUrl();
   if (!pool || !activeDatabaseUrl) return res.status(500).json({ error: "DATABASE_URL is not set." });
   try {
@@ -157,7 +157,7 @@ async function readTrackingRecords(pool, schema, table) {
 }
 
 router.get("/api/migrations/idempotent/status", async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
 
   try {
@@ -276,7 +276,7 @@ router.get("/api/migrations/idempotent/status", async (req, res) => {
 });
 
 router.post("/api/migrations/idempotent/run", adminMiddleware, async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   const activeDatabaseUrl = getActiveDatabaseUrl();
   if (!pool || !activeDatabaseUrl) return res.status(500).json({ error: "DATABASE_URL is not set." });
 
@@ -400,7 +400,7 @@ router.post("/api/migrations/idempotent/run", adminMiddleware, async (req, res) 
 });
 
 router.post("/api/migrations/idempotent/mark-applied", adminMiddleware, async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
 
   const { migration } = req.body || {};
@@ -439,7 +439,7 @@ router.post("/api/migrations/idempotent/mark-applied", adminMiddleware, async (r
 });
 
 router.post("/api/migrations/idempotent/detect-schema", async (req, res) => {
-  const pool = getCustomerPool(req);
+  const pool = getPool();
   if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
 
   const { sql } = req.body || {};

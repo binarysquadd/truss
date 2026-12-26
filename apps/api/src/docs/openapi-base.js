@@ -1945,17 +1945,34 @@ export const openApiBase = {
       put: {
         tags: ["Database"],
         summary: "Update backup schedule",
-        description: "Configure the automated backup schedule (cron expression, retention).",
+        description: "Sets when backups run and how long scheduled ones are kept.",
         security: [{ SessionAuth: [] }],
         requestBody: {
           required: true,
-          content: { "application/json": { schema: { type: "object", properties: { enabled: { type: "boolean" }, cron: { type: "string" }, retention_days: { type: "integer" } } } } },
+          content: { "application/json": { schema: { type: "object", required: ["schedule"], properties: { schedule: { type: "object", properties: { enabled: { type: "boolean" }, frequency: { type: "string", enum: ["hourly", "daily", "weekly"] }, hour: { type: "integer", minimum: 0, maximum: 23, description: "UTC. Ignored for hourly." }, retention_days: { type: "integer", minimum: 1, maximum: 365 } } } } } } },
         },
         responses: {
           200: ok("Schedule updated"),
           401: noSession,
           500: noDb,
         },
+      },
+    },
+
+    "/api/database/move": {
+      get: {
+        tags: ["Database"],
+        summary: "List tables left in the main database",
+        description: "Tables created in the console before it used the organization's own database. Admin only.",
+        security: [{ SessionAuth: [] }],
+        responses: { 200: ok("Tables that can be copied"), 401: noSession, 500: noDb },
+      },
+      post: {
+        tags: ["Database"],
+        summary: "Copy those tables across",
+        description: "Copies them into the organization's database in one transaction. The originals are not changed. Returns 409 if a table with the same name is already there.",
+        security: [{ SessionAuth: [] }],
+        responses: { 200: ok("Tables copied"), 401: noSession, 500: noDb },
       },
     },
 

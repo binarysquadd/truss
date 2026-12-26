@@ -179,6 +179,16 @@ export function ensureInternalSchema() {
     alter table truss_internal.api_keys add column if not exists tenant_id text;
     alter table truss_internal.backups add column if not exists tenant_id text;
     alter table truss_internal.realtime_subscriptions add column if not exists tenant_id text;
+    -- Database the table lives in; null means the main database.
+    alter table truss_internal.realtime_subscriptions add column if not exists db_name text;
+    alter table truss_internal.webhooks add column if not exists db_name text;
+    -- Whose database the key reads and writes: the organization owner's.
+    alter table truss_internal.api_keys add column if not exists data_tenant_id text;
+    -- Set on scheduled backups only. The unique slot stops two API replicas from taking the same one.
+    alter table truss_internal.backups add column if not exists db_name text;
+    alter table truss_internal.backups add column if not exists schedule_slot timestamptz;
+    create unique index if not exists idx_backups_schedule_slot
+      on truss_internal.backups (coalesce(tenant_id, ''), db_name, schedule_slot) where schedule_slot is not null;
     create index if not exists idx_realtime_subs_tenant_id on truss_internal.realtime_subscriptions(tenant_id);
 
     alter table truss_internal.projects add column if not exists org_id text;

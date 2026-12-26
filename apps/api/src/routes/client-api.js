@@ -3,11 +3,12 @@ import { getPool, getCustomerPool, getActiveDatabaseUrl, QUERY_TIMEOUT_MS, API_P
 import { generateApiKey, apiKeyAuth, requireServiceRole } from "../lib/api-keys.js";
 import { runReadOnlySql, isTransactionControl } from "../lib/readonly-sql.js";
 import { ensureInternalSchema, getSettingsConfig, writeAuditLog } from "../lib/internal.js";
-import { maskConnectionString, getConnectionInfo, checkUrlReachable, quoteIdent } from "../lib/helpers.js";
+import { dataTenantId } from "../lib/tenant-db.js";
+import { maskConnectionString, checkUrlReachable, quoteIdent } from "../lib/helpers.js";
 import { kratosAdminRequest } from "../lib/kratos.js";
 import { hydraAdminRequest } from "../lib/hydra.js";
 import { getS3Client } from "../lib/s3.js";
-import { realtimeClients, realtimeChannels, realtimeEventLog, getRealtimeListener, webhookTriggers } from "../lib/realtime.js";
+import { realtimeClients, realtimeChannels, realtimeEventLog, realtimeConnected, webhookTriggers } from "../lib/realtime.js";
 import { KRATOS_PUBLIC_URL, KETO_READ_URL, STORAGE_S3_ENDPOINT, HYDRA_PUBLIC_URL, HYDRA_ADMIN_URL, OATHKEEPER_ADMIN_URL, OATHKEEPER_PROXY_URL } from "../lib/state.js";
 import { oathkeeperAdminRequest } from "../lib/oathkeeper.js";
 import { isConfigured as isCacheConfigured } from "../lib/cache.js";
@@ -144,10 +145,10 @@ router.post("/api/keys", async (req, res) => {
 
     const { fullKey, prefix, hash } = generateApiKey(keyType);
     const result = await getPool().query(
-      `insert into truss_internal.api_keys (key_type, key_prefix, key_hash, label, tenant_id, rate_limit)
-       values ($1, $2, $3, $4, $5, $6)
+      `insert into truss_internal.api_keys (key_type, key_prefix, key_hash, label, tenant_id, rate_limit, data_tenant_id)
+       values ($1, $2, $3, $4, $5, $6, $7)
        returning id, key_type, key_prefix, label, created_at, rate_limit`,
-      [keyType, prefix, hash, label, tenantId, rateLimit]
+      [keyType, prefix, hash, label, tenantId, rateLimit, await dataTenantId(tenantId, req.org?.id)]
     );
     writeAuditLog('dashboard', 'create', 'api_key', result.rows[0].id, { key_type: keyType, label, rate_limit: rateLimit }, tenantId);
     const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.ip || null;
@@ -744,8 +745,8 @@ router.post("/v1/keys", apiKeyAuth, requireServiceRole, async (req, res) => {
 
     const { fullKey, prefix, hash } = generateApiKey(keyType);
     const result = await pool.query(
-      `INSERT INTO truss_internal.api_keys (key_type, key_prefix, key_hash, label, project_id, tenant_id) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, key_type, key_prefix, label, project_id, created_at`,
-      [keyType, prefix, hash, label, projectId, tenantId]
+      `INSERT INTO truss_internal.api_keys (key_type, key_prefix, key_hash, label, project_id, tenant_id, data_tenant_id) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, key_type, key_prefix, label, project_id, created_at`,
+      [keyType, prefix, hash, label, projectId, tenantId, req.apiKey.dataTenantId]
     );
     writeAuditLog(req.apiKey?.id || 'api', 'create', 'api_key', result.rows[0].id, { key_type: keyType, label, project_id: projectId }, req.apiKey?.tenantId || null);
     const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.ip || null;
@@ -791,14 +792,14 @@ router.post("/v1/keys/:id/rotate", apiKeyAuth, requireServiceRole, async (req, r
     // Scope to the caller's tenant to prevent cross-tenant key takeover.
     const tenantId = req.apiKey?.tenantId || null;
     if (!tenantId) return res.status(401).json({ error: "Unauthorized." });
-    const old = await pool.query(`SELECT id, key_type, label, project_id FROM truss_internal.api_keys WHERE id = $1 AND tenant_id = $2 AND revoked = false`, [req.params.id, tenantId]);
+    const old = await pool.query(`SELECT id, key_type, label, project_id, data_tenant_id FROM truss_internal.api_keys WHERE id = $1 AND tenant_id = $2 AND revoked = false`, [req.params.id, tenantId]);
     if (old.rows.length === 0) return res.status(404).json({ error: "Key not found or already revoked." });
-    const { key_type, label, project_id } = old.rows[0];
+    const { key_type, label, project_id, data_tenant_id } = old.rows[0];
     await pool.query(`UPDATE truss_internal.api_keys SET revoked = true WHERE id = $1 AND tenant_id = $2`, [req.params.id, tenantId]);
     const { fullKey, prefix, hash } = generateApiKey(key_type);
     const result = await pool.query(
-      `INSERT INTO truss_internal.api_keys (key_type, key_prefix, key_hash, label, project_id, tenant_id) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, key_type, key_prefix, label, project_id, created_at`,
-      [key_type, prefix, hash, label, project_id, tenantId]
+      `INSERT INTO truss_internal.api_keys (key_type, key_prefix, key_hash, label, project_id, tenant_id, data_tenant_id) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, key_type, key_prefix, label, project_id, created_at`,
+      [key_type, prefix, hash, label, project_id, tenantId, data_tenant_id]
     );
     writeAuditLog(req.apiKey?.id || 'api', 'rotate', 'api_key', result.rows[0].id, { old_key_id: req.params.id, key_type: key_type }, tenantId);
     return res.status(201).json({ old_key_id: req.params.id, old_key_revoked: true, new_key: result.rows[0], secret: fullKey });
@@ -985,7 +986,7 @@ router.get("/v1/realtime", apiKeyAuth, requireServiceRole, async (req, res) => {
     const realtimeTenantId = req.apiKey?.tenantId || req.tenant?.id;
     const subs = await pool.query(`SELECT id, schema_name, table_name, active, created_at FROM truss_internal.realtime_subscriptions WHERE active = true AND tenant_id = $1 ORDER BY created_at DESC`, [realtimeTenantId]);
     return res.json({
-      listener_connected: Boolean(getRealtimeListener()),
+      listener_connected: realtimeConnected(),
       ws_clients: realtimeClients.size, active_channels: [...realtimeChannels],
       event_log_size: realtimeEventLog.length, recent_events: realtimeEventLog.slice(0, 10),
       subscriptions: subs.rows,

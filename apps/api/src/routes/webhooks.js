@@ -15,7 +15,7 @@ const isProd = process.env.NODE_ENV === "production";
 // exposes a boolean `has_secret` instead so the UI can show "signing enabled".
 const WEBHOOK_PUBLIC_COLUMNS = `
   id, name, table_schema, table_name, events, url, active,
-  created_at, last_fired_at, fail_count, tenant_id,
+  created_at, last_fired_at, fail_count, tenant_id, db_name,
   (secret IS NOT NULL AND secret != '') AS has_secret
 `;
 
@@ -136,9 +136,9 @@ router.post("/api/webhooks", async (req, res) => {
       return res.status(403).json({ error: "Webhook limit reached (max 50). Delete unused webhooks to create new ones." });
     }
     const { rows } = await pool.query(
-      `INSERT INTO truss_internal.webhooks (name, table_schema, table_name, events, url, headers, secret, tenant_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING ${WEBHOOK_PUBLIC_COLUMNS}`,
-      [name || `${tableName} webhook`, tableSchema, tableName, events, url, JSON.stringify(headers), secret, tenantId]
+      `INSERT INTO truss_internal.webhooks (name, table_schema, table_name, events, url, headers, secret, tenant_id, db_name)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING ${WEBHOOK_PUBLIC_COLUMNS}`,
+      [name || `${tableName} webhook`, tableSchema, tableName, events, url, JSON.stringify(headers), secret, tenantId, req.tenantDbName || null]
     );
     const webhook = rows[0];
     await createWebhookTrigger(webhook);
@@ -187,7 +187,7 @@ router.patch("/api/webhooks/:id", async (req, res) => {
     const { rows } = await pool.query(`UPDATE truss_internal.webhooks SET ${updates.join(", ")} WHERE id = $${idx} AND tenant_id = $${idx + 1} RETURNING ${WEBHOOK_PUBLIC_COLUMNS}`, vals);
     // Recreate trigger if table/events changed
     if (rows[0].active) {
-      await dropWebhookTrigger(id, wh.table_schema, wh.table_name);
+      await dropWebhookTrigger(wh);
       await createWebhookTrigger(rows[0]);
     }
     writeAuditLog('dashboard', 'update', 'webhook', id, { name: rows[0].name, url: rows[0].url, active: rows[0].active }, tenantId);
@@ -208,7 +208,7 @@ router.delete("/api/webhooks/:id", async (req, res) => {
   try {
     const existing = await pool.query(`SELECT * FROM truss_internal.webhooks WHERE id = $1 AND tenant_id = $2`, [id, tenantId]);
     if (existing.rows.length > 0) {
-      await dropWebhookTrigger(id, existing.rows[0].table_schema, existing.rows[0].table_name);
+      await dropWebhookTrigger(existing.rows[0]);
     }
     const deletedName = existing.rows.length > 0 ? existing.rows[0].name : null;
     await pool.query(`DELETE FROM truss_internal.webhooks WHERE id = $1 AND tenant_id = $2`, [id, tenantId]);

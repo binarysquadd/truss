@@ -1,9 +1,9 @@
 import express from "express";
 import crypto from "crypto";
-import { getPool, KETO_READ_URL, KETO_WRITE_URL, KETO_ADMIN_TOKEN } from "../lib/state.js";
-import { ensureInternalSchema } from "../lib/internal.js";
+import { getPool, getCustomerPool, getPoolForDatabase, KETO_READ_URL, KETO_WRITE_URL, KETO_ADMIN_TOKEN } from "../lib/state.js";
+import { ensureInternalSchema, getSettingsConfig, upsertSettingsKey } from "../lib/internal.js";
 import { generateApiKey } from "../lib/api-keys.js";
-import { createRealtimeTrigger, createWebhookTrigger } from "../lib/realtime.js";
+import { subscribeTable, createWebhookTrigger } from "../lib/realtime.js";
 import { getS3Client } from "../lib/s3.js";
 import { CreateBucketCommand, PutObjectCommand, ListObjectsV2Command, DeleteObjectsCommand, DeleteBucketCommand, HeadBucketCommand } from "@aws-sdk/client-s3";
 import { kratosAdminRequest } from "../lib/kratos.js";
@@ -39,8 +39,8 @@ router.use("/api/sample-app", (req, res, next) => {
 });
 
 // ─── GET /api/sample-app/status ───
-router.get("/api/sample-app/status", async (_req, res) => {
-  const pool = getPool();
+router.get("/api/sample-app/status", async (req, res) => {
+  const pool = getCustomerPool(req);
   if (!pool) return res.status(503).json({ error: "No database connected" });
   try {
     const { rows } = await pool.query(
@@ -88,7 +88,7 @@ router.get("/api/sample-app/status", async (_req, res) => {
     // Realtime subscriptions on sample_app
     let realtimeSubscriptionCount = 0;
     try {
-      const r = await pool.query(
+      const r = await getPool().query(
         `SELECT count(*) AS c FROM truss_internal.realtime_subscriptions WHERE schema_name = 'sample_app' AND active = true`
       );
       realtimeSubscriptionCount = Number(r.rows[0].c);
@@ -97,7 +97,7 @@ router.get("/api/sample-app/status", async (_req, res) => {
     // Webhooks on sample_app
     let webhookCount = 0;
     try {
-      const r = await pool.query(
+      const r = await getPool().query(
         `SELECT count(*) AS c FROM truss_internal.webhooks WHERE table_schema = 'sample_app'`
       );
       webhookCount = Number(r.rows[0].c);
@@ -106,7 +106,7 @@ router.get("/api/sample-app/status", async (_req, res) => {
     // API keys
     let apiKeyCount = 0;
     try {
-      const r = await pool.query(
+      const r = await getPool().query(
         `SELECT count(*) AS c FROM truss_internal.api_keys WHERE revoked = false`
       );
       apiKeyCount = Number(r.rows[0].c);
@@ -183,7 +183,7 @@ router.get("/api/sample-app/status", async (_req, res) => {
 
 // ─── POST /api/sample-app/load ───
 router.post("/api/sample-app/load", async (req, res) => {
-  const pool = getPool();
+  const pool = getCustomerPool(req);
   if (!pool) return res.status(503).json({ error: "No database connected" });
 
   try {
@@ -203,6 +203,7 @@ router.post("/api/sample-app/load", async (req, res) => {
 
     // 1. Create schema + tables
     await pool.query(`CREATE SCHEMA sample_app`);
+    await upsertSettingsKey("sample_app_db", req.tenantDbName || "");
 
     await pool.query(`
       CREATE TABLE sample_app.users (
@@ -510,33 +511,23 @@ router.post("/api/sample-app/load", async (req, res) => {
 
     // 9. Realtime subscription on sample_app.posts
     try {
-      await createRealtimeTrigger("sample_app", "posts");
-      await pool.query(`
-        INSERT INTO truss_internal.realtime_subscriptions (schema_name, table_name, active)
-        VALUES ('sample_app', 'posts', true)
-        ON CONFLICT (schema_name, table_name) DO UPDATE SET active = true
-      `);
+      await subscribeTable({ schema: "sample_app", table: "posts", dbName: req.tenantDbName || null });
     } catch (e) {
       log.warn({ err: e.message }, "could not create realtime subscription for posts");
     }
 
     // Additional realtime subscription on sample_app.comments
     try {
-      await createRealtimeTrigger("sample_app", "comments");
-      await pool.query(`
-        INSERT INTO truss_internal.realtime_subscriptions (schema_name, table_name, active)
-        VALUES ('sample_app', 'comments', true)
-        ON CONFLICT (schema_name, table_name) DO UPDATE SET active = true
-      `);
+      await subscribeTable({ schema: "sample_app", table: "comments", dbName: req.tenantDbName || null });
     } catch (e) {
       log.warn({ err: e.message }, "could not create realtime subscription for comments");
     }
 
     // 10. Webhook on sample_app.comments for INSERT
     try {
-      const { rows: whRows } = await pool.query(
-        `INSERT INTO truss_internal.webhooks (name, table_schema, table_name, events, url, headers, secret, tenant_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+      const { rows: whRows } = await getPool().query(
+        `INSERT INTO truss_internal.webhooks (name, table_schema, table_name, events, url, headers, secret, tenant_id, db_name)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
         [
           "New Comment Notification",
           "sample_app",
@@ -546,6 +537,7 @@ router.post("/api/sample-app/load", async (req, res) => {
           JSON.stringify({ "Content-Type": "application/json" }),
           "sample-webhook-secret",
           tenantId,
+          req.tenantDbName || null,
         ]
       );
       if (whRows[0]) {
@@ -557,9 +549,9 @@ router.post("/api/sample-app/load", async (req, res) => {
 
     // Additional webhook on sample_app.posts for UPDATE (post published/edited)
     try {
-      const { rows: whRows2 } = await pool.query(
-        `INSERT INTO truss_internal.webhooks (name, table_schema, table_name, events, url, headers, secret, tenant_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+      const { rows: whRows2 } = await getPool().query(
+        `INSERT INTO truss_internal.webhooks (name, table_schema, table_name, events, url, headers, secret, tenant_id, db_name)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
         [
           "Post Updated Notification",
           "sample_app",
@@ -569,6 +561,7 @@ router.post("/api/sample-app/load", async (req, res) => {
           JSON.stringify({ "Content-Type": "application/json" }),
           "sample-webhook-secret-2",
           tenantId,
+          req.tenantDbName || null,
         ]
       );
       if (whRows2[0]) {
@@ -587,7 +580,7 @@ router.post("/api/sample-app/load", async (req, res) => {
       { name: "Post Stats View", sql: "SELECT * FROM sample_app.post_stats\nORDER BY comment_count DESC\nLIMIT 15;", tags: ["sample-app", "views"] },
     ];
     for (const sq of savedQueries) {
-      await pool.query(
+      await getPool().query(
         `INSERT INTO truss_internal.saved_queries (id, name, sql_text, schema_name, tags, tenant_id)
          VALUES ($1, $2, $3, 'sample_app', $4, $5)`,
         [`sample-${sq.name.toLowerCase().replace(/\s+/g, "-")}`, sq.name, sq.sql, sq.tags, tenantId]
@@ -595,7 +588,7 @@ router.post("/api/sample-app/load", async (req, res) => {
     }
 
     // 12. Ensure API keys exist (anon + service_role)
-    const { rows: existingKeys } = await pool.query(
+    const { rows: existingKeys } = await getPool().query(
       `SELECT key_type FROM truss_internal.api_keys WHERE revoked = false`
     );
     const existingTypes = new Set(existingKeys.map((k) => k.key_type));
@@ -603,7 +596,7 @@ router.post("/api/sample-app/load", async (req, res) => {
     for (const keyType of ["anon", "service_role"]) {
       if (!existingTypes.has(keyType)) {
         const { fullKey, prefix, hash } = generateApiKey(keyType);
-        await pool.query(
+        await getPool().query(
           `INSERT INTO truss_internal.api_keys (key_type, key_prefix, key_hash, label, tenant_id)
            VALUES ($1, $2, $3, $4, $5)`,
           [keyType, prefix, hash, `Sample App ${keyType}`, tenantId]
@@ -616,7 +609,7 @@ router.post("/api/sample-app/load", async (req, res) => {
     // (anon keys are public by design — like a Supabase anon key embedded in a frontend.)
     await pool.query(`CREATE TABLE IF NOT EXISTS sample_app.app_meta (key text PRIMARY KEY, value text)`);
     const demoKey = generateApiKey("anon");
-    await pool.query(
+    await getPool().query(
       `INSERT INTO truss_internal.api_keys (key_type, key_prefix, key_hash, label, tenant_id) VALUES ('anon', $1, $2, $3, $4)`,
       [demoKey.prefix, demoKey.hash, "Sample App Demo (anon)", tenantId]
     );
@@ -793,7 +786,7 @@ router.post("/api/sample-app/load", async (req, res) => {
 
 // ─── DELETE /api/sample-app/unload ───
 router.delete("/api/sample-app/unload", async (req, res) => {
-  const pool = getPool();
+  const pool = getCustomerPool(req);
   if (!pool) return res.status(503).json({ error: "No database connected" });
 
   try {
@@ -871,28 +864,28 @@ router.delete("/api/sample-app/unload", async (req, res) => {
 
     // Remove realtime subscriptions
     try {
-      await pool.query(
+      await getPool().query(
         `DELETE FROM truss_internal.realtime_subscriptions WHERE schema_name = 'sample_app'`
       );
     } catch { /* ignore */ }
 
     // Remove webhooks on sample_app tables
     try {
-      await pool.query(
+      await getPool().query(
         `DELETE FROM truss_internal.webhooks WHERE table_schema = 'sample_app'`
       );
     } catch { /* ignore */ }
 
     // Remove saved queries tagged with sample-app
     try {
-      await pool.query(
+      await getPool().query(
         `DELETE FROM truss_internal.saved_queries WHERE 'sample-app' = ANY(tags)`
       );
     } catch { /* ignore */ }
 
     // Revoke the demo anon key + clear the demo cache entry
     try {
-      await pool.query(`UPDATE truss_internal.api_keys SET revoked = true WHERE label = 'Sample App Demo (anon)'`);
+      await getPool().query(`UPDATE truss_internal.api_keys SET revoked = true WHERE label = 'Sample App Demo (anon)'`);
     } catch { /* ignore */ }
     try {
       const c = cache.getClient?.();
@@ -915,6 +908,12 @@ router.delete("/api/sample-app/unload", async (req, res) => {
 // All endpoints are public + shareable (no session).
 // ═══════════════════════════════════════════════════════════════════════
 
+// The demo is public, so there is no session to tell us which database holds it.
+const samplePool = async () => {
+  const dbName = (await getSettingsConfig()).sample_app_db;
+  return dbName ? getPoolForDatabase(dbName) : getPool();
+};
+
 const sampleLoaded = async (pool) =>
   (await pool.query(`SELECT 1 FROM information_schema.schemata WHERE schema_name='sample_app'`)).rows.length > 0;
 
@@ -925,7 +924,7 @@ router.get("/api/sample-app/demo", (_req, res) => {
 
 // GET /api/sample-app/demo/meta — bootstrap: sign-in-as users, tags, public anon key, realtime WS, tech credits.
 router.get("/api/sample-app/demo/meta", async (_req, res) => {
-  const pool = getPool();
+  const pool = await samplePool();
   if (!pool || !(await sampleLoaded(pool))) return res.json({ loaded: false });
   let anonKey = "";
   try { anonKey = (await pool.query(`SELECT value FROM sample_app.app_meta WHERE key='anon_api_key'`)).rows[0]?.value || ""; } catch { /* ignore */ }
@@ -939,7 +938,7 @@ router.get("/api/sample-app/demo/meta", async (_req, res) => {
 
 // GET /api/sample-app/demo/posts?q=&tag= — the feed (published only = RLS intent; full-text search + tag filter; reaction counts from Valkey).
 router.get("/api/sample-app/demo/posts", async (req, res) => {
-  const pool = getPool();
+  const pool = await samplePool();
   if (!pool || !(await sampleLoaded(pool))) return res.json({ posts: [] });
   const tag = (req.query.tag || "").toString().trim();
   const q = (req.query.q || "").toString().trim().split(/\s+/).filter(Boolean).join(" & ");
@@ -963,7 +962,7 @@ router.get("/api/sample-app/demo/posts", async (req, res) => {
 
 // GET /api/sample-app/demo/posts/:id — a post with author, comments, storage attachments, related posts, reactions.
 router.get("/api/sample-app/demo/posts/:id", async (req, res) => {
-  const pool = getPool();
+  const pool = await samplePool();
   if (!pool || !(await sampleLoaded(pool))) return res.status(404).json({ error: "not loaded" });
   try {
     const post = (await pool.query(
@@ -989,7 +988,7 @@ router.get("/api/sample-app/demo/posts/:id", async (req, res) => {
 
 // POST /api/sample-app/demo/posts/:id/comment { body, authorId } — add a comment (fires realtime + the webhook).
 router.post("/api/sample-app/demo/posts/:id/comment", async (req, res) => {
-  const pool = getPool();
+  const pool = await samplePool();
   if (!pool || !(await sampleLoaded(pool))) return res.status(404).json({ error: "not loaded" });
   const body = (req.body?.body || "").toString().slice(0, 500).trim();
   if (!body) return res.status(400).json({ error: "body is required" });

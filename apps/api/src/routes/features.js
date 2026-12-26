@@ -1,5 +1,6 @@
 import express from "express";
 import { getPool, getCustomerPool, getActiveDatabaseUrl } from "../lib/state.js";
+import { parseSchedule } from "../lib/backups.js";
 import { ensureInternalSchema, upsertSettingsKey } from "../lib/internal.js";
 import { adminMiddleware } from "../lib/session.js";
 
@@ -131,12 +132,14 @@ router.get("/api/backups/schedule", async (req, res) => {
 router.put("/api/backups/schedule", adminMiddleware, async (req, res) => {
   const pool = getPool();
   if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
-  const schedule = req.body?.schedule;
-  if (!schedule || typeof schedule !== "object") return res.status(400).json({ error: "schedule object is required." });
+  if (!req.body?.schedule || typeof req.body.schedule !== "object") return res.status(400).json({ error: "schedule object is required." });
+  let schedule;
+  try { schedule = parseSchedule(req.body.schedule); }
+  catch (error) { return res.status(400).json({ error: error.message }); }
   try {
     await ensureInternalSchema();
     const tenantId = req.tenant?.id || null;
-    await upsertSettingsKey("backup_schedule", JSON.stringify(schedule), tenantId);
+    await upsertSettingsKey("backup_schedule", JSON.stringify({ ...schedule, db_name: req.tenantDbName || null }), tenantId);
     return res.json({ ok: true, schedule });
   } catch (error) {
     return res.status(500).json({ error: error instanceof Error ? error.message : "Failed to save backup schedule." });

@@ -3,14 +3,12 @@ import { getPool, getCustomerPool } from "../lib/state.js";
 import { ensureInternalSchema } from "../lib/internal.js";
 import {
   realtimeClients,
-  getRealtimeListener,
-  realtimeChannels,
+  realtimeConnected,
   realtimeEventLog,
   realtimeChannelName,
   channelTenantMap,
-  createRealtimeTrigger,
-  dropRealtimeTrigger,
-  ensureRealtimeListener,
+  subscribeTable,
+  unsubscribeTable,
   presenceMap,
 } from "../lib/realtime.js";
 import logger from "../lib/logger.js";
@@ -66,24 +64,7 @@ router.post("/api/realtime/subscribe", async (req, res) => {
     const check = await customerPool.query(`SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2`, [schema, table]);
     if (check.rows.length === 0) return res.status(404).json({ error: `Table ${schema}.${table} not found` });
 
-    // Create trigger
-    await createRealtimeTrigger(schema, table, tenantId);
-
-    // Persist subscription
-    await pool.query(`
-      INSERT INTO truss_internal.realtime_subscriptions (schema_name, table_name, active, tenant_id)
-      VALUES ($1, $2, true, $3)
-      ON CONFLICT (schema_name, table_name, tenant_id) WHERE tenant_id IS NOT NULL
-        DO UPDATE SET active = true
-    `, [schema, table, tenantId]);
-
-    // LISTEN on channel
-    const channel = realtimeChannelName(schema, table, tenantId);
-    realtimeChannels.add(channel);
-    if (tenantId != null) channelTenantMap.set(channel, tenantId);
-    await ensureRealtimeListener();
-    const listener = getRealtimeListener();
-    if (listener) await listener.query(`LISTEN "${channel}"`);
+    const channel = await subscribeTable({ schema, table, tenantId, dbName: req.tenantDbName || null });
 
     // Audit
     try {
@@ -110,20 +91,7 @@ router.delete("/api/realtime/subscribe", async (req, res) => {
   const tenantId = req.tenant?.id || null;
 
   try {
-    await dropRealtimeTrigger(String(schema), String(table), tenantId);
-
-    await pool.query(
-      `UPDATE truss_internal.realtime_subscriptions SET active = false WHERE schema_name = $1 AND table_name = $2 AND tenant_id = $3`,
-      [schema, table, tenantId]
-    );
-
-    const channel = realtimeChannelName(String(schema), String(table), tenantId);
-    realtimeChannels.delete(channel);
-    channelTenantMap.delete(channel);
-    const listener = getRealtimeListener();
-    if (listener) {
-      try { await listener.query(`UNLISTEN "${channel}"`); } catch { /* */ }
-    }
+    await unsubscribeTable({ schema: String(schema), table: String(table), tenantId });
 
     // Audit
     try {
@@ -186,7 +154,7 @@ router.get("/api/realtime/status", async (req, res) => {
     } catch { /* table may not exist */ }
   }
   return res.json({
-    connected: !!getRealtimeListener(),
+    connected: realtimeConnected(),
     wsClients: realtimeClients.size,
     activeChannels: tenantChannels.length,
     channels: tenantChannels,

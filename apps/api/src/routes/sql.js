@@ -120,7 +120,7 @@ router.get("/api/connections/current", async (req, res) => {
   }
 
   try {
-    const connection = await getConnectionInfo();
+    const connection = await getConnectionInfo(getCustomerPool(req));
     const isAdmin = req.tenant?.isAdmin;
 
     // Non-admin users get a sanitized view — no internal IPs or raw connection strings
@@ -141,7 +141,7 @@ router.get("/api/connections/current", async (req, res) => {
 
     return res.json({
       source: getActiveDatabaseUrl() === DEFAULT_DATABASE_URL ? "default" : "custom",
-      maskedUrl: maskConnectionString(getActiveDatabaseUrl()),
+      maskedUrl: maskConnectionString(getActiveDatabaseUrl().replace(/\/[^/?]+(\?|$)/, `/${connection.database_name}$1`)),
       fingerprint: fingerprintConnectionString(getActiveDatabaseUrl()),
       connection,
     });
@@ -227,7 +227,7 @@ router.get("/api/sql/metadata", async (req, res) => {
   try {
     const hidden = getHiddenSchemas(req);
     const [connection, tableRows] = await Promise.all([
-      getConnectionInfo(),
+      getConnectionInfo(getCustomerPool(req)),
       getCustomerPool(req).query(
         `
         select table_schema, table_name
@@ -987,7 +987,7 @@ router.get("/api/sql/diagnostics", async (req, res) => {
 
   try {
     const pool = getCustomerPool(req);
-    const connection = await getConnectionInfo();
+    const connection = await getConnectionInfo(getCustomerPool(req));
     const startedAt = Date.now();
     await pool.query("select 1");
     const pingMs = Date.now() - startedAt;

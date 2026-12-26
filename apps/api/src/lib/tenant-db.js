@@ -1,4 +1,4 @@
-import { getPool, getPoolForDatabase, evictPool } from "./state.js";
+import { getPool, getPoolForDatabase, evictPool, getActiveDatabaseUrl, DEFAULT_DATABASE_URL } from "./state.js";
 import logger from "./logger.js";
 
 const log = logger.child({ module: "tenant-db" });
@@ -26,7 +26,7 @@ export function clearDbNameCache(tenantId) {
 // ─── Lookup ───
 
 /** Get the database name for a tenant. Returns null if not provisioned. */
-export async function getTenantDbName(tenantId) {
+export async function getTenantDbName(tenantId, { strict = false } = {}) {
   if (!tenantId) return null;
 
   const cached = getCachedDbName(tenantId);
@@ -45,6 +45,7 @@ export async function getTenantDbName(tenantId) {
     return dbName;
   } catch (err) {
     log.error({ err: err.message, tenantId }, "Failed to look up tenant database");
+    if (strict) throw err;
     return null;
   }
 }
@@ -54,6 +55,45 @@ export async function getTenantPool(tenantId) {
   const dbName = await getTenantDbName(tenantId);
   if (!dbName) return null;
   return getPoolForDatabase(dbName);
+}
+
+// ─── Which database holds an organization's data ───
+// Members share the database of the organization's owner. Without an organization it is your own.
+
+const _orgOwnerCache = new Map(); // Map<orgId, { ownerId, ts }>
+
+export async function dataTenantId(tenantId, orgId) {
+  if (!orgId) return tenantId;
+  const cached = _orgOwnerCache.get(orgId);
+  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.ownerId;
+  const { rows } = await getPool().query(`SELECT owner_tenant_id FROM truss_internal.organizations WHERE id = $1`, [orgId]);
+  const ownerId = rows[0]?.owner_tenant_id || tenantId;
+  _orgOwnerCache.set(orgId, { ownerId, ts: Date.now() });
+  return ownerId;
+}
+
+const _provisioning = new Map(); // Map<tenantId, Promise<dbName|null>>
+const PROVISION_RETRY_MS = 60_000;
+
+/** Database name for a tenant, created on first use. Null means the main database: this login may not create others. */
+export async function ensureTenantDatabase(tenantId) {
+  if (!tenantId || tenantId === "local") return null;
+  // The console was pointed at another server on purpose, so use that database.
+  if (getActiveDatabaseUrl() !== DEFAULT_DATABASE_URL) return null;
+  const existing = await getTenantDbName(tenantId, { strict: true });
+  if (existing) return existing;
+  if (!_provisioning.has(tenantId)) {
+    const attempt = provisionTenantDatabase(tenantId).then(
+      (dbName) => { _provisioning.delete(tenantId); return dbName; },
+      (err) => {
+        if (err.code !== "42501") { _provisioning.delete(tenantId); throw err; }
+        setTimeout(() => _provisioning.delete(tenantId), PROVISION_RETRY_MS).unref();
+        return null;
+      }
+    );
+    _provisioning.set(tenantId, attempt);
+  }
+  return _provisioning.get(tenantId);
 }
 
 // ─── Provisioning ───
@@ -127,6 +167,8 @@ async function runTenantBaseline(dbName) {
       CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
       CREATE EXTENSION IF NOT EXISTS "pg_trgm";
       CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+      -- Holds the realtime, webhook and search trigger functions
+      CREATE SCHEMA IF NOT EXISTS truss_internal;
     `);
     // pgvector may not be available on all installations — try but don't fail
     try {

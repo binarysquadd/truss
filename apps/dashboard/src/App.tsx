@@ -403,6 +403,9 @@ function App() {
   const [isBackupsLoading, setIsBackupsLoading] = useState(false);
   const [backupError, setBackupError] = useState<string | null>(null);
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
+  const [tablesToMove, setTablesToMove] = useState<string[]>([]);
+  const [isMovingTables, setIsMovingTables] = useState(false);
+  const [moveTablesError, setMoveTablesError] = useState<string | null>(null);
 
   // --- S7: Consumption ---
   const [consumption, setConsumption] = useState<Record<string, any> | null>(null);
@@ -1211,14 +1214,44 @@ function App() {
   }, [apiBaseUrl]);
 
   const saveBackupSchedule = useCallback(async () => {
+    setBackupError(null);
+    setBackupNotice(null);
     try {
-      await apiFetch(`${apiBaseUrl}/api/backups/schedule`, {
+      const response = await apiFetch(`${apiBaseUrl}/api/backups/schedule`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ schedule: backupSchedule }),
       });
-    } catch {}
+      const body = await parseApiResponse(response);
+      if (!response.ok) throw new Error(body.error || "Failed to save the schedule.");
+      setBackupNotice(backupSchedule.enabled ? "Schedule saved. Backups will run on time from now on." : "Schedule saved. Scheduled backups are off.");
+    } catch (err: any) {
+      setBackupError(err.message);
+    }
   }, [apiBaseUrl, backupSchedule]);
+
+  const loadTablesToMove = useCallback(async () => {
+    try {
+      const response = await apiFetch(`${apiBaseUrl}/api/database/move`);
+      const body = await parseApiResponse(response);
+      setTablesToMove(response.ok ? body.tables || [] : []);
+    } catch { setTablesToMove([]); }
+  }, [apiBaseUrl]);
+
+  const moveTables = useCallback(async () => {
+    setIsMovingTables(true);
+    setMoveTablesError(null);
+    try {
+      const response = await apiFetch(`${apiBaseUrl}/api/database/move`, { method: "POST" });
+      const body = await parseApiResponse(response);
+      if (!response.ok) throw new Error(body.error || "The tables could not be copied.");
+      window.location.reload();
+    } catch (err: any) {
+      setMoveTablesError(err.message);
+    } finally {
+      setIsMovingTables(false);
+    }
+  }, [apiBaseUrl]);
 
   const loadWalConfig = useCallback(async () => {
     setIsWalConfigLoading(true);
@@ -2462,6 +2495,10 @@ function App() {
       loadProjectDetail(id);
     }
   }, [loadProjectDetail]);
+
+  useEffect(() => {
+    loadTablesToMove();
+  }, [loadTablesToMove]);
 
   // Resolve pending project slug from URL routing (/p/:slug/...)
   useEffect(() => {
@@ -5688,6 +5725,29 @@ function App() {
         )}
 
         <div className="flex min-h-0 flex-col">
+          {tablesToMove.length > 0 && (primaryNav === "home" || primaryNav === "database" || primaryNav === "sql") && (
+            <div role="status" className="m-4 mb-0 flex items-start justify-between gap-4 rounded border border-amber-900/50 bg-amber-950/20 p-4">
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-amber-300">
+                  {tablesToMove.length === 1 ? "1 table is" : `${tablesToMove.length} tables are`} still in the old database
+                </p>
+                <p className="mt-1 text-sm text-slate-300">
+                  The console now uses the same database as your API keys. Copy your earlier tables across to see them here. The originals are not changed.
+                </p>
+                <p className="mt-1 break-words font-mono text-xs text-slate-400">
+                  {tablesToMove.slice(0, 8).join(", ")}{tablesToMove.length > 8 ? ` and ${tablesToMove.length - 8} more` : ""}
+                </p>
+                {moveTablesError && <p className="mt-2 text-sm text-red-300">{moveTablesError}</p>}
+              </div>
+              <button
+                onClick={moveTables}
+                disabled={isMovingTables}
+                className="shrink-0 rounded bg-accent-500 px-3 py-2 text-sm font-medium text-slate-950 hover:bg-accent-400"
+              >
+                {isMovingTables ? "Copying…" : "Copy tables"}
+              </button>
+            </div>
+          )}
           {(primaryNav === "database" || primaryNav === "sql")
             ? renderMainPanel()
             : <div className="mx-auto w-full max-w-[1200px] min-h-0 flex-1 flex flex-col">{renderMainPanel()}</div>

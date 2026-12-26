@@ -174,6 +174,7 @@ router.post("/api/search/setup", adminMiddleware, async (req, res) => {
     await pool.query(`UPDATE "${schema}"."${table}" SET "${tsvecCol}" = ${expr}`);
     // 4. Create trigger function
     const fnName = `truss_internal.fts_${schema}_${table}_fn`;
+    await pool.query(`CREATE SCHEMA IF NOT EXISTS truss_internal`);
     await pool.query(`
       CREATE OR REPLACE FUNCTION ${fnName}() RETURNS trigger AS $$
       BEGIN

@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { getPool, getPoolForDatabase } from "./state.js";
-import { getTenantDbName, provisionTenantDatabase } from "./tenant-db.js";
+import { getTenantDbName, provisionTenantDatabase, dataTenantId, ensureTenantDatabase } from "./tenant-db.js";
 import { logLogin, logSecurityEvent } from "./observability.js";
 import { ensureInternalSchema, writeAuditLog } from "./internal.js";
 import { generateApiKey } from "./api-keys.js";
@@ -346,6 +346,7 @@ export function resolveOrg(req, res, next) {
     })
     .catch(() => {
       req.org = null;
+      req.orgFailed = true;
       next();
     });
 }
@@ -435,12 +436,14 @@ const SKIP_TENANT_POOL_PREFIXES = [
 
 export function resolveTenantPool(req, res, next) {
   // Skip if no tenant, demo user, or platform-only routes
-  if (!req.tenant || req.tenant.isDemo) return next();
+  if (!req.tenant || req.tenant.isDemo || req.tenantPool) return next();
   const p = req.path;
   if (SKIP_TENANT_POOL_PREFIXES.some(prefix => p === prefix.slice(0, -1) || p.startsWith(prefix))) return next();
 
+  if (req.orgFailed) return res.status(503).json({ error: "Database not available. Please try again." });
+
   // Async resolution — look up tenant's database, attach pool
-  getTenantDbName(req.tenant.id).then(dbName => {
+  dataTenantId(req.tenant.id, req.org?.id).then(ensureTenantDatabase).then(dbName => {
     if (dbName) {
       req.tenantPool = getPoolForDatabase(dbName);
       req.tenantDbName = dbName;
@@ -448,9 +451,9 @@ export function resolveTenantPool(req, res, next) {
     // If no dbName, tenantPool stays null → getCustomerPool() will fallback to platform pool
     next();
   }).catch(err => {
-    // Don't block the request — just log and continue with platform pool
-    log.warn({ err: err.message, tenantId: req.tenant.id }, "Failed to resolve tenant pool");
-    next();
+    // Never fall back to another database: a write could land in the wrong place.
+    log.error({ err: err.message, tenantId: req.tenant.id }, "Failed to resolve tenant pool");
+    res.status(503).json({ error: "Database not available. Please try again." });
   });
 }
 
