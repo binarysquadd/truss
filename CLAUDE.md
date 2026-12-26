@@ -225,11 +225,13 @@ Run `npm audit` before every release. Fix all high/critical before shipping. Acc
 
 | Package | Via | Severity | Why unfixable | Action |
 |---------|-----|----------|---------------|--------|
-| `dompurify` | `monaco-editor` → `@monaco-editor/react` | Moderate | `monaco-editor` pins `dompurify@3.2.7` exactly; npm `overrides` in workspace root cannot override a pinned transitive dep | Wait for `monaco-editor` to bump its pinned dompurify past 3.3.3 |
+| `dompurify` | `monaco-editor` | High | `monaco-editor` pins an exact version; npm `overrides` in the workspace root cannot replace it. Truss's own `dompurify` is current. | Wait for `monaco-editor` to pin 3.4.19 or later |
+| `css-select`, `domutils` | `astro` → `svgo` | High | Denial of service through hostile SVG. It only runs while building the docs, on our own files. | Wait for `svgo` to move to `css-select` 7 |
 
 ### Packages to keep updated (were vulnerable, now fixed)
 
-- `nodemailer` — upgrade from 6.x to 8.x resolved DoS, SMTP injection, and domain confusion CVEs. Our `createTransport`/`sendMail` API usage is unchanged between versions.
+- `nodemailer` — now on 11.x. Upgrades from 6.x resolved DoS, SMTP injection, domain confusion and file-access bypass CVEs. Our `createTransport`/`sendMail` API usage is unchanged between versions.
+- `cookie` in `apps/docs` — a direct dependency only so Astro's build finds v2; Express keeps its own 0.7.
 - `vite` — path traversal and file read CVEs; always keep on latest minor
 - `astro` / `@astrojs/starlight` — upgraded from astro 5→6, starlight 0.33→0.39 (May 2026). Required adding `docsLoader()` in `src/content.config.ts` for the new Content Layer API. Also keep on latest minor within current major.
 - `dompurify` (direct usage) — multiple XSS/prototype pollution CVEs; always keep on latest
