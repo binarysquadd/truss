@@ -8,9 +8,14 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"; cd "$here"
 
-FILES=(-f docker-compose.selfhosted.yml -f docker-compose.observability.yml --env-file .env.selfhosted)
+# Own project name and throwaway secrets, so a real install on this machine is never touched.
+ENV_FILE="$(mktemp)"
+rand() { openssl rand -hex 16; }
+sed -E "s/^(ENCRYPTION_KEY)=.*/\1=$(rand)$(rand)/" .env.selfhosted.example \
+  | while IFS= read -r l; do case "$l" in *=GENERATE_*) echo "${l%%=*}=$(rand)";; *) echo "$l";; esac; done >"$ENV_FILE"
+FILES=(-p truss-e2e -f docker-compose.selfhosted.yml -f docker-compose.observability.yml --env-file "$ENV_FILE")
 
-cleanup() { docker compose "${FILES[@]}" down -v --remove-orphans >/dev/null 2>&1 || true; }
+cleanup() { docker compose "${FILES[@]}" down -v --remove-orphans >/dev/null 2>&1 || true; rm -f "$ENV_FILE"; }
 trap cleanup EXIT
 say() { printf '\n== %s ==\n' "$1"; }
 
@@ -22,7 +27,7 @@ docker build -t ghcr.io/binarysquadd/truss-dashboard:latest -f selfhosted/Docker
 docker build -t ghcr.io/binarysquadd/truss-mcp:latest -f apps/mcp/Dockerfile apps/mcp
 
 say "bring up the self-hosted + observability stacks"
-docker compose "${FILES[@]}" up -d
+docker compose "${FILES[@]}" up -d || { docker compose "${FILES[@]}" ps -a; docker compose "${FILES[@]}" logs --tail=30; exit 1; }
 
 # The API port (8787) is exposed but NOT published to the host in the self-hosted compose —
 # it is reached in-network via the dashboard/oathkeeper proxy. So we probe + drive traffic

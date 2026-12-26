@@ -8,6 +8,7 @@ set -euo pipefail
 
 CLUSTER="${CLUSTER:-truss-e2e}"
 NS=default
+VERSION=e2e
 here="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$here"
 
@@ -27,9 +28,18 @@ say() { printf '\n== %s ==\n' "$1"; }
 say "create fresh kind cluster ($CLUSTER)"
 kind create cluster --name "$CLUSTER" --wait 120s
 
-say "build manager + install CRD"
+say "build manager + api image, install CRD"
+# The api image is built from source because the operator runs its migrations in a real Job.
+docker build -q -t "ghcr.io/binarysquadd/truss-api:$VERSION" -f ../apps/api/Dockerfile ../apps/api >/dev/null &
+IMAGE_PID=$!
 make build >/dev/null
 make install
+# The manager runs outside the cluster, so the apiserver cannot reach its conversion webhook.
+# Conversion itself is covered by unit tests.
+kubectl patch crd trussinstances.apps.truss.binarysquad.org --type=json \
+  -p '[{"op":"replace","path":"/spec/conversion","value":{"strategy":"None"}}]'
+wait "$IMAGE_PID"
+kind load docker-image "ghcr.io/binarysquadd/truss-api:$VERSION" --name "$CLUSTER"
 
 say "install Prometheus-operator CRDs (so the operator's ServiceMonitor/PrometheusRule become real objects)"
 # Integrate mode: the operator emits monitoring CRs for the cluster's Prometheus stack. We install
@@ -52,14 +62,18 @@ then
 fi
 echo "OK rejected: $(tail -1 /tmp/truss-cel.err)"
 
-say "apply postgres secret + a valid TrussInstance"
-kubectl create secret generic truss-db -n "$NS" --from-literal=database-url='postgres://user:pass@host:5432/truss'
-kubectl apply -f - <<'EOF'
+say "start a throwaway Postgres, then apply its secret + a valid TrussInstance"
+kubectl create deployment e2e-db -n "$NS" --image=postgres:16-alpine --port=5432
+kubectl set env deployment/e2e-db -n "$NS" POSTGRES_USER=truss POSTGRES_PASSWORD=e2e POSTGRES_DB=truss
+kubectl expose deployment e2e-db -n "$NS" --port=5432
+kubectl rollout status deployment/e2e-db -n "$NS" --timeout=120s
+kubectl create secret generic truss-db -n "$NS" --from-literal=database-url='postgres://truss:e2e@e2e-db:5432/truss'
+kubectl apply -f - <<EOF
 apiVersion: apps.truss.binarysquad.org/v1alpha1
 kind: TrussInstance
 metadata: { name: e2e, namespace: default }
 spec:
-  version: "0.2.0"
+  version: "$VERSION"
   publicURL: https://e2e.truss.binarysquad.org
   scaling: { profile: small }
   dependencies:
@@ -71,16 +85,17 @@ spec:
 EOF
 
 say "run the manager against the cluster"
-./bin/manager --metrics-bind-address=0 --health-probe-bind-address=0 --leader-elect=false >/tmp/truss-mgr.log 2>&1 &
+# No serving certificate here; the admission webhooks have their own tests.
+ENABLE_WEBHOOKS=false ./bin/manager --metrics-bind-address=0 --health-probe-bind-address=0 --leader-elect=false >/tmp/truss-mgr.log 2>&1 &
 MGR_PID=$!
 
 say "wait for the operator to create the api + dashboard Deployments"
 ok=""
-for _ in $(seq 1 30); do
+for _ in $(seq 1 60); do
   if kubectl get deploy e2e-api e2e-dashboard -n "$NS" >/dev/null 2>&1; then ok=1; break; fi
   sleep 2
 done
-[[ -n "$ok" ]] || { echo "FAIL: Deployments not created"; tail -20 /tmp/truss-mgr.log; exit 1; }
+[[ -n "$ok" ]] || { echo "FAIL: Deployments not created"; kubectl get trussinstance,job,pod -n "$NS"; kubectl logs -n "$NS" -l app.kubernetes.io/component=migrate --tail=30; tail -20 /tmp/truss-mgr.log; exit 1; }
 kubectl get deploy,svc -n "$NS" -l app.kubernetes.io/instance=e2e
 echo "phase: $(kubectl get trussinstance e2e -n "$NS" -o jsonpath='{.status.phase}')"
 
