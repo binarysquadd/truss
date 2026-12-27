@@ -567,6 +567,7 @@ function App() {
   const [auditLogDistinctActions, setAuditLogDistinctActions] = useState<string[]>([]);
   const [backupSchedule, setBackupSchedule] = useState({ enabled: false, frequency: "daily", hour: 3, retention_days: 7 });
   const [walConfig, setWalConfig] = useState<Record<string, any>>({});
+  const [pitrPlan, setPitrPlan] = useState<any>(null);
   const [isWalConfigLoading, setIsWalConfigLoading] = useState(false);
   // All modules always enabled — flat-pack billing (differentiated by resource limits, not features)
   const [edgePlaygroundSql, setEdgePlaygroundSql] = useState("SELECT now()");
@@ -1258,7 +1259,7 @@ function App() {
     try {
       const response = await apiFetch(`${apiBaseUrl}/api/backups/wal-config`);
       const body = await parseApiResponse(response);
-      if (response.ok) setWalConfig(body as any);
+      if (response.ok) setWalConfig((body as any).current || {});
     } catch {} finally { setIsWalConfigLoading(false); }
   }, [apiBaseUrl]);
 
@@ -1269,8 +1270,8 @@ function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ targetTime }),
       });
-      return await parseApiResponse(response);
-    } catch { return null; }
+      setPitrPlan(await parseApiResponse(response));
+    } catch { setPitrPlan({ error: "Truss could not be reached. Try again." }); }
   }, [apiBaseUrl]);
 
   // Module toggles removed — flat-pack billing means all features always enabled.
@@ -4747,7 +4748,7 @@ function App() {
     corsConfig, setCorsConfig, isCorsLoading, setIsCorsLoading, fdwData, setFdwData, isFdwLoading,
     setIsFdwLoading, migrationPreview, setMigrationPreview, migrationSafetyCheck, setMigrationSafetyCheck,
     isMigrationChecking, setIsMigrationChecking, providerConfigs, setProviderConfigs, auditLogsTotal,
-    setAuditLogsTotal, backupSchedule, setBackupSchedule, walConfig, setWalConfig, isWalConfigLoading,
+    setAuditLogsTotal, backupSchedule, setBackupSchedule, walConfig, setWalConfig, pitrPlan, isWalConfigLoading,
     setIsWalConfigLoading, edgePlaygroundSql, setEdgePlaygroundSql,
     edgePlaygroundKey, setEdgePlaygroundKey, edgePlaygroundResult, setEdgePlaygroundResult, isEdgePlaygroundLoading,
     setIsEdgePlaygroundLoading, ketoNamespaces, setKetoNamespaces, ketoTuples, setKetoTuples, ketoTuplesNextToken,

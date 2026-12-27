@@ -1,6 +1,7 @@
 import express from "express";
 import { getPool, getCustomerPool, getActiveDatabaseUrl } from "../lib/state.js";
 import { parseSchedule } from "../lib/backups.js";
+import { restorePlan } from "../lib/pitr.js";
 import { ensureInternalSchema, upsertSettingsKey } from "../lib/internal.js";
 import { adminMiddleware } from "../lib/session.js";
 
@@ -151,10 +152,11 @@ router.get("/api/backups/wal-config", async (req, res) => {
   if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
   try {
     const customerPool = getCustomerPool(req);
-    const [archiveMode, archiveCommand, walLevel] = await Promise.all([
+    const [archiveMode, archiveCommand, walLevel, archiver] = await Promise.all([
       customerPool.query(`show archive_mode`),
       customerPool.query(`show archive_command`),
       customerPool.query(`show wal_level`),
+      customerPool.query(`select last_archived_time from pg_stat_archiver`),
     ]);
     await ensureInternalSchema();
     const tenantId = req.tenant?.id || null;
@@ -168,6 +170,7 @@ router.get("/api/backups/wal-config", async (req, res) => {
         archive_mode: archiveMode.rows[0]?.archive_mode || "off",
         archive_command: archiveCommand.rows[0]?.archive_command || "",
         wal_level: walLevel.rows[0]?.wal_level || "replica",
+        last_archived_time: archiver.rows[0]?.last_archived_time || null,
       },
       config: savedConfig,
     });
@@ -191,48 +194,11 @@ router.put("/api/backups/wal-config", adminMiddleware, async (req, res) => {
   }
 });
 
-router.post("/api/backups/pitr", adminMiddleware, async (req, res) => {
-  const pool = getPool();
-  const activeDatabaseUrl = getActiveDatabaseUrl();
-  if (!pool || !activeDatabaseUrl) return res.status(500).json({ error: "DATABASE_URL is not set." });
-  const targetTime = String(req.body?.targetTime || "").trim();
-  if (!targetTime) return res.status(400).json({ error: "targetTime (ISO 8601) is required." });
-  try {
-    // Validate the timestamp
-    const ts = new Date(targetTime);
-    if (isNaN(ts.getTime())) return res.status(400).json({ error: "Invalid targetTime format." });
-    if (ts > new Date()) return res.status(400).json({ error: "targetTime cannot be in the future." });
-
-    // Check that WAL archiving is enabled
-    const customerPool = getCustomerPool(req);
-    const archiveResult = await customerPool.query(`show archive_mode`);
-    const archiveMode = archiveResult.rows[0]?.archive_mode || "off";
-
-    // Record the PITR request
-    await ensureInternalSchema();
-    const insertResult = await pool.query(
-      `insert into truss_internal.backups (filename, status) values ($1, 'running') returning *`,
-      [`pitr_${targetTime.replace(/[:.]/g, "-")}`]
-    );
-
-    return res.status(202).json({
-      id: insertResult.rows[0].id,
-      targetTime: ts.toISOString(),
-      archiveMode,
-      message: archiveMode === "on"
-        ? "PITR restore initiated. The database will recover to the target timestamp using WAL archives."
-        : "WAL archiving is not enabled. PITR requires archive_mode=on and continuous WAL archiving. The request has been recorded but cannot proceed without WAL archives.",
-      instructions: archiveMode !== "on" ? [
-        "1. Set archive_mode = on in postgresql.conf",
-        "2. Set archive_command to copy WAL files to your archive location",
-        "3. Restart PostgreSQL",
-        "4. Take a base backup with pg_basebackup",
-        "5. Then PITR will be available for any point after the base backup",
-      ] : null,
-    });
-  } catch (error) {
-    return res.status(500).json({ error: error instanceof Error ? error.message : "Failed to initiate PITR." });
-  }
+router.post("/api/backups/pitr", adminMiddleware, (req, res) => {
+  const target = new Date(String(req.body?.targetTime || ""));
+  if (isNaN(target.getTime())) return res.status(400).json({ error: "targetTime is required, for example 2026-12-27T10:15:00Z." });
+  if (target > new Date()) return res.status(400).json({ error: "targetTime cannot be in the future." });
+  return res.json(restorePlan(target));
 });
 
 // ─── Enabled Modules (flat-pack: all features always enabled) ───

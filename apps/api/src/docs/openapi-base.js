@@ -2009,14 +2009,14 @@ export const openApiBase = {
       post: {
         tags: ["Database"],
         summary: "Point-in-time recovery",
-        description: "Restore the database to a specific point in time using WAL archives.",
+        description: "Changes nothing. On an install run by the Truss operator with backups on, returns the command that starts a copy of it as it was at targetTime. Elsewhere, says what to do instead.",
         security: [{ SessionAuth: [] }],
         requestBody: {
           required: true,
-          content: { "application/json": { schema: { type: "object", required: ["target_time"], properties: { target_time: { type: "string", format: "date-time" } } } } },
+          content: { "application/json": { schema: { type: "object", required: ["targetTime"], properties: { targetTime: { type: "string", format: "date-time" } } } } },
         },
         responses: {
-          200: ok("Recovery initiated"),
+          200: ok("How to restore"),
           400: err("Invalid target time"),
           401: noSession,
           500: noDb,

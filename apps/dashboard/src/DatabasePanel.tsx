@@ -279,7 +279,7 @@ export function renderDatabaseMain(s: any): React.JSX.Element | null {
     loadPerformanceAdvisor, loadSecurityAdvisor, loadSlowQueries, loadSqlDiagnostics, loadWalConfig,
     lockData, metadata, migrationError, migrationInfo, migrationPreview,
     migrationSafetyCheck, newMigrationName, performanceAdvisor, performanceAdvisorError,
-    performanceAdvisorInfo, primaryNav, requestPitr, restoreBackup, resultFilter, runExplain, runMigrationSafetyCheck,
+    performanceAdvisorInfo, primaryNav, pitrPlan, requestPitr, restoreBackup, resultFilter, runExplain, runMigrationSafetyCheck,
     runQuery, saveBackupSchedule, savedQueries, savedQuerySearch, savedQueryTagFilter,
     securityAdvisor, securityAdvisorError, securityAdvisorInfo, selectedSchema, selectedTable,
     setActiveTabId, setActiveTableBrowserTabId, setAutovacuumData, setBackupError, setBackupSchedule,
@@ -4126,9 +4126,9 @@ export function renderDatabaseMain(s: any): React.JSX.Element | null {
                   <p className="mt-0.5 text-slate-200">{String(walConfig.wal_level || "unknown")}</p>
                 </div>
                 <div className="rounded border border-slate-800 bg-slate-950 px-3 py-2 text-xs">
-                  <p className="text-slate-500">archive_command</p>
-                  <p className="mt-0.5 truncate text-slate-400 text-[11px]" title={String(walConfig.archive_command || "")}>
-                    {String(walConfig.archive_command || "not set")}
+                  <p className="text-slate-500">Last archived</p>
+                  <p className="mt-0.5 text-slate-200">
+                    {walConfig.last_archived_time ? new Date(walConfig.last_archived_time).toLocaleString() : "never"}
                   </p>
                 </div>
               </div>
@@ -4142,30 +4142,40 @@ export function renderDatabaseMain(s: any): React.JSX.Element | null {
             {/* Point-in-Time Restore */}
             <div className="mb-4 rounded border border-slate-800 bg-slate-900/40 p-4">
               <h3 className="mb-2 text-xs font-medium text-slate-200">Point-in-Time Restore (PITR)</h3>
-              <p className="mb-3 text-[11px] text-slate-500">Restore the database to a specific point in time using WAL archives.</p>
-              <div className="flex items-end gap-2">
-                <div className="flex-1">
-                  <label className="text-[10px] uppercase tracking-wide text-slate-500">Restore to timestamp</label>
+              <p className="mb-3 text-xs text-slate-400">See your data as it was at a chosen moment, for example just before a mistake. It opens as a second Truss, and this one is not changed.</p>
+              <form
+                className="flex items-end gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const value = String(new FormData(e.currentTarget).get("moment") || "");
+                  if (value) requestPitr(new Date(value).toISOString());
+                }}
+              >
+                <label className="flex-1 text-xs text-slate-400">
+                  Moment to go back to (your local time)
                   <input
-                    id="pitr-timestamp"
+                    name="moment"
                     type="datetime-local"
+                    step={1}
+                    required
                     className="mt-0.5 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-200"
                   />
-                </div>
-                <button
-                  onClick={() => {
-                    const el = document.getElementById("pitr-timestamp") as HTMLInputElement;
-                    if (!el.value) { setBackupError("Select a timestamp for PITR."); return; }
-                    requestPitr(new Date(el.value).toISOString());
-                  }}
-                  disabled={walConfig.archive_mode !== "on"}
-                  className="rounded bg-amber-500 px-3 py-1.5 text-xs font-medium text-slate-950 hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  Restore
+                </label>
+                <button type="submit" className="rounded bg-accent-500 px-3 py-1.5 text-xs font-medium text-slate-950 hover:bg-accent-400">
+                  Show how
                 </button>
-              </div>
-              {walConfig.archive_mode !== "on" && (
-                <p className="mt-2 text-[10px] text-slate-500">Enable WAL archiving above to use PITR.</p>
+              </form>
+              {pitrPlan && (
+                <div className="mt-3 text-xs text-slate-300" role="status">
+                  <p>{pitrPlan.error || pitrPlan.message}</p>
+                  {pitrPlan.command && (
+                    <>
+                      <p className="mt-2">Run this where you have kubectl and jq:</p>
+                      <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-all rounded border border-slate-800 bg-slate-950 p-2 text-slate-200">{pitrPlan.command}</pre>
+                      <button onClick={() => navigator.clipboard.writeText(pitrPlan.command)} className="mt-1 text-accent-300 hover:underline">Copy</button>
+                    </>
+                  )}
+                </div>
               )}
             </div>
 
