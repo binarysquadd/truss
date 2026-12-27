@@ -125,7 +125,8 @@ spec:
 ```
 
 The `dev` profile gets a single Postgres instance; `medium` and `large` get a 3-instance HA
-cluster. Pair it with `spec.backup.enabled` for CNPG scheduled backups and PITR.
+cluster. Replicas don't help against a wrong
+`DELETE`, which reaches them too. For that, turn on [point-in-time recovery](/guides/point-in-time-recovery/).
 
 ### What happens when the primary fails
 

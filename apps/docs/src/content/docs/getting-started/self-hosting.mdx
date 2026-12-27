@@ -76,7 +76,7 @@ and (optionally) adding a `ServiceMonitor`, alerts and a Grafana dashboard for y
 It manages the **app tier** (API + dashboard) and, when you ask for it, the **full dependency
 stack**: managed Postgres with HA via [CloudNativePG](https://cloudnative-pg.io) (the `medium` /
 `large` profiles run 3 instances), plus managed RustFS, Valkey, and flagd, a pre-roll migration
-Job, and scheduled backups + PITR. Each dependency **defaults to `managed`** (the operator
+Job, and scheduled backups with [point-in-time recovery](/guides/point-in-time-recovery/). Each dependency **defaults to `managed`** (the operator
 provisions it); set `mode: byo` + an `existingSecret` to point at your own instead. The operator
 also runs itself HA (2 replicas + leader election) and serves a `v1beta1` API alongside `v1alpha1`
 through a conversion webhook.
@@ -84,7 +84,8 @@ through a conversion webhook.
 <Aside type="caution" title="Prerequisites">
 The operator needs [**cert-manager**](https://cert-manager.io) installed — it serves the
 validating/defaulting admission and conversion webhooks over TLS. For `postgres.mode: managed`
-you also need the [**CloudNativePG**](https://cloudnative-pg.io) operator.
+you also need the [**CloudNativePG**](https://cloudnative-pg.io) operator. For its backups, also
+install the [**Barman Cloud plugin**](https://cloudnative-pg.io/plugin-barman-cloud/docs/installation/).
 </Aside>
 
 Install the controller + CRDs from the release bundle, then apply an instance:

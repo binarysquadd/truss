@@ -337,7 +337,7 @@ Restore loads the backup into a **new branch database**, so your live database i
 
 ### Point-in-time recovery
 
-PITR allows you to restore your database to a specific timestamp. This relies on WAL (Write-Ahead Log) archiving being enabled in your PostgreSQL configuration. From the dashboard, select a backup and choose "Restore to point in time" to specify a target timestamp.
+To go back to any moment, not only to a backup, see [Point-in-Time Recovery](/guides/point-in-time-recovery/). Truss can do that for a Postgres its Kubernetes operator runs. For a hosted Postgres, use your provider's restore.
 
 ## Full-Text Search
 

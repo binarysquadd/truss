@@ -1,11 +1,11 @@
 ---
 title: Database Branching & Backups
-description: Create isolated database branches for testing and manage backups with point-in-time recovery.
+description: Create isolated database branches for testing and manage backups.
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-Truss lets you create isolated copies of your database for testing, development, or migration verification. Branches are full PostgreSQL databases created from a template, giving you an exact copy of schema and data. Backups use `pg_dump` and support point-in-time recovery.
+Truss lets you create isolated copies of your database for testing, development, or migration verification. Branches are full PostgreSQL databases created from a template, giving you an exact copy of schema and data. Backups use `pg_dump`.
 
 :::note[Admin session required]
 Branch create/delete and backup snapshot/restore/delete require an admin dashboard session (a
@@ -174,15 +174,7 @@ Restore loads the backup into a **new branch database**, so your live database i
 
 ### Point-in-Time Recovery
 
-PITR lets you restore your database to a specific timestamp. This requires WAL (Write-Ahead Log) archiving to be enabled in your PostgreSQL configuration.
-
-From the dashboard:
-1. Navigate to **Database > Backups**
-2. Select a backup
-3. Choose "Restore to point in time"
-4. Specify a target timestamp (must be within the WAL retention window)
-
-The restore creates a new branch at the specified point in time.
+To go back to any moment, see [Point-in-Time Recovery](/guides/point-in-time-recovery/). It needs a Postgres that the Truss operator runs.
 
 ---
 
@@ -229,7 +221,7 @@ curl -X POST http://localhost:8787/api/migrations/idempotent/run
 The **Database** panel provides:
 
 - **Branches tab** — create, switch, and delete branches with size and TTL information
-- **Backups tab** — create backups, view status, restore to branch or point-in-time
+- **Backups tab** — create backups, view status, restore to a branch
 - **Branch indicator** — when connected to a branch, the dashboard shows a banner indicating the active branch name
 
 ---
