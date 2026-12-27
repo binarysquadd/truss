@@ -65,6 +65,7 @@ func (r *TrussInstanceReconciler) event(ti *appsv1alpha1.TrussInstance, eventTyp
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=monitoring.coreos.com,resources=servicemonitors;prometheusrules,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=postgresql.cnpg.io,resources=clusters;scheduledbackups;backups,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=barmancloud.cnpg.io,resources=objectstores,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile moves the cluster toward the desired state described by a TrussInstance.
 // It is level-triggered and idempotent: it re-derives the whole desired state every
@@ -88,6 +89,7 @@ func (r *TrussInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 	// Deletion: run finalizer cleanup, then release the object.
 	if !ti.DeletionTimestamp.IsZero() {
+		forgetDatabaseMetrics(&ti)
 		if controllerutil.ContainsFinalizer(&ti, finalizerName) {
 			// Owned objects (app tier, and the managed CNPG cluster) carry owner
 			// refs, so Kubernetes GCs them for us; the finalizer stays as the seam

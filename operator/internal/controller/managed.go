@@ -21,6 +21,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -91,26 +92,6 @@ func (r *TrussInstanceReconciler) desiredManagedPostgres(ti *appsv1alpha1.TrussI
 			"method": "any", "number": int64(1), "dataDurability": "required", "failoverQuorum": true,
 		}}
 	}
-	// Backups/PITR: wire CNPG's object-store archive (WAL + base backups). This
-	// enables point-in-time recovery; the ScheduledBackup (applied separately) drives
-	// the periodic base backups. Uses the in-tree barmanObjectStore config.
-	if b := ti.Spec.Backup; b.Enabled && b.DestinationPath != "" && b.ExistingSecret != "" {
-		obj := map[string]any{
-			"destinationPath": b.DestinationPath,
-			"s3Credentials": map[string]any{
-				"accessKeyId":     map[string]any{"name": b.ExistingSecret, "key": "ACCESS_KEY_ID"},
-				"secretAccessKey": map[string]any{"name": b.ExistingSecret, "key": "SECRET_ACCESS_KEY"},
-			},
-		}
-		if b.EndpointURL != "" {
-			obj["endpointURL"] = b.EndpointURL
-		}
-		backup := map[string]any{"barmanObjectStore": obj}
-		if b.RetentionPolicy != "" {
-			backup["retentionPolicy"] = b.RetentionPolicy
-		}
-		spec["backup"] = backup
-	}
 	u := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": cnpgClusterGVK.GroupVersion().String(),
 		"kind":       cnpgClusterGVK.Kind,
@@ -119,35 +100,6 @@ func (r *TrussInstanceReconciler) desiredManagedPostgres(ti *appsv1alpha1.TrussI
 			"namespace": ti.Namespace,
 		},
 		"spec": spec,
-	}}
-	if err := controllerutil.SetControllerReference(ti, u, r.Scheme); err != nil {
-		return nil, err
-	}
-	return u, nil
-}
-
-// cnpgScheduledBackupGVK is the CNPG ScheduledBackup kind driving periodic base backups.
-var cnpgScheduledBackupGVK = schema.GroupVersionKind{Group: "postgresql.cnpg.io", Version: "v1", Kind: "ScheduledBackup"}
-
-// desiredScheduledBackup builds the CNPG ScheduledBackup the operator owns, pointed
-// at the managed Cluster. CNPG uses a 6-field (seconds-first) cron.
-func (r *TrussInstanceReconciler) desiredScheduledBackup(ti *appsv1alpha1.TrussInstance) (*unstructured.Unstructured, error) {
-	schedule := ti.Spec.Backup.Schedule
-	if schedule == "" {
-		schedule = "0 0 2 * * *" // 02:00 daily
-	}
-	u := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": cnpgScheduledBackupGVK.GroupVersion().String(),
-		"kind":       cnpgScheduledBackupGVK.Kind,
-		"metadata": map[string]any{
-			"name":      cnpgClusterName(ti) + "-backup",
-			"namespace": ti.Namespace,
-		},
-		"spec": map[string]any{
-			"schedule":             schedule,
-			"backupOwnerReference": "self",
-			"cluster":              map[string]any{"name": cnpgClusterName(ti)},
-		},
 	}}
 	if err := controllerutil.SetControllerReference(ti, u, r.Scheme); err != nil {
 		return nil, err
@@ -168,54 +120,72 @@ func (r *TrussInstanceReconciler) ensureManagedPostgres(ctx context.Context, ti 
 		return depResult{reason: "CloudNativePGNotInstalled", msg: "managed postgres requires the CloudNativePG operator (CRD postgresql.cnpg.io) in the cluster"}, nil
 	}
 
+	if b := ti.Spec.Backup; b.Enabled && (b.DestinationPath == "" || b.ExistingSecret == "") {
+		return depResult{reason: "BackupMisconfigured", msg: "backup.enabled requires backup.destinationPath and backup.existingSecret"}, nil
+	}
+
 	obj, err := r.desiredManagedPostgres(ti)
 	if err != nil {
 		return depResult{}, err
 	}
 	// Pin the version of a new cluster. An existing one keeps its image and first-start setup.
 	image := managedPGImage
-	existing := &unstructured.Unstructured{}
-	existing.SetGroupVersionKind(cnpgClusterGVK)
+	plugin := r.crdPresent(barmanObjectStoreGVK)
+	existing := newUnstructured(cnpgClusterGVK, obj.GetNamespace(), obj.GetName())
 	if err := r.Get(ctx, client.ObjectKeyFromObject(obj), existing); err == nil {
+		// An instance that was deleted and made again must not take over what is left of the old database.
+		if owner := metav1.GetControllerOf(existing); owner != nil && owner.UID != ti.UID {
+			return depResult{reason: "PostgresProvisioning", msg: "waiting for the previous database " + obj.GetName() + " to be removed"}, nil
+		}
 		image, _, _ = unstructured.NestedString(existing.Object, "spec", "imageName")
-		if bootstrap, ok, _ := unstructured.NestedMap(existing.Object, "spec", "bootstrap"); ok {
-			if err := unstructured.SetNestedMap(obj.Object, bootstrap, "spec", "bootstrap"); err != nil {
-				return depResult{}, err
+		for _, field := range []string{"bootstrap", "externalClusters"} {
+			if v, ok, _ := unstructured.NestedFieldCopy(existing.Object, "spec", field); ok {
+				if err := unstructured.SetNestedField(obj.Object, v, "spec", field); err != nil {
+					return depResult{}, err
+				}
 			}
 		}
 	} else if !apierrors.IsNotFound(err) {
 		return depResult{}, err
+	} else if ti.Spec.Restore != nil {
+		source := newUnstructured(cnpgClusterGVK, ti.Namespace, ti.Spec.Restore.From+"-pg")
+		if err := r.Get(ctx, client.ObjectKeyFromObject(source), source); client.IgnoreNotFound(err) != nil {
+			return depResult{}, err
+		}
+		if problem, err := r.checkRestore(ctx, ti, source, plugin); err != nil || problem != nil {
+			if problem == nil {
+				problem = &depResult{}
+			}
+			return *problem, err
+		}
+		// Files on disk only open with the Postgres version that wrote them.
+		if running, _, _ := unstructured.NestedString(source.Object, "status", "image"); running != "" {
+			image = running
+		}
+		if err := addRecovery(ti, obj); err != nil {
+			return depResult{}, err
+		}
 	}
 	if image != "" {
 		if err := unstructured.SetNestedField(obj.Object, image, "spec", "imageName"); err != nil {
 			return depResult{}, err
 		}
 	}
+	canBackUp, err := r.ensureObjectStore(ctx, ti, obj, existing, plugin)
+	if err != nil {
+		return depResult{}, err
+	}
 	if err := r.applySSA(ctx, obj); err != nil {
 		return depResult{}, err
 	}
-
-	// Scheduled backups + PITR (when enabled). The CNPG Cluster already carries the
-	// WAL-archive / object-store config (set in desiredManagedPostgres); here we add the
-	// ScheduledBackup driving periodic base backups. Backups run async, so app readiness
-	// is NOT gated on them.
-	if ti.Spec.Backup.Enabled {
-		if ti.Spec.Backup.DestinationPath == "" || ti.Spec.Backup.ExistingSecret == "" {
-			return depResult{reason: "BackupMisconfigured", msg: "backup.enabled requires backup.destinationPath and backup.existingSecret"}, nil
-		}
-		sb, err := r.desiredScheduledBackup(ti)
-		if err != nil {
-			return depResult{}, err
-		}
-		if err := r.applySSA(ctx, sb); err != nil {
-			return depResult{}, err
-		}
+	// Readiness of the app does not depend on backups. See the DatabaseArchived condition.
+	if err := r.ensureScheduledBackup(ctx, ti, canBackUp, plugin); err != nil {
+		return depResult{}, err
 	}
 
 	// The first time, wait for every instance. After that one is enough: losing a replica
 	// must not stop the operator from repairing and upgrading everything else.
-	live := &unstructured.Unstructured{}
-	live.SetGroupVersionKind(cnpgClusterGVK)
+	live := newUnstructured(cnpgClusterGVK, obj.GetNamespace(), obj.GetName())
 	if err := r.Get(ctx, client.ObjectKeyFromObject(obj), live); err != nil {
 		if apierrors.IsNotFound(err) {
 			return depResult{reason: "PostgresProvisioning", msg: "waiting for CloudNativePG to create the cluster"}, nil
@@ -224,7 +194,15 @@ func (r *TrussInstanceReconciler) ensureManagedPostgres(ctx context.Context, ti 
 	}
 	firstTime := !observeDatabase(ti, live, r.event)
 	db := ti.Status.Database
+	if err := r.observeBackups(ctx, ti, live, plugin); err != nil {
+		return depResult{}, err
+	}
 	if db.Desired == 0 || db.Ready == 0 || (firstTime && db.Ready < db.Desired) {
+		if primary, _, _ := unstructured.NestedString(live.Object, "status", "currentPrimary"); ti.Spec.Restore != nil && primary == "" {
+			if failure := restoreFailure(live); failure != "" {
+				return depResult{reason: "RestoreFailing", msg: failure}, nil
+			}
+		}
 		phase, _, _ := unstructured.NestedString(live.Object, "status", "phase")
 		return depResult{reason: "PostgresProvisioning", msg: "managed postgres not healthy yet: " + phase}, nil
 	}

@@ -148,6 +148,10 @@ func apiEnv(ti *appsv1alpha1.TrussInstance) []corev1.EnvVar {
 	if ti.Spec.PublicURL != "" {
 		env = append(env, corev1.EnvVar{Name: "TRUSS_PUBLIC_URL", Value: ti.Spec.PublicURL})
 	}
+	// Lets the dashboard show how to restore this instance.
+	if ti.Spec.Backup.Enabled && ti.Spec.Dependencies.Postgres.Mode == "managed" {
+		env = append(env, corev1.EnvVar{Name: "TRUSS_INSTANCE", Value: ti.Namespace + "/" + ti.Name})
+	}
 	// Activates the app's OpenTelemetry export (traces + OTLP metric/log push). Without it
 	// the app still serves /metrics and stdout logs; it just pushes nothing.
 	if ti.Spec.Observability.OTLPEndpoint != "" {

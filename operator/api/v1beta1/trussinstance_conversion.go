@@ -62,6 +62,7 @@ func (src *TrussInstance) ConvertTo(dstRaw conversion.Hub) error {
 		Ingress:       v1alpha1.IngressSpec(s.Ingress),
 		Observability: v1alpha1.ObservabilitySpec(s.Observability),
 		Backup:        v1alpha1.BackupSpec(s.Backup),
+		Restore:       (*v1alpha1.RestoreSpec)(s.Restore),
 	}
 
 	dst.Status = v1alpha1.TrussInstanceStatus{
@@ -112,6 +113,7 @@ func (dst *TrussInstance) ConvertFrom(srcRaw conversion.Hub) error {
 		Ingress:       IngressSpec(s.Ingress),
 		Observability: ObservabilitySpec(s.Observability),
 		Backup:        BackupSpec(s.Backup),
+		Restore:       (*RestoreSpec)(s.Restore),
 	}
 
 	dst.Status = TrussInstanceStatus{
@@ -135,6 +137,7 @@ func databaseToHub(d *DatabaseStatus) *v1alpha1.DatabaseStatus {
 	return &v1alpha1.DatabaseStatus{
 		Primary: d.Primary, Timeline: d.Timeline, Ready: d.Ready, Desired: d.Desired,
 		Transition: d.Transition, LastChange: (*v1alpha1.DatabaseChange)(d.LastChange),
+		Recovery: (*v1alpha1.RecoveryWindow)(d.Recovery),
 	}
 }
 
@@ -145,5 +148,6 @@ func databaseToSpoke(d *v1alpha1.DatabaseStatus) *DatabaseStatus {
 	return &DatabaseStatus{
 		Primary: d.Primary, Timeline: d.Timeline, Ready: d.Ready, Desired: d.Desired,
 		Transition: d.Transition, LastChange: (*DatabaseChange)(d.LastChange),
+		Recovery: (*RecoveryWindow)(d.Recovery),
 	}
 }

@@ -542,6 +542,25 @@ spec:
                       pod anti-affinity to the app-tier pods.
                     type: boolean
                 type: object
+              restore:
+                description: |-
+                  restore starts this new instance from the backups of another one, at a chosen
+                  moment. The other instance is only read, and does not have to exist any more.
+                properties:
+                  from:
+                    description: from is the name of the TrussInstance whose backups
+                      to use.
+                    minLength: 1
+                    type: string
+                  targetTime:
+                    description: |-
+                      targetTime is the moment to go back to, e.g. "2026-12-27T10:15:00Z". Changes
+                      committed after it are left out. Empty restores everything in the archive.
+                    format: date-time
+                    type: string
+                required:
+                - from
+                type: object
               scaling:
                 description: scaling selects a resource profile for the app tier.
                 properties:
@@ -567,6 +586,14 @@ spec:
             - message: ingress.enabled requires publicURL to be set
               rule: '!has(self.ingress) || !has(self.ingress.enabled) || !self.ingress.enabled
                 || (has(self.publicURL) && size(self.publicURL) > 0)'
+            - message: 'restore only works on a new instance: it cannot be added or
+                changed later'
+              rule: '!has(self.restore) || (has(oldSelf.restore) && self.restore ==
+                oldSelf.restore)'
+            - message: restore requires backup.enabled, with the destinationPath the
+                backups were written to
+              rule: '!has(self.restore) || (has(self.backup) && has(self.backup.enabled)
+                && self.backup.enabled)'
           status:
             description: status defines the observed state of TrussInstance
             properties:
@@ -609,7 +636,7 @@ spec:
               conditions:
                 description: |-
                   conditions represent the current state of the TrussInstance.
-                  Types: "Ready", "Progressing", "DependenciesReady", "DatabaseRedundant".
+                  Types: "Ready", "Progressing", "DependenciesReady", "DatabaseRedundant", "DatabaseArchived".
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -700,6 +727,26 @@ spec:
                   ready:
                     format: int64
                     type: integer
+                  recovery:
+                    description: recovery is the period you can restore to. Only set
+                      while backups are on.
+                    properties:
+                      earliest:
+                        description: earliest is the oldest moment you can restore.
+                          Empty until the first base backup.
+                        format: date-time
+                        type: string
+                      lastArchived:
+                        description: |-
+                          lastArchived is when Postgres last stored a change log (WAL) file. Later changes
+                          exist only on the database servers. It stands still while nothing is written.
+                        format: date-time
+                        type: string
+                      lastBackup:
+                        description: lastBackup is when the newest base backup finished.
+                        format: date-time
+                        type: string
+                    type: object
                   timeline:
                     description: |-
                       timeline is the Postgres timeline. It goes up by one at every promotion, so
@@ -1261,6 +1308,25 @@ spec:
                       pod anti-affinity to the app-tier pods.
                     type: boolean
                 type: object
+              restore:
+                description: |-
+                  restore starts this new instance from the backups of another one, at a chosen
+                  moment. The other instance is only read, and does not have to exist any more.
+                properties:
+                  from:
+                    description: from is the name of the TrussInstance whose backups
+                      to use.
+                    minLength: 1
+                    type: string
+                  targetTime:
+                    description: |-
+                      targetTime is the moment to go back to, e.g. "2026-12-27T10:15:00Z". Changes
+                      committed after it are left out. Empty restores everything in the archive.
+                    format: date-time
+                    type: string
+                required:
+                - from
+                type: object
               scaling:
                 description: scaling selects a resource profile for the app tier.
                 properties:
@@ -1286,6 +1352,14 @@ spec:
             - message: ingress.enabled requires host to be set
               rule: '!has(self.ingress) || !has(self.ingress.enabled) || !self.ingress.enabled
                 || (has(self.host) && size(self.host) > 0)'
+            - message: 'restore only works on a new instance: it cannot be added or
+                changed later'
+              rule: '!has(self.restore) || (has(oldSelf.restore) && self.restore ==
+                oldSelf.restore)'
+            - message: restore requires backup.enabled, with the destinationPath the
+                backups were written to
+              rule: '!has(self.restore) || (has(self.backup) && has(self.backup.enabled)
+                && self.backup.enabled)'
           status:
             description: status defines the observed state of TrussInstance
             properties:
@@ -1328,7 +1402,7 @@ spec:
               conditions:
                 description: |-
                   conditions represent the current state of the TrussInstance.
-                  Types: "Ready", "Progressing", "DependenciesReady", "DatabaseRedundant".
+                  Types: "Ready", "Progressing", "DependenciesReady", "DatabaseRedundant", "DatabaseArchived".
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -1419,6 +1493,26 @@ spec:
                   ready:
                     format: int64
                     type: integer
+                  recovery:
+                    description: recovery is the period you can restore to. Only set
+                      while backups are on.
+                    properties:
+                      earliest:
+                        description: earliest is the oldest moment you can restore.
+                          Empty until the first base backup.
+                        format: date-time
+                        type: string
+                      lastArchived:
+                        description: |-
+                          lastArchived is when Postgres last stored a change log (WAL) file. Later changes
+                          exist only on the database servers. It stands still while nothing is written.
+                        format: date-time
+                        type: string
+                      lastBackup:
+                        description: lastBackup is when the newest base backup finished.
+                        format: date-time
+                        type: string
+                    type: object
                   timeline:
                     description: |-
                       timeline is the Postgres timeline. It goes up by one at every promotion, so

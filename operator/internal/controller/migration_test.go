@@ -23,7 +23,7 @@ func TestSanitizeVersion(t *testing.T) {
 }
 
 func TestMigrationJob(t *testing.T) {
-	r := backupReconciler(t)
+	r := backupCluster(t, false)
 	ti := &appsv1alpha1.TrussInstance{ObjectMeta: metav1.ObjectMeta{Name: "demo", Namespace: "default"}}
 	ti.Spec.Version = "0.2.0"
 	if n := migrationJobName(ti); n != "demo-migrate-0-2-0" {

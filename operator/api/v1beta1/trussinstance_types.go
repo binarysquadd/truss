@@ -29,6 +29,8 @@ import (
 // TrussInstanceSpec defines the desired state of a Truss deployment.
 //
 // +kubebuilder:validation:XValidation:rule="!has(self.ingress) || !has(self.ingress.enabled) || !self.ingress.enabled || (has(self.host) && size(self.host) > 0)",message="ingress.enabled requires host to be set"
+// +kubebuilder:validation:XValidation:rule="!has(self.restore) || (has(oldSelf.restore) && self.restore == oldSelf.restore)",message="restore only works on a new instance: it cannot be added or changed later"
+// +kubebuilder:validation:XValidation:rule="!has(self.restore) || (has(self.backup) && has(self.backup.enabled) && self.backup.enabled)",message="restore requires backup.enabled, with the destinationPath the backups were written to"
 type TrussInstanceSpec struct {
 	// version is the image tag for the truss-api and dashboard images
 	// (e.g. "0.2.0" or "latest").
@@ -72,6 +74,11 @@ type TrussInstanceSpec struct {
 	// operator-managed Postgres (requires dependencies.postgres.mode = "managed").
 	// +optional
 	Backup BackupSpec `json:"backup,omitempty"`
+
+	// restore starts this new instance from the backups of another one, at a chosen
+	// moment. The other instance is only read, and does not have to exist any more.
+	// +optional
+	Restore *RestoreSpec `json:"restore,omitempty"`
 }
 
 // BackupSpec configures CloudNativePG scheduled backups + PITR for managed Postgres.
@@ -103,6 +110,20 @@ type BackupSpec struct {
 	// and SECRET_ACCESS_KEY. Required when enabled.
 	// +optional
 	ExistingSecret string `json:"existingSecret,omitempty"`
+}
+
+// RestoreSpec says which backups a new instance starts from. They are read from the
+// object store in spec.backup.
+type RestoreSpec struct {
+	// from is the name of the TrussInstance whose backups to use.
+	// +kubebuilder:validation:MinLength=1
+	From string `json:"from"`
+
+	// targetTime is the moment to go back to, e.g. "2026-12-27T10:15:00Z". Changes
+	// committed after it are left out. Empty restores everything in the archive.
+	// +kubebuilder:validation:Format=date-time
+	// +optional
+	TargetTime string `json:"targetTime,omitempty"`
 }
 
 // ObservabilitySpec controls how the operator makes the deployed Truss observable.
@@ -358,6 +379,23 @@ type DatabaseStatus struct {
 	// lastChange describes the most recent change of primary.
 	// +optional
 	LastChange *DatabaseChange `json:"lastChange,omitempty"`
+	// recovery is the period you can restore to. Only set while backups are on.
+	// +optional
+	Recovery *RecoveryWindow `json:"recovery,omitempty"`
+}
+
+// RecoveryWindow says which moments a managed Postgres can be restored to.
+type RecoveryWindow struct {
+	// earliest is the oldest moment you can restore. Empty until the first base backup.
+	// +optional
+	Earliest *metav1.Time `json:"earliest,omitempty"`
+	// lastArchived is when Postgres last stored a change log (WAL) file. Later changes
+	// exist only on the database servers. It stands still while nothing is written.
+	// +optional
+	LastArchived *metav1.Time `json:"lastArchived,omitempty"`
+	// lastBackup is when the newest base backup finished.
+	// +optional
+	LastBackup *metav1.Time `json:"lastBackup,omitempty"`
 }
 
 // DatabaseChange records one change of primary.
@@ -372,7 +410,7 @@ type DatabaseChange struct {
 // TrussInstanceStatus defines the observed state of TrussInstance.
 type TrussInstanceStatus struct {
 	// conditions represent the current state of the TrussInstance.
-	// Types: "Ready", "Progressing", "DependenciesReady", "DatabaseRedundant".
+	// Types: "Ready", "Progressing", "DependenciesReady", "DatabaseRedundant", "DatabaseArchived".
 	// +listType=map
 	// +listMapKey=type
 	// +optional

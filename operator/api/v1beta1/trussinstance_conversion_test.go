@@ -34,6 +34,7 @@ import (
 func fullyPopulated() *TrussInstance {
 	className := "nginx"
 	minAvail := intstr.FromInt32(2)
+	now := metav1.Now()
 	return &TrussInstance{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "demo",
@@ -76,6 +77,7 @@ func fullyPopulated() *TrussInstance {
 			},
 			Observability: ObservabilitySpec{OTLPEndpoint: "http://otel:4318", ServiceMonitor: true, PrometheusRule: true, GrafanaDashboard: true},
 			Backup:        BackupSpec{Enabled: true, Schedule: "0 0 2 * * *", RetentionPolicy: "30d", DestinationPath: "s3://b/truss", EndpointURL: "http://rustfs", ExistingSecret: "store-creds"},
+			Restore:       &RestoreSpec{From: "old", TargetTime: "2026-12-27T10:15:00Z"},
 		},
 		Status: TrussInstanceStatus{
 			Conditions:         []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, Reason: "AllGood", LastTransitionTime: metav1.Now()}},
@@ -84,6 +86,11 @@ func fullyPopulated() *TrussInstance {
 			ComponentStatus: ComponentStatuses{
 				API:       ComponentStatus{Ready: 3, Desired: 3},
 				Dashboard: ComponentStatus{Ready: 2, Desired: 2},
+			},
+			Database: &DatabaseStatus{
+				Primary: "x-pg-1", Timeline: 2, Ready: 3, Desired: 3, Transition: "Failover",
+				LastChange: &DatabaseChange{Kind: "Failover", From: "x-pg-2", To: "x-pg-1", Time: metav1.Now()},
+				Recovery:   &RecoveryWindow{Earliest: &now, LastArchived: &now, LastBackup: &now},
 			},
 		},
 	}

@@ -10,7 +10,7 @@ const report = (ok, text) => { console.log(`${ok ? "OK" : "FAIL"}: ${text}`); if
 
 const { data } = await json(`${prom}/api/v1/rules`);
 const rules = data.groups.flatMap((g) => g.rules);
-report(rules.length >= 9 && rules.every((r) => r.health !== "err"), `alerts → ${rules.length} loaded in Prometheus`);
+report(rules.length >= 10 && rules.every((r) => r.health !== "err"), `alerts → ${rules.length} loaded in Prometheus`);
 
 for (const panel of dashboard.panels) {
   for (const { expr } of panel.targets) {

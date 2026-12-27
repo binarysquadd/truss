@@ -79,3 +79,9 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "The managed Postgres of {{ $labels.name }} lost its primary, and a replica took over"
+      - alert: TrussDatabaseArchivingStopped
+        expr: truss_operator_database_archiving == 0
+        for: 10m
+        labels: { severity: critical }
+        annotations:
+          summary: "The managed Postgres of {{ $labels.name }} has not stored its changes in the backup archive for 10 minutes. They cannot be restored if the database is lost, and its disk is filling up"

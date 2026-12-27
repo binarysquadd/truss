@@ -37,6 +37,8 @@ const (
 	condDependenciesReady = "DependenciesReady"
 	// condDatabaseRedundant is True while every managed Postgres instance is ready.
 	condDatabaseRedundant = "DatabaseRedundant"
+	// condDatabaseArchived is True while changes reach the backup archive. Absent without backups.
+	condDatabaseArchived = "DatabaseArchived"
 )
 
 // Phase values for the human-facing status column.

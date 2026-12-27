@@ -133,13 +133,22 @@ func validateSpec(ti *appsv1alpha1.TrussInstance) field.ErrorList {
 		base := field.NewPath("spec", "backup")
 		if ti.Spec.Dependencies.Postgres.Mode != "managed" {
 			errs = append(errs, field.Invalid(base.Child("enabled"), b.Enabled,
-				`backups require dependencies.postgres.mode = "managed" (the CNPG barman object store only applies to operator-managed Postgres)`))
+				`backups require dependencies.postgres.mode = "managed" (the operator only backs up a Postgres it runs)`))
 		}
 		if b.DestinationPath == "" {
 			errs = append(errs, field.Required(base.Child("destinationPath"), "required when backup is enabled"))
 		}
 		if b.ExistingSecret == "" {
 			errs = append(errs, field.Required(base.Child("existingSecret"), "required when backup is enabled"))
+		}
+	}
+	if rs := ti.Spec.Restore; rs != nil {
+		base := field.NewPath("spec", "restore")
+		if !b.Enabled {
+			errs = append(errs, field.Invalid(base, rs.From, "restore requires backup.enabled, with the destinationPath the backups were written to"))
+		}
+		if rs.From == ti.Name {
+			errs = append(errs, field.Invalid(base.Child("from"), rs.From, "restore into an instance with another name; the old one is never overwritten"))
 		}
 	}
 	return errs
