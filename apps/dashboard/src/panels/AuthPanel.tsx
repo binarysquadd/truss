@@ -1035,7 +1035,7 @@ function AuthWebhooks({ apiBaseUrl }: { apiBaseUrl: string }) {
 function AuthTemplates({ apiBaseUrl }: { apiBaseUrl: string }) {
   const [templates, setTemplates] = React.useState<Record<string, { subject: string; body: string }> | null>(null);
   const [defaults, setDefaults] = React.useState<Record<string, { subject: string; body: string }> | null>(null);
-  const [loading, setLoading] = React.useState(false);
+  const [loading, setLoading] = React.useState(true);
   const [editKey, setEditKey] = React.useState<string | null>(null);
   const [editSubject, setEditSubject] = React.useState("");
   const [editBody, setEditBody] = React.useState("");
@@ -1043,13 +1043,10 @@ function AuthTemplates({ apiBaseUrl }: { apiBaseUrl: string }) {
   const [saved, setSaved] = React.useState(false);
 
   useEffect(() => {
-    if (!templates && !loading) {
-      setLoading(true);
-      apiFetch(`${apiBaseUrl}/api/auth/email-templates`).then(r => r.json()).then(d => {
-        setTemplates(d.templates); setDefaults(d.defaults); setLoading(false);
-      }).catch(() => setLoading(false));
-    }
-  }, [templates, loading, apiBaseUrl]);
+    apiFetch(`${apiBaseUrl}/api/auth/email-templates`).then(r => r.ok ? r.json() : null).then(d => {
+      setTemplates(d?.templates ?? null); setDefaults(d?.defaults ?? null);
+    }).catch(() => {}).finally(() => setLoading(false));
+  }, [apiBaseUrl]);
 
   const templateLabels: Record<string, string> = { verification_code: "Email Verification", recovery_code: "Password Recovery", verification_valid: "Email Verified", welcome: "Welcome Email" };
   const startEdit = (key: string) => { if (!templates) return; setEditKey(key); setEditSubject(templates[key]?.subject || ""); setEditBody(templates[key]?.body || ""); };
@@ -1070,6 +1067,7 @@ function AuthTemplates({ apiBaseUrl }: { apiBaseUrl: string }) {
       <h3 className="text-xs font-medium text-slate-200 mb-1">Email Templates</h3>
       <p className="text-[11px] text-slate-400 mb-3">Customize verification, recovery, and welcome emails. Templates support Go template syntax.</p>
       {loading && <div className="flex items-center gap-2 text-xs text-slate-400"><span className="truss-spinner" /> Loading...</div>}
+      {!loading && !templates && <p className="text-xs text-slate-400">Editing email templates is not available on this server.</p>}
       {templates && !editKey && (
         <div className="space-y-2">
           {Object.entries(templateLabels).map(([key, label]) => {
