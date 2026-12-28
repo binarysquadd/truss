@@ -1,30 +1,21 @@
 # Releasing Truss
 
-Releases are cut by pushing a git tag. The `.github/workflows/release.yml` workflow
-then builds + pushes both app images multi-arch, publishes the Helm chart to GHCR as an
-OCI artifact, and creates a GitHub Release.
+[release-please](https://github.com/googleapis/release-please) keeps a pull request open with the
+next version and changelog, built from the commit messages on `main`. Merging it is the release.
 
 ## Steps
 
-1. Bump the version in `VERSION` and in `charts/truss/Chart.yaml` (`version` + `appVersion`)
-   to the new `X.Y.Z`. The chart's `appVersion` is what the app images are tagged with by
-   default (`images.api.tag` / `images.dashboard.tag` fall back to it).
-2. Commit the bump and tag it:
+1. Check that CI passes on `main`, and run the **E2E (live)** workflow.
+2. Merge the open `chore(main): release X.Y.Z` pull request.
+3. Watch the **Release** workflow. If a publish step fails, run it again from the Actions tab with
+   the version, without making a new tag.
 
-   ```bash
-   git tag vX.Y.Z
-   git push origin vX.Y.Z
-   ```
+## What a release publishes
 
-That's it. On the tag push, `release.yml` produces:
+- The `vX.Y.Z` tag and GitHub release, with `install.yaml` for the operator and an SBOM per image.
+- `ghcr.io/binarysquadd/` images `truss-api`, `truss-dashboard`, `truss-mcp` and `truss-operator`,
+  tagged `X.Y.Z` and `latest`, signed, for `linux/amd64` only.
+- The signed chart `oci://ghcr.io/binarysquadd/charts/truss`, version `X.Y.Z`.
 
-- `ghcr.io/binarysquadd/truss-api:X.Y.Z` (+ `:latest` + `:<sha>`), multi-arch.
-- `ghcr.io/binarysquadd/truss-dashboard:X.Y.Z` (+ `:latest` + `:<sha>`), multi-arch.
-- The chart at `oci://ghcr.io/binarysquadd/charts/truss`, version `X.Y.Z`.
-- A GitHub Release for `vX.Y.Z` with auto-generated notes.
-
-Install the published release with:
-
-```bash
-helm install truss oci://ghcr.io/binarysquadd/charts/truss --version X.Y.Z
-```
+`install.sh`, the Compose file and the install guides name the released version. release-please
+updates them in the same pull request, through the files listed in `release-please-config.json`.
