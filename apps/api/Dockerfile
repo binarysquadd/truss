@@ -1,8 +1,8 @@
-FROM node:22-alpine
+FROM node:22-alpine3.24
 
 WORKDIR /app
 
-# Backups need a pg_dump that matches the server, so each supported version is installed.
+# Backups need a pg_dump that matches the server. Alpine 3.25 dropped version 16, so the base image is pinned.
 RUN apk add --no-cache postgresql16-client postgresql17-client postgresql18-client
 
 COPY package.json ./

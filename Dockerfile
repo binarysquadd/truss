@@ -1,5 +1,5 @@
 # ── Stage 1: Bundle ──
-FROM node:22-alpine AS builder
+FROM node:22-alpine3.24 AS builder
 
 WORKDIR /app
 
@@ -10,7 +10,7 @@ COPY apps/api/src ./src
 RUN npm run build:docker
 
 # ── Stage 2: Runtime (no source) ──
-FROM node:22-alpine
+FROM node:22-alpine3.24
 
 # postgresql-client: branch export/restore and backups shell out to pg_dump/psql.
 RUN apk add --no-cache postgresql16-client
