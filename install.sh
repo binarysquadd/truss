@@ -9,7 +9,10 @@
 set -eu
 
 VERSION="${TRUSS_VERSION:-0.4.0}" # x-release-please-version
-REPO_RAW="https://raw.githubusercontent.com/binarysquadd/truss/v$VERSION"
+REF="v$VERSION"
+# The Compose file tagged v0.4.0 maps the wrong dashboard port, so 0.4.0 uses a later one.
+if [ "$VERSION" = 0.4.0 ]; then REF=2bf3803c5fbe4fdf6b6f7abb272e6d9b124a49dd; fi
+REPO_RAW="https://raw.githubusercontent.com/binarysquadd/truss/$REF"
 DIR="${TRUSS_DIR:-truss}"
 COMPOSE="docker-compose.selfhosted.yml"
 ENVFILE=".env.selfhosted"
@@ -33,7 +36,9 @@ mkdir -p "$DIR"
 cd "$DIR"
 
 say "Downloading $COMPOSE for Truss $VERSION"
-curl -fsSL "$REPO_RAW/$COMPOSE" -o "$COMPOSE"
+curl -fsSL "$REPO_RAW/$COMPOSE" -o "$COMPOSE.new"
+sed "s|\(ghcr.io/binarysquadd/truss-[a-z]*\):latest|\1:$VERSION|" "$COMPOSE.new" > "$COMPOSE"
+rm "$COMPOSE.new"
 
 # ── Secrets: generate once, then reuse on re-run ──────────────────────────────
 if [ -f "$ENVFILE" ]; then
