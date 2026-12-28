@@ -16,7 +16,7 @@ export const realtimeChannels = new Set();
 export const realtimeEventLog = [];
 export const REALTIME_LOG_MAX = 200;
 
-// Maps channel name → tenant_id for tenant-scoped broadcast filtering
+// Maps channel name → tenant_id (null when it has none). A channel missing here is never broadcast.
 export const channelTenantMap = new Map();
 
 // ─── Presence state ───
@@ -106,8 +106,8 @@ export function realtimeBroadcast(event, tenantId) {
   const msg = JSON.stringify(event);
   for (const ws of realtimeClients) {
     if (ws.readyState !== 1) continue;
-    // If tenantId provided, only send to matching clients (null matches null for admin/dev)
-    if (tenantId !== undefined && ws.tenantId !== tenantId) continue;
+    // Only matching clients (null matches null for admin/dev); undefined matches nobody.
+    if (tenantId === undefined || ws.tenantId !== tenantId) continue;
     ws.send(msg);
   }
 }
@@ -257,6 +257,11 @@ export async function dropWebhookTrigger({ id: webhookId, table_schema: tableSch
 const HEARTBEAT_MS = 15_000;
 const _listeners = new Map(); // Map<dbName or "", { client, channels: Set, delay, timer, connecting }>
 
+/** Channels a client of this tenant may know about. */
+export function tenantChannels(tenantId) {
+  return [...realtimeChannels].filter((ch) => channelTenantMap.has(ch) && channelTenantMap.get(ch) === tenantId);
+}
+
 export function realtimeConnected() {
   return [..._listeners.values()].some((l) => l.client);
 }
@@ -328,15 +333,17 @@ function scheduleReconnect(key, listener, err) {
   listener.delay = Math.min(listener.delay * 2, 60_000);
 }
 
-function onNotification(msg) {
-  try {
-    const data = JSON.parse(msg.payload);
-    const tenantId = channelTenantMap.get(msg.channel) ?? undefined;
-    const event = { channel: msg.channel, ...data, tenant_id: tenantId !== undefined ? tenantId : null, received_at: new Date().toISOString() };
-    realtimeEventLog.unshift(event);
-    if (realtimeEventLog.length > REALTIME_LOG_MAX) realtimeEventLog.length = REALTIME_LOG_MAX;
-    realtimeBroadcast(event, tenantId);
-  } catch { /* malformed payload */ }
+export function onNotification(msg) {
+  if (channelTenantMap.has(msg.channel)) {
+    try {
+      const data = JSON.parse(msg.payload);
+      const tenantId = channelTenantMap.get(msg.channel);
+      const event = { channel: msg.channel, ...data, tenant_id: tenantId, received_at: new Date().toISOString() };
+      realtimeEventLog.unshift(event);
+      if (realtimeEventLog.length > REALTIME_LOG_MAX) realtimeEventLog.length = REALTIME_LOG_MAX;
+      realtimeBroadcast(event, tenantId);
+    } catch { /* malformed payload */ }
+  }
   if (msg.channel.startsWith("truss_wh_")) {
     (async () => {
       for (const [whId, ch] of webhookTriggers.entries()) {
@@ -365,7 +372,7 @@ export async function subscribeTable({ schema, table, tenantId = null, dbName = 
     [schema, table, tenantId, dbName]
   );
   const channel = realtimeChannelName(schema, table, tenantId);
-  if (tenantId != null) channelTenantMap.set(channel, tenantId);
+  channelTenantMap.set(channel, tenantId);
   await listenOn(dbName, channel);
   return channel;
 }
@@ -392,6 +399,7 @@ export async function followMovedTables(dbName) {
   for (const row of rows.filter((r) => r.active)) {
     const channel = realtimeChannelName(row.schema_name, row.table_name, row.tenant_id);
     await unlistenOn(null, channel);
+    channelTenantMap.set(channel, row.tenant_id);
     await listenOn(dbName, channel);
   }
   const { rows: webhooks } = await pool.query(`UPDATE truss_internal.webhooks SET db_name = $1 WHERE db_name IS NULL RETURNING *`, [dbName]);
@@ -409,7 +417,7 @@ export async function bootstrapRealtimeListener() {
     const { rows } = await pool.query(`SELECT schema_name, table_name, tenant_id, db_name FROM truss_internal.realtime_subscriptions WHERE active = true`);
     for (const row of rows) {
       const channel = realtimeChannelName(row.schema_name, row.table_name, row.tenant_id);
-      if (row.tenant_id != null) channelTenantMap.set(channel, row.tenant_id);
+      channelTenantMap.set(channel, row.tenant_id);
       await listenOn(row.db_name, channel);
     }
     const { rows: webhooks } = await pool.query(`SELECT * FROM truss_internal.webhooks WHERE active = true`);

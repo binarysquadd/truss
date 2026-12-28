@@ -132,7 +132,7 @@ Under the hood, Truss creates a PostgreSQL trigger function for each subscriptio
 1. **Trigger creation** — when you subscribe to `public.messages`, Truss runs `CREATE TRIGGER truss_rt_public_messages` on the table. The trigger fires `AFTER INSERT OR UPDATE OR DELETE`.
 2. **NOTIFY payload** — the trigger function builds a JSON payload containing `schema`, `table`, `operation`, `row` (NEW), and `old_row` (OLD), then calls `pg_notify('truss_rt_public_messages', payload)`.
 3. **LISTEN connection** — a dedicated `pg.Client` (separate from the connection pool) runs `LISTEN truss_rt_public_messages`. This connection is long-lived and auto-reconnects on failure.
-4. **Broadcast** — when a notification arrives, Truss deserializes the JSON and broadcasts it to every connected WebSocket client.
+4. **Broadcast** — when a notification arrives, Truss deserializes the JSON and sends it to the connected WebSocket clients of the organization that subscribed.
 
 The payload size is limited by PostgreSQL's 8 KB NOTIFY limit. For tables with very wide rows, only the columns that fit are included. Consider selecting specific columns in your subscription or keeping row payloads lean.
 

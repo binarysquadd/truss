@@ -511,14 +511,14 @@ router.post("/api/sample-app/load", async (req, res) => {
 
     // 9. Realtime subscription on sample_app.posts
     try {
-      await subscribeTable({ schema: "sample_app", table: "posts", dbName: req.tenantDbName || null });
+      await subscribeTable({ schema: "sample_app", table: "posts", tenantId, dbName: req.tenantDbName || null });
     } catch (e) {
       log.warn({ err: e.message }, "could not create realtime subscription for posts");
     }
 
     // Additional realtime subscription on sample_app.comments
     try {
-      await subscribeTable({ schema: "sample_app", table: "comments", dbName: req.tenantDbName || null });
+      await subscribeTable({ schema: "sample_app", table: "comments", tenantId, dbName: req.tenantDbName || null });
     } catch (e) {
       log.warn({ err: e.message }, "could not create realtime subscription for comments");
     }

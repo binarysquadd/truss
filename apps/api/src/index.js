@@ -18,7 +18,7 @@ import logger from "./lib/logger.js";
 import { API_PORT, getActiveDatabaseUrl, getPool, consumptionMetrics } from "./lib/state.js";
 import { maskConnectionString } from "./lib/helpers.js";
 import { ensureInternalSchema } from "./lib/internal.js";
-import { realtimeClients, realtimeChannels, bootstrapRealtimeListener, presenceJoin, presenceLeave, presenceDisconnect, presenceHeartbeat } from "./lib/realtime.js";
+import { realtimeClients, tenantChannels, bootstrapRealtimeListener, presenceJoin, presenceLeave, presenceDisconnect, presenceHeartbeat } from "./lib/realtime.js";
 import { sessionMiddleware, verifySession, resolveOrg, resolveEnvironment, resolveTenantPool } from "./lib/session.js";
 import { bootstrapAdmin } from "./lib/bootstrap-admin.js";
 import { csrfMiddleware } from "./lib/csrf.js";
@@ -695,7 +695,7 @@ httpServer.on("upgrade", async (req, socket, head) => {
 
 wss.on("connection", (ws) => {
   realtimeClients.add(ws);
-  ws.send(JSON.stringify({ type: "connected", channels: [...realtimeChannels], ts: new Date().toISOString() }));
+  ws.send(JSON.stringify({ type: "connected", channels: tenantChannels(ws.tenantId), ts: new Date().toISOString() }));
 
   ws.on("message", (raw) => {
     try {

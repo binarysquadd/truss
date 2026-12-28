@@ -8,7 +8,7 @@ import { maskConnectionString, checkUrlReachable, quoteIdent } from "../lib/help
 import { kratosAdminRequest } from "../lib/kratos.js";
 import { hydraAdminRequest } from "../lib/hydra.js";
 import { getS3Client } from "../lib/s3.js";
-import { realtimeClients, realtimeChannels, realtimeEventLog, realtimeConnected, webhookTriggers } from "../lib/realtime.js";
+import { realtimeClients, tenantChannels, realtimeEventLog, realtimeConnected, webhookTriggers } from "../lib/realtime.js";
 import { KRATOS_PUBLIC_URL, KETO_READ_URL, STORAGE_S3_ENDPOINT, HYDRA_PUBLIC_URL, HYDRA_ADMIN_URL, OATHKEEPER_ADMIN_URL, OATHKEEPER_PROXY_URL } from "../lib/state.js";
 import { oathkeeperAdminRequest } from "../lib/oathkeeper.js";
 import { isConfigured as isCacheConfigured } from "../lib/cache.js";
@@ -985,12 +985,14 @@ router.get("/v1/realtime", apiKeyAuth, requireServiceRole, async (req, res) => {
     await ensureInternalSchema();
     const realtimeTenantId = req.apiKey?.tenantId || req.tenant?.id;
     const subs = await pool.query(`SELECT id, schema_name, table_name, active, created_at FROM truss_internal.realtime_subscriptions WHERE active = true AND tenant_id = $1 ORDER BY created_at DESC`, [realtimeTenantId]);
+    const webhooks = await pool.query(`SELECT id FROM truss_internal.webhooks WHERE active = true AND tenant_id = $1`, [realtimeTenantId]);
+    const events = realtimeEventLog.filter((e) => e.tenant_id === realtimeTenantId);
     return res.json({
       listener_connected: realtimeConnected(),
-      ws_clients: realtimeClients.size, active_channels: [...realtimeChannels],
-      event_log_size: realtimeEventLog.length, recent_events: realtimeEventLog.slice(0, 10),
+      ws_clients: realtimeClients.size, active_channels: tenantChannels(realtimeTenantId),
+      event_log_size: events.length, recent_events: events.slice(0, 10),
       subscriptions: subs.rows,
-      webhook_triggers: [...webhookTriggers.entries()].map(([id, ch]) => ({ webhook_id: id, channel: ch })),
+      webhook_triggers: webhooks.rows.filter(({ id }) => webhookTriggers.has(id)).map(({ id }) => ({ webhook_id: id, channel: webhookTriggers.get(id) })),
     });
   } catch (error) {
     return res.status(500).json({ error: error instanceof Error ? error.message : "Failed to get realtime status." });
