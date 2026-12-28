@@ -8,6 +8,7 @@ import {
   getPool,
 } from "../lib/state.js";
 import { sendWelcomeEmail } from "../lib/email.js";
+import { EMAIL_OFF_ERROR, emailOff, recoveryResult } from "../lib/recovery.js";
 import { invalidateSessionCache } from "../lib/session.js";
 import { clearCsrfCookie } from "../lib/csrf.js";
 import { validate } from "../lib/validate.js";
@@ -275,6 +276,7 @@ router.post("/api/auth/login", validate(loginSchema), async (req, res) => {
   }
   try {
     const { flowId, ...body } = req.body;
+    if (body.method === "code" && !body.code && emailOff()) return res.status(503).json({ error: EMAIL_OFF_ERROR });
     const resp = await fetch(`${KRATOS_PUBLIC_URL}/self-service/login?flow=${flowId}`, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json" },
@@ -310,6 +312,7 @@ router.post("/api/auth/login/magic-link", async (req, res) => {
   if (!AUTH_REQUIRED) return res.status(400).json({ error: "Auth not required in dev mode" });
   const { email } = req.body || {};
   if (!email) return res.status(400).json({ error: "Email is required." });
+  if (emailOff()) return res.status(503).json({ error: EMAIL_OFF_ERROR });
   try {
     // Create login flow
     const flowResp = await fetch(`${KRATOS_PUBLIC_URL}/self-service/login/api`, {
@@ -539,6 +542,7 @@ router.post("/api/auth/logout", async (req, res) => {
 
 // GET /api/auth/recovery — Create a recovery flow (returns flow ID + UI nodes)
 router.get("/api/auth/recovery", async (req, res) => {
+  if (emailOff()) return res.status(503).json({ error: EMAIL_OFF_ERROR });
   try {
     const resp = await fetch(`${KRATOS_PUBLIC_URL}/self-service/recovery/api`, {
       headers: { accept: "application/json" },
@@ -562,9 +566,12 @@ router.post("/api/auth/recovery", async (req, res) => {
       headers: { "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify(body),
     });
-    const data = await resp.json();
-    if (!resp.ok) return res.status(resp.status).json(data);
-    res.json(data);
+    const { status, token, body: answer } = recoveryResult(resp.status, await resp.json());
+    if (token) {
+      clearCsrfCookie(req, res);
+      setSessionCookie(res, token);
+    }
+    res.status(status).json(answer);
   } catch (err) {
     log.error({ err: err instanceof Error ? err.message : err }, "recovery flow submit error");
     res.status(500).json({ error: "Recovery request failed" });

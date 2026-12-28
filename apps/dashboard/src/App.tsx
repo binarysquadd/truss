@@ -798,6 +798,7 @@ function App() {
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [cmdPaletteQuery, setCmdPaletteQuery] = useState("");
   const [cmdPaletteIndex, setCmdPaletteIndex] = useState(0);
+  const [recoveryVerified, setRecoveryVerified] = useState(false);
 
   const apiBaseUrl = useMemo(resolveApiBaseUrl, []);
   // Store globally so DeveloperSDK and other utilities can reach the API
@@ -4940,7 +4941,56 @@ function App() {
             {/* Password recovery form */}
             {authScreenView === "recovery" && (
               <div>
-                {!authCodeSent ? (
+                {recoveryVerified ? (
+                  <form onSubmit={async (e) => {
+                    e.preventDefault();
+                    setAuthGateLoading(true);
+                    setAuthGateError("");
+                    try {
+                      const base = (import.meta as any).env.VITE_API_BASE_URL || "";
+                      const flow = await (await apiFetch(`${base}/api/auth/settings`)).json();
+                      if (!flow.id) throw new Error(flow.error?.reason || "Your reset has expired. Please start over.");
+                      const submitRes = await apiFetch(`${base}/api/auth/settings`, {
+                        method: "POST",
+                        headers: { "content-type": "application/json" },
+                        body: JSON.stringify({ flowId: flow.id, method: "password", password: authGatePassword }),
+                      });
+                      if (!submitRes.ok) {
+                        const data = await submitRes.json();
+                        const texts = [...(data.ui?.messages || []), ...(data.ui?.nodes || []).flatMap((n: any) => n.messages || [])];
+                        throw new Error(texts[0]?.text || data.error?.reason || "The password could not be changed");
+                      }
+                      setRecoveryVerified(false);
+                      setAuthGatePassword("");
+                      setAuthScreenView("login");
+                      await refreshSession();
+                    } catch (err: any) {
+                      setAuthGateError(err.message || "The password could not be changed");
+                    } finally {
+                      setAuthGateLoading(false);
+                    }
+                  }}>
+                    <label htmlFor="recovery-new-password" className="block text-[10px] font-medium text-slate-400 mb-1">New password</label>
+                    <input
+                      id="recovery-new-password"
+                      type="password"
+                      value={authGatePassword}
+                      onChange={(e) => setAuthGatePassword(e.target.value)}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-200 placeholder-slate-600 focus:border-accent-500 focus:outline-none focus:ring-1 focus:ring-accent-500/30"
+                      minLength={8}
+                      required
+                      autoFocus
+                      autoComplete="new-password"
+                    />
+                    <button
+                      type="submit"
+                      disabled={authGateLoading || !authGatePassword}
+                      className="mt-5 w-full rounded-xl bg-accent-500 py-2.5 text-xs font-bold text-white hover:bg-accent-400 transition-all disabled:opacity-50 disabled:cursor-not-allowed shadow-[0_0_20px_-5px_rgba(159,18,57,0.3)]"
+                    >
+                      {authGateLoading ? "Saving..." : "Set new password"}
+                    </button>
+                  </form>
+                ) : !authCodeSent ? (
                   <>
                     <p className="text-xs text-slate-400 mb-3">Enter your email address and we'll send you a recovery code.</p>
                     <form onSubmit={async (e) => {
@@ -4950,8 +5000,8 @@ function App() {
                       try {
                         const base = (import.meta as any).env.VITE_API_BASE_URL || "";
                         const flowRes = await fetch(`${base}/api/auth/recovery`, { credentials: "include" });
-                        if (!flowRes.ok) throw new Error("Failed to start recovery flow");
                         const flow = await flowRes.json();
+                        if (!flowRes.ok) throw new Error(flow.error || "Failed to start recovery flow");
                         (window as any).__recoveryFlowId = flow.id;
                         const submitRes = await apiFetch(`${base}/api/auth/recovery`, {
                           method: "POST",
@@ -4961,7 +5011,7 @@ function App() {
                         });
                         if (!submitRes.ok) {
                           const data = await submitRes.json();
-                          throw new Error(data.ui?.messages?.[0]?.text || data.error || "Recovery request failed");
+                          throw new Error(data.error || "Recovery request failed");
                         }
                         setAuthCodeSent(true);
                       } catch (err: any) {
@@ -5017,30 +5067,13 @@ function App() {
                         });
                         const data = await submitRes.json();
                         if (!submitRes.ok) {
-                          throw new Error(data.ui?.messages?.[0]?.text || data.error || "Invalid code");
+                          throw new Error(data.error || "Invalid code");
                         }
-                        // After code verification, Kratos returns a settings flow for password change
-                        if (data.session_token || data.session) {
-                          // Code verified — user is now in a privileged session
-                          setAuthCodeSent(false);
-                          setAuthGateCode("");
-                          setAuthGateError("");
-                          setAuthScreenView("login");
-                          setAuthGateError("Password reset successful. Please sign in with your new credentials.");
-                          refreshSession();
-                        } else if (data.redirect_to || data.continue_with) {
-                          // Kratos wants us to continue — typically to set a new password
-                          setAuthCodeSent(false);
-                          setAuthGateCode("");
-                          setAuthScreenView("login");
-                          refreshSession();
-                        } else {
-                          // Fallback: redirect to login
-                          setAuthCodeSent(false);
-                          setAuthGateCode("");
-                          setAuthScreenView("login");
-                          refreshSession();
-                        }
+                        // The API has set a session that may now choose a new password
+                        setAuthCodeSent(false);
+                        setAuthGateCode("");
+                        setAuthGatePassword("");
+                        setRecoveryVerified(true);
                       } catch (err: any) {
                         setAuthGateError(err.message || "Recovery failed");
                       } finally {
@@ -5088,7 +5121,7 @@ function App() {
                 )}
                 <div className="mt-4 text-center">
                   <button
-                    onClick={() => { setAuthScreenView("login"); setAuthGateError(""); setAuthCodeSent(false); setAuthGateCode(""); }}
+                    onClick={() => { setAuthScreenView("login"); setAuthGateError(""); setAuthCodeSent(false); setAuthGateCode(""); setRecoveryVerified(false); setAuthGatePassword(""); }}
                     className="text-xs text-slate-500 hover:text-accent-400 transition-colors"
                   >
                     Back to sign in

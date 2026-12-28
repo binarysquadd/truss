@@ -70,6 +70,13 @@ services:
     depends_on:
       kratos-migrate:
         condition: service_completed_successfully
+    environment:
+      SMTP_HOST: "${SMTP_HOST:-}"
+      SMTP_PORT: "${SMTP_PORT:-587}"
+      SMTP_USER: "${SMTP_USER:-}"
+      SMTP_PASS: "${SMTP_PASS:-}"
+      SMTP_FROM: "${SMTP_FROM:-}"
+      SMTP_STARTTLS: "${SMTP_STARTTLS:-true}"
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
@@ -110,6 +117,8 @@ services:
         JSON
         cat >/tmp/kratos/kratos.yml <<'YAML'
         version: v0.13.0
+        feature_flags:
+          use_continue_with_transitions: true
         dsn: postgres://truss:${DB_PASSWORD:-truss}@postgres:5432/truss?sslmode=disable
         serve:
           public:
@@ -180,8 +189,7 @@ services:
             domain: ""
         courier:
           smtp:
-            # Configure SMTP in .env.selfhosted for email verification/recovery.
-            # Without SMTP, verification and recovery emails will not be sent.
+            # Replaced below by the SMTP_* settings from .env.selfhosted.
             connection_uri: smtp://not-configured:25
             from_address: noreply@truss.local
             from_name: Truss
@@ -199,7 +207,20 @@ services:
           level: info
           format: json
         YAML
-        exec kratos serve all --config /tmp/kratos/kratos.yml
+        # Email is on when SMTP_HOST is set. Each byte is encoded, so any password fits in the address.
+        set -- serve all --config /tmp/kratos/kratos.yml
+        if [ -n "$$SMTP_HOST" ]; then
+          encode() { printf %s "$$1" | od -An -v -tx1 | tr -d ' \n' | sed 's/../%&/g'; }
+          port="$${SMTP_PORT:-587}" scheme=smtp query=
+          if [ "$$port" = 465 ]; then scheme=smtps; fi
+          if [ "$$SMTP_STARTTLS" = false ]; then query='?disable_starttls=true'; fi
+          login=
+          if [ -n "$$SMTP_USER" ]; then login="$$(encode "$$SMTP_USER"):$$(encode "$$SMTP_PASS")@"; fi
+          export COURIER_SMTP_CONNECTION_URI="$$scheme://$$login$$SMTP_HOST:$$port/$$query"
+          export COURIER_SMTP_FROM_ADDRESS="$${SMTP_FROM:-noreply@$$SMTP_HOST}"
+          set -- "$$@" --watch-courier
+        fi
+        exec kratos "$$@"
     # Kratos public API is internal — Nginx proxies auth requests.
     # Uncomment ONLY if external apps need direct Kratos access.
     # ports:
@@ -565,6 +586,13 @@ services:
       # ── Ory Kratos (auth) — internal Docker DNS ──
       KRATOS_PUBLIC_URL: http://kratos:4433
       KRATOS_ADMIN_URL: http://kratos:4434
+
+      # Email. An empty SMTP_HOST means no email is sent.
+      SMTP_HOST: "${SMTP_HOST:-}"
+      SMTP_PORT: "${SMTP_PORT:-587}"
+      SMTP_USER: "${SMTP_USER:-}"
+      SMTP_PASS: "${SMTP_PASS:-}"
+      SMTP_FROM: "${SMTP_FROM:-}"
 
       # ── Ory Keto (authz) — internal Docker DNS ──
       KETO_READ_URL: http://keto:4466

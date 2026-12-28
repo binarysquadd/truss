@@ -175,6 +175,10 @@ export function useAuth(apiBaseUrl: string) {
           }
         }
 
+        if (data.state !== "sent_email") {
+          throw new Error(typeof data.error === "string" ? data.error : "Sign-in by email code is not available on this server.");
+        }
+
         // Code was sent — save the flow ID for step 2
         const newFlowId = data.id || flow.id;
         setAuthCodeFlowId(newFlowId);

@@ -32,6 +32,7 @@ data:
     }
   kratos.yml: |
     version: v0.13.0
+    feature_flags: { use_continue_with_transitions: true }
     serve:
       public:
         base_url: {{ .Values.publicUrl }}/.ory/kratos/public/
@@ -122,7 +123,23 @@ spec:
       containers:
         - name: kratos
           image: {{ .Values.images.kratos }}
-          args: ["serve", "all", "--config", "/etc/kratos/kratos.yml"]
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              # Email is on when SMTP_HOST is set. Each byte is encoded, so any password fits in the address.
+              set -- serve all --config /etc/kratos/kratos.yml
+              if [ -n "$SMTP_HOST" ]; then
+                encode() { printf %s "$1" | od -An -v -tx1 | tr -d ' \n' | sed 's/../%&/g'; }
+                port="${SMTP_PORT:-587}" scheme=smtp query=
+                if [ "$port" = 465 ]; then scheme=smtps; fi
+                if [ "$SMTP_STARTTLS" = false ]; then query='?disable_starttls=true'; fi
+                login=
+                if [ -n "$SMTP_USER" ]; then login="$(encode "$SMTP_USER"):$(encode "$SMTP_PASS")@"; fi
+                export COURIER_SMTP_CONNECTION_URI="$scheme://$login$SMTP_HOST:$port/$query"
+                export COURIER_SMTP_FROM_ADDRESS="${SMTP_FROM:-noreply@$SMTP_HOST}"
+                set -- "$@" --watch-courier
+              fi
+              exec kratos "$@"
           securityContext:
             allowPrivilegeEscalation: false
             runAsNonRoot: true
@@ -135,6 +152,13 @@ spec:
               valueFrom: { secretKeyRef: { name: truss-secrets, key: kratos-cookie-secret } }
             - name: SECRETS_CIPHER
               valueFrom: { secretKeyRef: { name: truss-secrets, key: kratos-cipher-secret } }
+            - { name: SMTP_HOST, value: {{ .Values.smtp.host | quote }} }
+            - { name: SMTP_PORT, value: {{ .Values.smtp.port | quote }} }
+            - { name: SMTP_USER, value: {{ .Values.smtp.user | quote }} }
+            - { name: SMTP_FROM, value: {{ .Values.smtp.from | quote }} }
+            - name: SMTP_PASS
+              valueFrom: { secretKeyRef: { name: {{ .Values.smtp.existingSecret | default "truss-secrets" }}, key: smtp-password } }
+            - { name: SMTP_STARTTLS, value: {{ .Values.smtp.startTls | quote }} }
           ports: [{ containerPort: 4433 }, { containerPort: 4434 }]
           readinessProbe: { httpGet: { path: /admin/health/ready, port: 4434 }, initialDelaySeconds: 5, periodSeconds: 10 }
           volumeMounts: [{ name: config, mountPath: /etc/kratos }]

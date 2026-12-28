@@ -76,6 +76,12 @@ spec:
               valueFrom: { secretKeyRef: { name: truss-secrets, key: encryption-key } }
             - { name: KRATOS_PUBLIC_URL, value: "http://truss-kratos:4433" }
             - { name: KRATOS_ADMIN_URL, value: "http://truss-kratos:4434" }
+            - { name: SMTP_HOST, value: {{ .Values.smtp.host | quote }} }
+            - { name: SMTP_PORT, value: {{ .Values.smtp.port | quote }} }
+            - { name: SMTP_USER, value: {{ .Values.smtp.user | quote }} }
+            - { name: SMTP_FROM, value: {{ .Values.smtp.from | quote }} }
+            - name: SMTP_PASS
+              valueFrom: { secretKeyRef: { name: {{ .Values.smtp.existingSecret | default "truss-secrets" }}, key: smtp-password } }
             - { name: KETO_READ_URL, value: "http://truss-keto:4466" }
             - { name: KETO_WRITE_URL, value: "http://truss-keto:4467" }
             - { name: HYDRA_PUBLIC_URL, value: "http://truss-hydra:4444" }

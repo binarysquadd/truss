@@ -28,7 +28,7 @@ export async function getTransporter() {
 
   let host, port, user, pass, from;
 
-  if (envHost && envUser) {
+  if (envHost) {
     host = envHost;
     port = Number(process.env.SMTP_PORT || 587);
     user = envUser;
@@ -72,8 +72,7 @@ export async function getTransporter() {
  */
 export async function isEmailConfigured() {
   const envHost = (process.env.SMTP_HOST || "").trim();
-  const envUser = (process.env.SMTP_USER || "").trim();
-  if (envHost && envUser) return true;
+  if (envHost) return true;
 
   const cfg = await getSettingsConfig(null);
   return Boolean(cfg.smtp_host && cfg.smtp_user);

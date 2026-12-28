@@ -99,4 +99,5 @@ has steps for Grafana Cloud, VictoriaMetrics, Datadog and Prometheus.
   Put their identity ids in `TRUSS_ADMIN_IDENTITY_IDS`, separated by commas.
 - **Use TLS**, and set `TRUSS_PUBLIC_URL` to the public https address.
 - **Turn on scheduled backups**, copy them to another machine, and try restoring one.
-- **Set up email** (`SMTP_*`). Password recovery and verification need it.
+- **Set up email** (`SMTP_*` in `.env.selfhosted`, `smtp.*` in Helm). Password recovery needs it. Without
+  it, the console says that email is not configured.

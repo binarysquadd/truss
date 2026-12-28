@@ -52,6 +52,18 @@ secrets:
   hydraSystemSecret: ""
   valkeyPassword: ""
 
+# Mail server for password recovery, invitations and notices. An empty host means no email is sent.
+# Port 465 uses TLS and other ports STARTTLS. Set startTls to false only for a private server without TLS.
+# existingSecret (key: smtp-password) keeps the password out of the values.
+smtp:
+  host: ""
+  port: 587
+  user: ""
+  password: ""
+  existingSecret: ""
+  from: ""
+  startTls: true
+
 postgres:
   storage: 5Gi
 # Database backups taken from the dashboard. The volume is kept on uninstall.
