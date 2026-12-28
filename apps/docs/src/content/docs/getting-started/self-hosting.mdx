@@ -13,7 +13,7 @@ first-login flow and the hardening you should do before exposing it to the inter
 None of these paths needs a repo clone. All pull the published (cosign-signed)
 `ghcr.io/binarysquadd/truss-*` images and bring up the full stack: the API, the dashboard,
 Postgres, the Ory services (Kratos, Keto, Hydra, Oathkeeper), RustFS, flagd, and Valkey. The
-current release is **v0.4.0**. {/* x-release-please-version */}
+current release is **v0.5.0**. {/* x-release-please-version */}
 
 <Aside type="caution" title="Intel/AMD only for now">
 The published images are built for `linux/amd64`. They do not run on ARM machines such as Apple
@@ -31,8 +31,8 @@ For a single host. Download the Compose file and an env template, fill in secret
 
 {/* x-release-please-start-version */}
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/binarysquadd/truss/v0.4.0/docker-compose.selfhosted.yml
-curl -fsSL https://raw.githubusercontent.com/binarysquadd/truss/v0.4.0/.env.selfhosted.example -o .env.selfhosted
+curl -fsSLO https://raw.githubusercontent.com/binarysquadd/truss/v0.5.0/docker-compose.selfhosted.yml
+curl -fsSL https://raw.githubusercontent.com/binarysquadd/truss/v0.5.0/.env.selfhosted.example -o .env.selfhosted
 
 # fill in every GENERATE_* value, e.g. with: openssl rand -hex 32
 
@@ -58,7 +58,7 @@ and reused across upgrades**, so a bare install just works:
 
 {/* x-release-please-start-version */}
 ```bash
-helm install truss oci://ghcr.io/binarysquadd/charts/truss --version 0.4.0 \
+helm install truss oci://ghcr.io/binarysquadd/charts/truss --version 0.5.0 \
   -n truss --create-namespace
 
 kubectl -n truss port-forward svc/truss-dashboard 3000:8080   # → http://localhost:3000
@@ -101,7 +101,7 @@ Install the controller + CRDs from the release bundle, then apply an instance:
 
 {/* x-release-please-start-version */}
 ```bash
-kubectl apply -f https://github.com/binarysquadd/truss/releases/download/v0.4.0/install.yaml
+kubectl apply -f https://github.com/binarysquadd/truss/releases/download/v0.5.0/install.yaml
 kubectl create namespace truss
 
 kubectl apply -f - <<'EOF'
@@ -109,7 +109,7 @@ apiVersion: apps.truss.binarysquad.org/v1beta1   # v1alpha1 is still served via 
 kind: TrussInstance
 metadata: { name: truss, namespace: truss }
 spec:
-  version: "0.4.0"
+  version: "0.5.0"
   host: truss.example.com        # required when ingress.enabled (v1alpha1 calls this publicURL)
   scaling: { profile: small }    # small | medium | large
   dependencies:

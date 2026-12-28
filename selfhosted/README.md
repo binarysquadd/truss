@@ -24,7 +24,7 @@ truss down                    # stop everything; your data is kept
 
 <!-- x-release-please-start-version -->
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/binarysquadd/truss/v0.4.0/docker-compose.selfhosted.yml
+curl -fsSLO https://raw.githubusercontent.com/binarysquadd/truss/v0.5.0/docker-compose.selfhosted.yml
 truss up -d
 ```
 <!-- x-release-please-end -->

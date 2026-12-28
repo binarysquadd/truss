@@ -34,7 +34,7 @@ For day-to-day commands, backups and a reverse proxy, see
 
 <!-- x-release-please-start-version -->
 ```bash
-helm install truss oci://ghcr.io/binarysquadd/charts/truss --version 0.4.0 \
+helm install truss oci://ghcr.io/binarysquadd/charts/truss --version 0.5.0 \
   -n truss --create-namespace
 
 kubectl -n truss port-forward svc/truss-dashboard 3000:8080   # http://localhost:3000
@@ -53,14 +53,14 @@ should run Postgres for you. Authentication, permissions and OAuth2 (Ory) are se
 
 <!-- x-release-please-start-version -->
 ```bash
-kubectl apply -f https://github.com/binarysquadd/truss/releases/download/v0.4.0/install.yaml
+kubectl apply -f https://github.com/binarysquadd/truss/releases/download/v0.5.0/install.yaml
 kubectl create namespace truss
 kubectl apply -f - <<'EOF'
 apiVersion: apps.truss.binarysquad.org/v1beta1
 kind: TrussInstance
 metadata: { name: truss, namespace: truss }
 spec:
-  version: "0.4.0"
+  version: "0.5.0"
   host: truss.example.com
   scaling: { profile: small }    # small, medium or large
   dependencies:
