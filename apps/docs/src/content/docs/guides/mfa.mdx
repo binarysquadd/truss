@@ -434,7 +434,7 @@ Truss supports MFA enforcement policies through Kratos configuration. When MFA i
 
 Kratos defines two assurance levels:
 
-- **AAL1** — Single-factor authentication (password, social login, magic link)
+- **AAL1** — Single-factor authentication (password, social login)
 - **AAL2** — Multi-factor authentication (AAL1 + TOTP, WebAuthn, or recovery code)
 
 When `highest_available` MFA enforcement is configured, Kratos checks whether the user has any second-factor credentials registered. If they do, the login flow requires AAL2 before issuing a full session.

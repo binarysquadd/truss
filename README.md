@@ -34,8 +34,8 @@ plain Postgres, on your own machines.
 
 | | |
 |---|---|
-| **Database** | A SQL editor that is read-only by default, schema browser and diagrams, instant REST API, row-level security, full-text search, vectors (with a Postgres that has pgvector), branches and scheduled backups |
-| **Authentication** | Email and password, magic links, social sign-in, passkeys and multi-factor |
+| **Database** | A read-only SQL editor, schema browser and diagrams, instant REST API, row-level security, full-text search, vectors (with a Postgres that has pgvector), branches and scheduled backups |
+| **Authentication** | Email and password, password recovery, social sign-in, passkeys and multi-factor |
 | **Permissions** | Fine-grained, relationship-based access control, for questions like "can this person edit this document?" |
 | **OAuth2 / OIDC** | Let other apps sign in with yours |
 | **Storage** | S3-compatible buckets, with links that expire |
@@ -47,7 +47,7 @@ plain Postgres, on your own machines.
 
 - **Nothing to unlearn.** It is Postgres, S3 and OpenID Connect underneath. Your existing tools keep
   working, and leaving is a database dump away.
-- **Careful by default.** The SQL editor starts read-only, cross-origin requests are refused until
+- **Careful by default.** The SQL editor only reads, cross-origin requests are refused until
   you allow them, and admin actions need an admin.
 - **Runs where you run.** One machine with Docker Compose, or Kubernetes with a Helm chart or an
   operator.

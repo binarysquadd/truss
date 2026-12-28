@@ -1,11 +1,11 @@
 ---
 title: Authentication
-description: Self-service authentication with email/password, MFA, passkeys, magic links, and social login.
+description: Self-service authentication with email/password, MFA, passkeys, password recovery, and social login.
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-Truss provides a self-service authentication system powered by Ory Kratos. It covers login, registration, account recovery, the settings flow, and multi-factor authentication (TOTP, WebAuthn security keys, recovery codes), plus passwordless options (passkeys and magic links). Everything is available via API and client SDKs.
+Truss provides a self-service authentication system powered by Ory Kratos. It covers login, registration, account recovery, the settings flow, and multi-factor authentication (TOTP, WebAuthn security keys, recovery codes), plus passwordless sign-in with passkeys. Everything is available via API and client SDKs.
 
 Admin identity management (listing, creating, banning, or impersonating users) is **not** part of the open-source core. You can read identities through the service-role `GET /v1/auth/identities` endpoint or manage them directly via the [Ory Kratos Admin API](https://www.ory.sh/docs/kratos/reference/api). Full admin identity management is a Truss Cloud feature.
 
@@ -270,27 +270,6 @@ Passwordless login via a one-time code sent to the user's email address. The use
 This is configured in Kratos as the `code` strategy. The flow uses the standard Kratos settings flow with `method: "code"`.
 
 **Dashboard:** Authentication > Login
-
-### Magic Link
-
-Email-based passwordless login. The user receives a link that authenticates them when clicked.
-
-**Dashboard:** Authentication > Login (magic link option)
-
-**API Endpoints:**
-
-| Method | Path | Description |
-|--------|------|-------------|
-| `POST` | `/api/auth/login/magic-link` | Send a magic link to the user's email |
-
-```bash
-# Send magic link
-curl -X POST http://localhost:8787/api/auth/login/magic-link \
-  -H "Content-Type: application/json" \
-  -d '{"email": "user@example.com"}'
-```
-
-The Kratos `link` strategy handles token generation, email delivery, and session creation when the link is clicked.
 
 ### Social / OIDC Login
 

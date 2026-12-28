@@ -1,7 +1,7 @@
 # Truss Feature Reference
 
-> Last updated: 2026-03-25. 166 features across 6 categories.
-> Coverage score: 166/195 = 85% (28 features impossible due to Ory OSS limits, 1 needs paid SMS gateway).
+> Last updated: 2026-12-28. 140 features across 6 categories.
+> Coverage score: 140/195 = 72%. Of the rest, 28 are not possible with open-source Ory, 26 are not finished and 1 needs a paid SMS gateway.
 
 ---
 
@@ -9,21 +9,21 @@
 
 | Category | Done | N/A | Total | Coverage |
 |----------|:----:|:---:|:-----:|:--------:|
-| Authentication | 44 | 2 | 46 | 96% |
+| Authentication | 18 | 2 | 46 | 39% |
 | Authorization | 20 | 6 | 26 | 77% |
 | OAuth2 / OIDC | 38 | 10 | 48 | 79% |
 | API Gateway | 27 | 10 | 37 | 73% |
 | Platform | 23 | 0 | 24 | 96% |
 | Feature Flags | 14 | 0 | 14 | 100% |
-| **Total** | **166** | **28** | **195** | **85%** |
+| **Total** | **140** | **28** | **195** | **72%** |
 
-The remaining 1 buildable feature (SMS OTP) requires a paid SMS gateway (Twilio). The 28 N/A features are hard limits of the Ory open-source stack.
+The unfinished features are listed at the end of the Authentication section. SMS OTP needs a paid SMS gateway (Twilio). The 28 N/A features are hard limits of the Ory open-source stack.
 
-## 1. Authentication (44 features)
+## 1. Authentication (18 features)
 
 Powered by Ory Kratos. Competes with: Clerk, Auth0, Firebase Auth, Supabase Auth, WorkOS.
 
-### Login Methods (8)
+### Login Methods (6)
 
 | Feature | Details |
 |---------|---------|
@@ -32,38 +32,14 @@ Powered by Ory Kratos. Competes with: Clerk, Auth0, Firebase Auth, Supabase Auth
 | WebAuthn MFA | Security keys (YubiKey, etc.) -- setup, verify, remove |
 | Recovery codes | Backup codes -- generate, confirm, revoke |
 | Passkeys | Passwordless FIDO2/WebAuthn assertion flow |
-| Email OTP | Passwordless 2-step code verification |
-| Magic link | Email link login via Kratos `link` strategy |
 | Social / OIDC login | 18 providers (Google, GitHub, Apple, Microsoft, etc.) with brand icons |
 
-### Identity Management (12)
+### Users and sessions (2)
 
 | Feature | Details |
 |---------|---------|
-| User CRUD | Full create/read/update/delete with admin API + dashboard UI |
-| Server-side search | Search by email, name, or credentials identifier |
-| Cursor-based pagination | Kratos Link header parsing for infinite scroll |
-| Batch operations | Activate, deactivate, or delete up to 100 users at once |
-| User state management | Active/inactive toggle with visual status chips |
-| Custom metadata | JSON editor for both public and admin metadata per user |
-| Multiple identity schemas | Schema list viewer with traits table and raw JSON |
-| User import | CSV/JSON upload with hashed password support |
-| User export | Download users as CSV or JSON |
-| Admin impersonation | Create session as another user for debugging |
-| User bans / blocklist | Ban with state + metadata flag, red chip indicator, ban/unban actions |
-| Invite-only registration | Restrict sign-ups to invited users |
-
-### Session Management (7)
-
-| Feature | Details |
-|---------|---------|
-| Session listing | Per-user session list with device info |
-| Session revocation | Revoke single session or all sessions for a user |
-| Session lifespan config | Configurable TTL displayed in security dashboard |
-| Device/browser tracking | IP address + parsed user agent (browser, OS) |
-| Login history | Full history with IP, user agent, success/fail status |
-| Force re-authentication | Revoke all sessions to force re-login |
-| Session extend | Admin can extend active sessions via API |
+| User lookup API | List users or fetch one with a service key (`/v1/auth/identities`) |
+| Session lifetime | 24 hours by default, set in the Kratos configuration |
 
 ### Security (5)
 
@@ -75,32 +51,34 @@ Powered by Ory Kratos. Competes with: Clerk, Auth0, Firebase Auth, Supabase Auth
 | Account enumeration protection | Kratos-native protection against user enumeration |
 | Brute force protection | Flow TTL limits to throttle automated attacks |
 
-### Account Recovery & Verification (3)
+### Account Recovery (1)
 
 | Feature | Details |
 |---------|---------|
-| Email verification | Admin-triggered verification flow via Kratos |
-| Password recovery | Admin-triggered recovery email + one-time recovery link generation |
-| Recovery link/code generation | Direct API for generating recovery links (1h expiry) |
+| Password recovery | A code by email, then a new password. Needs a mail server (`SMTP_*`, or `smtp.*` in Helm) |
 
-### Hooks & Events (3)
+### Hooks & Events (2)
 
 | Feature | Details |
 |---------|---------|
 | Auth webhooks | Configure webhooks for login, register, recovery, verification, logout events -- with HMAC-SHA256 signing and test-fire |
-| Custom email templates | Template editor with variable substitution (verification, recovery, welcome) |
 | Session hook | Auto-login after registration (configured in Kratos) |
 
-### Developer Experience (4)
+### Developer Experience (2)
 
 | Feature | Details |
 |---------|---------|
 | Prebuilt UI components | Copy-paste React login form, Flask route, Go handler snippets |
 | SDK snippets | 6 auth flows x 4 languages (JavaScript, Python, Go, cURL) |
-| Auth overview dashboard | Stats cards (users, logins 24h, failed logins) + recent activity feed |
-| Audit log | Filterable by action type, search, date range -- with pagination |
 
-**Competitors**: 46 total features tracked, 44 DONE, 2 N/A (SAML -- Enterprise License only, LDAP -- not in Kratos OSS).
+### Not finished
+
+The console has screens for some of these, but they do not load data yet: the user directory (search,
+create, edit, import, export, bulk actions, bans, impersonation), sessions and login history, the auth
+overview, the audit log, email templates, sign-in by email code or link, email verification, and recovery
+started by an admin.
+
+**Competitors**: 46 total features tracked, 18 DONE, 26 not finished, 2 N/A (SAML -- Enterprise License only, LDAP -- not in Kratos OSS).
 
 ---
 
@@ -296,7 +274,7 @@ Powered by Ory Oathkeeper. Competes with: Kong, Traefik, NGINX, Cloudflare Acces
 
 | Feature | Details |
 |---------|---------|
-| SQL workbench | Monaco editor with syntax highlighting, autocomplete, query history |
+| SQL workbench | Read-only queries in a Monaco editor with syntax highlighting, autocomplete, query history |
 | ERD visualization | ReactFlow entity-relationship diagrams with draggable nodes |
 | Full-text search | PostgreSQL `tsvector` / `tsquery` with ranked results |
 | pgvector | AI embeddings -- create indexes, similarity search, vector operations |
@@ -348,7 +326,7 @@ Powered by Ory Oathkeeper. Competes with: Kong, Traefik, NGINX, Cloudflare Acces
 |---------|---------|
 | Client API (REST) | Full REST API surface for all platform features |
 | Admin SPA | Separate admin dashboard for platform management |
-| Audit logging | Cross-module audit trail with filtering (action, search, date range) |
+| Audit logging | Cross-module audit trail, read through the API (`/v1/audit-logs`) |
 
 ---
 
