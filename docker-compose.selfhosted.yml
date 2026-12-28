@@ -493,9 +493,9 @@ services:
   # WebSocket realtime, and orchestrates Kratos/Keto/RustFS.
 
   truss-api:
-    # Published multi-arch image — no repo clone needed. To build from source instead
+    # Published image (Intel/AMD only), no repo clone needed. To build from source instead
     # (requires the repo cloned), comment `image:` and uncomment the `build:` block.
-    image: ghcr.io/binarysquadd/truss-api:latest
+    image: ghcr.io/binarysquadd/truss-api:${TRUSS_VERSION:-0.4.0} # x-release-please-version
     # build:
     #   context: .
     #   dockerfile: Dockerfile
@@ -614,7 +614,7 @@ services:
   # Nginx serves the static build and proxies API/WebSocket requests.
 
   truss-dashboard:
-    image: ghcr.io/binarysquadd/truss-dashboard:latest
+    image: ghcr.io/binarysquadd/truss-dashboard:${TRUSS_VERSION:-0.4.0} # x-release-please-version
     # build:
     #   context: .
     #   dockerfile: selfhosted/Dockerfile.dashboard
@@ -632,7 +632,7 @@ services:
   # (the published truss-mcp image ships from v0.2.0 onward).
   truss-mcp:
     profiles: ["mcp"]
-    image: ghcr.io/binarysquadd/truss-mcp:latest
+    image: ghcr.io/binarysquadd/truss-mcp:${TRUSS_VERSION:-0.4.0} # x-release-please-version
     # build:
     #   context: ./apps/mcp
     restart: unless-stopped

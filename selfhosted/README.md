@@ -22,10 +22,14 @@ truss down                    # stop everything; your data is kept
 
 ## Update
 
+<!-- x-release-please-start-version -->
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/binarysquadd/truss/main/docker-compose.selfhosted.yml
-truss pull && truss up -d
+curl -fsSLO https://raw.githubusercontent.com/binarysquadd/truss/v0.4.0/docker-compose.selfhosted.yml
+truss up -d
 ```
+<!-- x-release-please-end -->
+
+Each release's Compose file names the matching images, so the two always go together.
 
 Database migrations run on start. Take a backup first.
 

@@ -20,19 +20,22 @@ curl -fsSL https://raw.githubusercontent.com/binarysquadd/truss/main/install.sh 
 ```
 
 This creates a `truss` folder, generates strong secrets in `truss/.env.selfhosted`, and starts
-everything at `http://localhost:3000`. Running it again updates the images and keeps your secrets.
+everything at `http://localhost:3000`. It installs the latest release. Running it again moves you to
+the newest one and keeps your secrets.
 
 For day-to-day commands, backups and a reverse proxy, see
 [selfhosted/README.md](../selfhosted/README.md).
 
 ## Kubernetes with Helm
 
+<!-- x-release-please-start-version -->
 ```bash
 helm install truss oci://ghcr.io/binarysquadd/charts/truss --version 0.4.0 \
   -n truss --create-namespace
 
 kubectl -n truss port-forward svc/truss-dashboard 3000:8080   # http://localhost:3000
 ```
+<!-- x-release-please-end -->
 
 Secrets you leave empty are generated on the first install and kept across upgrades. For a real
 address, set `publicUrl` and `corsAllowedOrigins`, and put TLS in front. All options are in
@@ -44,6 +47,7 @@ You describe the install in a `TrussInstance`, and the operator keeps the cluste
 needs [cert-manager](https://cert-manager.io), plus [CloudNativePG](https://cloudnative-pg.io) if it
 should run Postgres for you. Authentication, permissions and OAuth2 (Ory) are services you provide.
 
+<!-- x-release-please-start-version -->
 ```bash
 kubectl apply -f https://github.com/binarysquadd/truss/releases/download/v0.4.0/install.yaml
 kubectl create namespace truss
@@ -59,6 +63,7 @@ spec:
     postgres: { mode: managed }  # or: { mode: byo, existingSecret: <secret with database-url> }
 EOF
 ```
+<!-- x-release-please-end -->
 
 ## Your first sign-in
 

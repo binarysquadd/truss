@@ -38,14 +38,16 @@ everything. Re-running is safe.
 
 Download the Compose file and an env template, fill in secrets, and start:
 
+{/* x-release-please-start-version */}
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/binarysquadd/truss/main/docker-compose.selfhosted.yml
-curl -fsSL https://raw.githubusercontent.com/binarysquadd/truss/main/.env.selfhosted.example -o .env.selfhosted
+curl -fsSLO https://raw.githubusercontent.com/binarysquadd/truss/v0.4.0/docker-compose.selfhosted.yml
+curl -fsSL https://raw.githubusercontent.com/binarysquadd/truss/v0.4.0/.env.selfhosted.example -o .env.selfhosted
 
 # generate each GENERATE_* secret in .env.selfhosted, e.g. with: openssl rand -hex 32
 
 docker compose -f docker-compose.selfhosted.yml --env-file .env.selfhosted up -d
 ```
+{/* x-release-please-end */}
 
 </TabItem>
 </Tabs>

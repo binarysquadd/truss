@@ -13,7 +13,7 @@ first-login flow and the hardening you should do before exposing it to the inter
 None of these paths needs a repo clone. All pull the published (cosign-signed)
 `ghcr.io/binarysquadd/truss-*` images and bring up the full stack: the API, the dashboard,
 Postgres, the Ory services (Kratos, Keto, Hydra, Oathkeeper), RustFS, flagd, and Valkey. The
-current release is **v0.4.0**.
+current release is **v0.4.0**. {/* x-release-please-version */}
 
 <Aside type="tip" title="Or skip the ops entirely">
 [Truss Cloud](https://truss.binarysquad.org) runs and manages all of this for you, plus
@@ -24,14 +24,16 @@ multi-org, metering, and backups. Create an account if you would rather not oper
 
 For a single host. Download the Compose file and an env template, fill in secrets, and start:
 
+{/* x-release-please-start-version */}
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/binarysquadd/truss/main/docker-compose.selfhosted.yml
-curl -fsSL https://raw.githubusercontent.com/binarysquadd/truss/main/.env.selfhosted.example -o .env.selfhosted
+curl -fsSLO https://raw.githubusercontent.com/binarysquadd/truss/v0.4.0/docker-compose.selfhosted.yml
+curl -fsSL https://raw.githubusercontent.com/binarysquadd/truss/v0.4.0/.env.selfhosted.example -o .env.selfhosted
 
 # fill in every GENERATE_* value, e.g. with: openssl rand -hex 32
 
 docker compose -f docker-compose.selfhosted.yml --env-file .env.selfhosted up -d
 ```
+{/* x-release-please-end */}
 
 The dashboard is served at `http://localhost:3000`. (Prefer one command? The
 [Quickstart](../quickstart/) installer does the download + secret generation for you.)
@@ -49,12 +51,14 @@ The chart is published (and cosign-signed) as an OCI artifact, so one `helm inst
 directly. No operator, no clone. Secrets you leave unset are **auto-generated on first install
 and reused across upgrades**, so a bare install just works:
 
+{/* x-release-please-start-version */}
 ```bash
 helm install truss oci://ghcr.io/binarysquadd/charts/truss --version 0.4.0 \
   -n truss --create-namespace
 
 kubectl -n truss port-forward svc/truss-dashboard 3000:8080   # → http://localhost:3000
 ```
+{/* x-release-please-end */}
 
 <Aside type="note">
 Pin a chart version in production (see the [Releases page](https://github.com/binarysquadd/truss/releases))
@@ -90,6 +94,7 @@ install the [**Barman Cloud plugin**](https://cloudnative-pg.io/plugin-barman-cl
 
 Install the controller + CRDs from the release bundle, then apply an instance:
 
+{/* x-release-please-start-version */}
 ```bash
 kubectl apply -f https://github.com/binarysquadd/truss/releases/download/v0.4.0/install.yaml
 kubectl create namespace truss
@@ -110,12 +115,13 @@ spec:
   observability:
     serviceMonitor: true         # created only if the Prometheus-operator CRDs exist
     prometheusRule: true
-    grafanaDashboard: true       # versions newer than 0.4.0
+    grafanaDashboard: true       # versions newer than 0.4
     otlpEndpoint: http://otel-collector.monitoring:4318   # optional: push traces/metrics/logs
 EOF
 
 kubectl -n truss get trussinstance truss -o jsonpath='{.status.phase}'   # → Ready
 ```
+{/* x-release-please-end */}
 
 To bring your own Postgres instead, create a Secret with a `database-url` key and set
 `postgres: { mode: byo, existingSecret: <name> }`.

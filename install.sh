@@ -3,12 +3,13 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/binarysquadd/truss/main/install.sh | sh
 #
-# Downloads the self-hosted Docker Compose file into ./truss, generates strong random
+# Downloads the Compose file of the latest release into ./truss, generates strong random
 # secrets, and brings the full stack up. No repo clone, no manual config. Re-running is
-# safe: existing secrets are kept, images are refreshed.
+# safe: existing secrets are kept, and images move to that release.
 set -eu
 
-REPO_RAW="https://raw.githubusercontent.com/binarysquadd/truss/main"
+VERSION="${TRUSS_VERSION:-0.4.0}" # x-release-please-version
+REPO_RAW="https://raw.githubusercontent.com/binarysquadd/truss/v$VERSION"
 DIR="${TRUSS_DIR:-truss}"
 COMPOSE="docker-compose.selfhosted.yml"
 ENVFILE=".env.selfhosted"
@@ -31,7 +32,7 @@ gen() {
 mkdir -p "$DIR"
 cd "$DIR"
 
-say "Downloading $COMPOSE"
+say "Downloading $COMPOSE for Truss $VERSION"
 curl -fsSL "$REPO_RAW/$COMPOSE" -o "$COMPOSE"
 
 # ── Secrets: generate once, then reuse on re-run ──────────────────────────────

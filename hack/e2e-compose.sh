@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Live end-to-end test of the self-hosted compose stack + the bundled observability stack.
-# Builds the truss-api image from source (the published :latest lacks the --import + OTEL work),
+# Builds the truss images from source,
 # brings up the full stack, drives traffic, and asserts all three signals actually reach the
 # pipeline by querying the collector's own telemetry + the app metric in Prometheus.
 #
@@ -19,12 +19,13 @@ cleanup() { docker compose "${FILES[@]}" down -v --remove-orphans >/dev/null 2>&
 trap cleanup EXIT
 say() { printf '\n== %s ==\n' "$1"; }
 
+export TRUSS_VERSION=e2e
 say "build the truss images from source (into the tags compose references)"
-# Build all three locally: the published :latest images are amd64-only, and truss-api
-# additionally needs the local source (the --import + new OTEL deps aren't in :latest yet).
-docker build -t ghcr.io/binarysquadd/truss-api:latest -f apps/api/Dockerfile apps/api
-docker build -t ghcr.io/binarysquadd/truss-dashboard:latest -f selfhosted/Dockerfile.dashboard .
-docker build -t ghcr.io/binarysquadd/truss-mcp:latest -f apps/mcp/Dockerfile apps/mcp
+# Build all three locally: the published images are amd64-only, and this must test
+# the source in this checkout.
+docker build -t ghcr.io/binarysquadd/truss-api:e2e -f apps/api/Dockerfile apps/api
+docker build -t ghcr.io/binarysquadd/truss-dashboard:e2e -f selfhosted/Dockerfile.dashboard .
+docker build -t ghcr.io/binarysquadd/truss-mcp:e2e -f apps/mcp/Dockerfile apps/mcp
 
 say "bring up the self-hosted + observability stacks"
 docker compose "${FILES[@]}" up -d || { docker compose "${FILES[@]}" ps -a; docker compose "${FILES[@]}" logs --tail=30; exit 1; }
