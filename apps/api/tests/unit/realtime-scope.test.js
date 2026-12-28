@@ -90,3 +90,11 @@ test("presence in a channel of the same name stays inside each organization", as
   presenceLeave(a, "lobby");
   assert.equal(presenceMap.size, 0);
 });
+
+test("a channel name always fits Postgres, and differs per organization, schema and table", () => {
+  const long = "t".repeat(63);
+  const names = [["a_b", "c", ORG_A], ["a", "b_c", ORG_A], ["a", "b_c", ORG_B], ["a", "b_c", null], [long, long, ORG_A], [long, long, ORG_B]]
+    .map((args) => realtimeChannelName(...args));
+  assert.equal(new Set(names).size, names.length);
+  for (const name of names) assert.match(`${name}_trg`, /^[a-z0-9_]{1,63}$/);
+});

@@ -43,20 +43,23 @@ When an event fires, Truss sends a POST request with this JSON body:
 ```json
 {
   "event": "INSERT",
-  "schema": "public",
-  "table": "orders",
-  "row": {
-    "id": 42,
-    "user_id": 1,
-    "total": 99.99,
-    "created_at": "2025-01-15T10:00:00Z"
+  "table": "public.orders",
+  "data": {
+    "type": "INSERT",
+    "new": {
+      "id": 42,
+      "user_id": 1,
+      "total": 99.99,
+      "created_at": "2025-01-15T10:00:00Z"
+    },
+    "ts": "2025-01-15T10:00:00Z"
   },
-  "old_row": null,
   "timestamp": "2025-01-15T10:00:00.123Z"
 }
 ```
 
-For UPDATE events, both `row` (new data) and `old_row` (previous data) are included.
+`UPDATE` events have both `new` and `old`, and `DELETE` events have only `old`. A row larger than 8 KB
+is not included: `data` then has `too_large: true` and `key`, the primary key, so you can fetch it.
 
 ## HMAC-SHA256 Signature Verification
 

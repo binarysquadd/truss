@@ -81,10 +81,9 @@ ws.onmessage = (event) => {
   // {
   //   schema: "public",
   //   table: "messages",
-  //   operation: "INSERT",
-  //   row: { id: 1, text: "Hello", created_at: "..." },
-  //   old_row: null,
-  //   timestamp: "2025-01-15T10:00:00Z"
+  //   type: "INSERT",
+  //   new: { id: 1, text: "Hello", created_at: "..." },
+  //   ts: "2025-01-15T10:00:00Z"
   // }
 };
 
@@ -98,10 +97,14 @@ ws.onclose = () => {
 Each event contains:
 - `schema` — the table's schema (usually `public`)
 - `table` — the table name
-- `operation` — `INSERT`, `UPDATE`, or `DELETE`
-- `row` — the new row data (null for DELETE)
-- `old_row` — the previous row data (for UPDATE and DELETE)
-- `timestamp` — when the event occurred
+- `type`: `INSERT`, `UPDATE`, or `DELETE`
+- `new`: the row after the change (not on `DELETE`)
+- `old`: the row before the change (on `UPDATE` and `DELETE`)
+- `ts`: when the change happened
+
+Postgres limits an event to 8 KB. When a row is larger, the event has no `new` or `old`. It has
+`too_large: true` and `key`, the primary key (`null` if the table has none), so you can fetch the
+row yourself. Webhooks do the same.
 
 ## Event log
 
@@ -129,12 +132,10 @@ curl http://localhost:8787/api/realtime/tables
 
 Under the hood, Truss creates a PostgreSQL trigger function for each subscription. Here is what happens step by step:
 
-1. **Trigger creation** — when you subscribe to `public.messages`, Truss runs `CREATE TRIGGER truss_rt_public_messages` on the table. The trigger fires `AFTER INSERT OR UPDATE OR DELETE`.
-2. **NOTIFY payload** — the trigger function builds a JSON payload containing `schema`, `table`, `operation`, `row` (NEW), and `old_row` (OLD), then calls `pg_notify('truss_rt_public_messages', payload)`.
-3. **LISTEN connection** — a dedicated `pg.Client` (separate from the connection pool) runs `LISTEN truss_rt_public_messages`. This connection is long-lived and auto-reconnects on failure.
+1. **Trigger creation**: when you subscribe to `public.messages`, Truss adds a trigger to the table. It fires `AFTER INSERT OR UPDATE OR DELETE`. Its name is `truss_rt_` followed by a hash of the organization, schema and table.
+2. **NOTIFY payload**: the trigger function builds the JSON event and calls `pg_notify` on a channel with that name. If this fails, Postgres logs a warning and your write still succeeds.
+3. **LISTEN connection** — a dedicated `pg.Client` (separate from the connection pool) runs `LISTEN` on that channel. This connection is long-lived and auto-reconnects on failure.
 4. **Broadcast** — when a notification arrives, Truss deserializes the JSON and sends it to the connected WebSocket clients of the organization that subscribed.
-
-The payload size is limited by PostgreSQL's 8 KB NOTIFY limit. For tables with very wide rows, only the columns that fit are included. Consider selecting specific columns in your subscription or keeping row payloads lean.
 
 ## Subscription Filters
 
@@ -145,13 +146,13 @@ ws.onmessage = (event) => {
   const data = JSON.parse(event.data);
 
   // Only process INSERT events
-  if (data.operation !== 'INSERT') return;
+  if (data.type !== 'INSERT') return;
 
   // Only process events for a specific table
   if (data.table !== 'messages') return;
 
   // Process the event
-  handleNewMessage(data.row);
+  handleNewMessage(data.new);
 };
 ```
 
@@ -167,7 +168,7 @@ Truss keeps the last 200 events in an in-memory ring buffer. This is useful for 
 curl http://localhost:8787/api/realtime/events
 ```
 
-Returns an array of recent events, newest first. Each entry matches the standard event format (schema, table, operation, row, old_row, timestamp).
+Returns an array of recent events, newest first. Each entry matches the standard event format shown above.
 
 ### Clear the log
 
@@ -192,7 +193,7 @@ ws.onopen = () => console.log('Connected');
 
 ws.onmessage = (event) => {
   const data = JSON.parse(event.data);
-  console.log(`${data.operation} on ${data.table}:`, data.row);
+  console.log(`${data.type} on ${data.table}:`, data.new);
 };
 
 // Reconnect on close
@@ -254,7 +255,7 @@ async def listen():
     async with websockets.connect("ws://localhost:8787/realtime") as ws:
         async for message in ws:
             event = json.loads(message)
-            print(f"{event['operation']} on {event['table']}: {event['row']}")
+            print(f"{event['type']} on {event['table']}: {event.get('new')}")
 
 asyncio.run(listen())
 ```
@@ -263,6 +264,6 @@ asyncio.run(listen())
 
 - The LISTEN connection is a dedicated `pg.Client` (separate from the connection pool)
 - It auto-reconnects on errors
-- Triggers are named `truss_rt_{schema}_{table}` and send to matching channels
+- A write never fails because of realtime: rows too large for one event arrive with `too_large: true`
 - Subscriptions are persisted in the database
 - Webhook triggers can also fire on realtime events (see [Webhooks](./webhooks/))

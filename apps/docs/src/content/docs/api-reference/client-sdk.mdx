@@ -173,7 +173,7 @@ function connectRealtime(url = 'ws://localhost:8787/realtime') {
 
   ws.onmessage = (event) => {
     const data = JSON.parse(event.data);
-    console.log(`${data.operation} on ${data.table}:`, data.row);
+    console.log(`${data.type} on ${data.table}:`, data.new);
   };
 
   ws.onclose = () => {

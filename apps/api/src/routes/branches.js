@@ -10,7 +10,7 @@ import {
 import { ensureInternalSchema, measureStorageSizeBytes, measureAuthMau, upsertSettingsKey, writeAuditLog } from "../lib/internal.js";
 import { runPgTool } from "../lib/pg-tools.js";
 import { databasesToBackUp, moveTables, recordBackup, runBackup, tablesToMove } from "../lib/backups.js";
-import { followMovedTables } from "../lib/realtime.js";
+import { followMovedTables, retireOldTriggersIn } from "../lib/realtime.js";
 import { maskConnectionString } from "../lib/helpers.js";
 import { adminMiddleware } from "../lib/session.js";
 import logger from "../lib/logger.js";
@@ -286,6 +286,7 @@ router.post("/api/backups/:id/restore", adminMiddleware, async (req, res) => {
 
     runPgTool("psql", getPool(), branchDb, ["-X", "-q", "-v", "ON_ERROR_STOP=1", "--single-transaction", "-f", filePath])
       .then(async () => {
+        await retireOldTriggersIn(branchDb);
         await getPool().query(
           `insert into truss_internal.branches (parent_db, branch_db, label, ttl_hours, tenant_id) values (coalesce($4, current_database()), $1, $2, 0, $3)`,
           [branchDb, label, tenantId, backup.db_name]

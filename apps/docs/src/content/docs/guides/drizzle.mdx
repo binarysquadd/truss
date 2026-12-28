@@ -171,13 +171,13 @@ const ws = new WebSocket('ws://your-truss-host:8787/realtime');
 ws.onmessage = (event) => {
   const data = JSON.parse(event.data);
   if (data.table === 'todos') {
-    console.log(`${data.operation}: ${JSON.stringify(data.row)}`);
+    console.log(`${data.type}: ${JSON.stringify(data.new)}`);
   }
 };
 
 // Now, any Drizzle insert/update/delete on 'todos' triggers a realtime event
 await db.insert(todos).values({ title: 'New task' });
-// WebSocket receives: { operation: "INSERT", table: "todos", row: { ... } }
+// WebSocket receives: { type: "INSERT", schema: "public", table: "todos", new: { ... }, ts: "..." }
 ```
 
 This pattern works well for React apps: use Drizzle on the server for mutations, and a WebSocket hook on the client for live updates.

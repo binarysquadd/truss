@@ -98,13 +98,11 @@ export const webhookTriggers = new Map();
 
 // ─── Helpers ───
 
-// Channel names are tenant-scoped to prevent cross-tenant realtime leaks: two tenants
-// subscribing to the same schema.table must NOT share a NOTIFY channel (their row data
-// would broadcast to each other). tenantId is folded into the name. A null/undefined
-// tenant (admin/dev single-tenant context) maps to "shared".
+// The tenant is part of the name, so two organizations never share a channel for the same table.
+// It is hashed because Postgres refuses names over 63 bytes, and refusing one fails the user's write.
 export function realtimeChannelName(schema, table, tenantId) {
-  const tenantPart = tenantId == null ? "shared" : String(tenantId);
-  return `truss_rt_${tenantPart}_${schema}_${table}`.replace(/[^a-z0-9_]/gi, "_").toLowerCase();
+  const id = JSON.stringify([tenantId ?? null, schema, table]);
+  return `truss_rt_${crypto.createHash("sha256").update(id).digest("hex").slice(0, 32)}`;
 }
 
 export function realtimeBroadcast(event, tenantId) {
@@ -122,45 +120,60 @@ export function realtimeBroadcast(event, tenantId) {
 // Subscriptions and webhooks are recorded in the main database; their tables can live in another one.
 const tablePool = (dbName) => (dbName ? getPoolForDatabase(dbName) : getPool());
 
+// pg_notify refuses 8000 bytes or more.
+const MAX_PAYLOAD_BYTES = 7900;
+
+/** The trigger function behind subscriptions and webhooks. Whatever goes wrong in it, the write goes through. */
+function notifyFunctionSql(channel, withTable) {
+  const base = `${withTable ? "'schema', TG_TABLE_SCHEMA, 'table', TG_TABLE_NAME, " : ""}'type', TG_OP, 'ts', now()`;
+  return `
+    CREATE OR REPLACE FUNCTION truss_internal.${channel}_fn() RETURNS trigger AS $$
+    DECLARE
+      payload jsonb := jsonb_build_object(${base});
+      changed jsonb;
+      row_key jsonb;
+    BEGIN
+      IF TG_OP = 'INSERT' THEN
+        changed := to_jsonb(NEW);
+        payload := payload || jsonb_build_object('new', changed);
+      ELSIF TG_OP = 'DELETE' THEN
+        changed := to_jsonb(OLD);
+        payload := payload || jsonb_build_object('old', changed);
+      ELSE
+        changed := to_jsonb(NEW);
+        payload := payload || jsonb_build_object('old', to_jsonb(OLD), 'new', changed);
+      END IF;
+      IF octet_length(payload::text) > ${MAX_PAYLOAD_BYTES} THEN
+        SELECT jsonb_object_agg(a.attname::text, changed -> a.attname::text) INTO row_key
+        FROM pg_catalog.pg_index i JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
+        WHERE i.indrelid = TG_RELID AND i.indisprimary;
+        IF octet_length(row_key::text) > ${MAX_PAYLOAD_BYTES} - 1000 THEN row_key := NULL; END IF;
+        payload := jsonb_build_object(${base}, 'too_large', true, 'key', row_key);
+      END IF;
+      PERFORM pg_notify('${channel}', payload::text);
+      RETURN NULL;
+    EXCEPTION WHEN OTHERS THEN
+      RAISE WARNING 'Truss could not send a change event for %.%: %', TG_TABLE_SCHEMA, TG_TABLE_NAME, SQLERRM;
+      RETURN NULL;
+    END;
+    $$ LANGUAGE plpgsql;
+  `;
+}
+
 export async function createRealtimeTrigger(schema, table, tenantId, dbName = null) {
   const pool = tablePool(dbName);
   const channel = realtimeChannelName(schema, table, tenantId);
-  const fnName = `truss_internal.${channel}_fn`;
   const trigName = `${channel}_trg`;
+  const target = `${quoteIdent(schema)}.${quoteIdent(table)}`;
 
   await pool.query(`CREATE SCHEMA IF NOT EXISTS truss_internal`);
+  await pool.query(notifyFunctionSql(channel, true));
+  const { rows } = await pool.query(`SELECT 1 FROM pg_trigger WHERE tgname = $1 AND tgrelid = $2::regclass`, [trigName, target]);
+  if (rows.length) return;
   await pool.query(`
-    CREATE OR REPLACE FUNCTION ${fnName}() RETURNS trigger AS $$
-    DECLARE
-      payload jsonb;
-    BEGIN
-      IF TG_OP = 'DELETE' THEN
-        payload := jsonb_build_object(
-          'schema', TG_TABLE_SCHEMA, 'table', TG_TABLE_NAME,
-          'type', 'DELETE', 'old', row_to_json(OLD)::jsonb, 'ts', now()
-        );
-      ELSIF TG_OP = 'INSERT' THEN
-        payload := jsonb_build_object(
-          'schema', TG_TABLE_SCHEMA, 'table', TG_TABLE_NAME,
-          'type', 'INSERT', 'new', row_to_json(NEW)::jsonb, 'ts', now()
-        );
-      ELSE
-        payload := jsonb_build_object(
-          'schema', TG_TABLE_SCHEMA, 'table', TG_TABLE_NAME,
-          'type', 'UPDATE', 'old', row_to_json(OLD)::jsonb, 'new', row_to_json(NEW)::jsonb, 'ts', now()
-        );
-      END IF;
-      PERFORM pg_notify('${channel}', left(payload::text, 7900));
-      RETURN COALESCE(NEW, OLD);
-    END;
-    $$ LANGUAGE plpgsql;
-  `);
-
-  await pool.query(`DROP TRIGGER IF EXISTS ${quoteIdent(trigName)} ON ${quoteIdent(schema)}.${quoteIdent(table)}`);
-  await pool.query(`
-    CREATE TRIGGER ${quoteIdent(trigName)}
-    AFTER INSERT OR UPDATE OR DELETE ON ${quoteIdent(schema)}.${quoteIdent(table)}
-    FOR EACH ROW EXECUTE FUNCTION ${fnName}()
+    CREATE TRIGGER ${trigName}
+    AFTER INSERT OR UPDATE OR DELETE ON ${target}
+    FOR EACH ROW EXECUTE FUNCTION truss_internal.${channel}_fn()
   `);
 }
 
@@ -211,30 +224,20 @@ export async function fireWebhook(webhook, eventType, payload) {
   return { statusCode, latencyMs, responseBody };
 }
 
+const WEBHOOK_EVENTS = ["INSERT", "UPDATE", "DELETE"];
+
 export async function createWebhookTrigger(webhook) {
   const pool = tablePool(webhook.db_name);
   const channel = `truss_wh_${webhook.id}`.replace(/[^a-z0-9_]/gi, "_").toLowerCase();
   const fnName = `truss_internal.${channel}_fn`;
   const trigName = `${channel}_trg`;
-  const events = (webhook.events || ["INSERT", "UPDATE", "DELETE"]).map(e => e.toUpperCase()).join(" OR ");
+  const names = (webhook.events || WEBHOOK_EVENTS).map((e) => String(e).toUpperCase());
+  const unknown = names.find((e) => !WEBHOOK_EVENTS.includes(e));
+  if (unknown) throw new Error(`Unknown event: ${unknown}`);
+  const events = names.join(" OR ");
 
   await pool.query(`CREATE SCHEMA IF NOT EXISTS truss_internal`);
-  await pool.query(`
-    CREATE OR REPLACE FUNCTION ${fnName}() RETURNS trigger AS $$
-    DECLARE payload jsonb;
-    BEGIN
-      IF TG_OP = 'DELETE' THEN
-        payload := jsonb_build_object('type', 'DELETE', 'old', row_to_json(OLD)::jsonb, 'ts', now());
-      ELSIF TG_OP = 'INSERT' THEN
-        payload := jsonb_build_object('type', 'INSERT', 'new', row_to_json(NEW)::jsonb, 'ts', now());
-      ELSE
-        payload := jsonb_build_object('type', 'UPDATE', 'old', row_to_json(OLD)::jsonb, 'new', row_to_json(NEW)::jsonb, 'ts', now());
-      END IF;
-      PERFORM pg_notify('${channel}', left(payload::text, 7900));
-      RETURN COALESCE(NEW, OLD);
-    END;
-    $$ LANGUAGE plpgsql;
-  `);
+  await pool.query(notifyFunctionSql(channel, false));
   await pool.query(`DROP TRIGGER IF EXISTS ${quoteIdent(trigName)} ON ${quoteIdent(webhook.table_schema)}.${quoteIdent(webhook.table_name)}`);
   await pool.query(`
     CREATE TRIGGER ${quoteIdent(trigName)}
@@ -395,6 +398,17 @@ export async function unsubscribeTable({ schema, table, tenantId = null }) {
   await unlistenOn(dbName, channel);
 }
 
+/** Close every listener for good. */
+export async function closeRealtimeListeners() {
+  for (const listener of _listeners.values()) {
+    clearTimeout(listener.timer);
+    const { client } = listener;
+    listener.client = null;
+    await client?.end().catch(() => {});
+  }
+  _listeners.clear();
+}
+
 /** After the tables moved, listen where they are now and forget the old copies. */
 export async function followMovedTables(dbName) {
   const pool = getPool();
@@ -414,14 +428,58 @@ export async function followMovedTables(dbName) {
   }
 }
 
+/** Up to v0.4.0 a trigger could fail the user's write. Disarm those in one database, then remove them. */
+export async function retireOldTriggersIn(dbName) {
+  const url = new URL(getActiveDatabaseUrl());
+  if (dbName) url.pathname = `/${dbName}`;
+  const client = new pg.Client({ connectionString: url.toString(), connectionTimeoutMillis: 10_000, query_timeout: 10_000 });
+  client.on("error", () => {});
+  try {
+    await client.connect();
+    const { rows } = await client.query(
+      `SELECT p.proname AS name FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname = 'truss_internal' AND p.proname ~ '^truss_(rt|wh)_' AND p.prosrc LIKE '%left(payload::text, 7900)%'`
+    );
+    // Replacing the function needs no lock on the table, so writes work again even if the removal has to wait.
+    for (const { name } of rows) {
+      await client.query(`CREATE OR REPLACE FUNCTION truss_internal.${quoteIdent(name)}() RETURNS trigger AS $$ BEGIN RETURN NULL; END; $$ LANGUAGE plpgsql`);
+    }
+    await client.query(`SET lock_timeout = '2s'`);
+    for (const { name } of rows) {
+      await client.query(`DROP FUNCTION IF EXISTS truss_internal.${quoteIdent(name)}() CASCADE`)
+        .catch((err) => log.warn({ database: dbName || "main", name, err: err.message }, "old trigger disarmed but not removed"));
+    }
+    if (rows.length) log.info({ database: dbName || "main", count: rows.length }, "old triggers retired");
+  } catch (err) {
+    log.warn({ database: dbName || "main", err: err.message }, "could not check for old triggers");
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
+async function retireOldTriggers() {
+  const { rows } = await getPool().query(
+    `SELECT datname FROM pg_database WHERE datallowconn AND datname <> current_database() AND datname IN (
+       SELECT db_name FROM truss_internal.tenant_databases WHERE status = 'active'
+       UNION SELECT branch_db FROM truss_internal.branches
+       UNION SELECT db_name FROM truss_internal.realtime_subscriptions
+       UNION SELECT db_name FROM truss_internal.webhooks)`
+  );
+  await retireOldTriggersIn(null);
+  for (const { datname } of rows) await retireOldTriggersIn(datname);
+}
+
 export async function bootstrapRealtimeListener() {
   const pool = getPool();
   if (!pool) return;
   try {
     await ensureInternalSchema();
+    await retireOldTriggers();
     const { rows } = await pool.query(`SELECT schema_name, table_name, tenant_id, db_name FROM truss_internal.realtime_subscriptions WHERE active = true`);
     for (const row of rows) {
       const channel = realtimeChannelName(row.schema_name, row.table_name, row.tenant_id);
+      try { await createRealtimeTrigger(row.schema_name, row.table_name, row.tenant_id, row.db_name); }
+      catch (err) { log.warn({ schema: row.schema_name, table: row.table_name, err: err.message }, "realtime trigger not restored"); }
       channelTenantMap.set(channel, row.tenant_id);
       await listenOn(row.db_name, channel);
     }
