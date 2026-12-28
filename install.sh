@@ -8,7 +8,7 @@
 # safe: existing secrets are kept, and images move to that release.
 set -eu
 
-VERSION="${TRUSS_VERSION:-0.4.0}" # x-release-please-version
+VERSION="${TRUSS_VERSION:-0.5.0}" # x-release-please-version
 REF="v$VERSION"
 # The Compose file tagged v0.4.0 maps the wrong dashboard port, so 0.4.0 uses a later one.
 if [ "$VERSION" = 0.4.0 ]; then REF=2bf3803c5fbe4fdf6b6f7abb272e6d9b124a49dd; fi
