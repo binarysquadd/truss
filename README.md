@@ -56,7 +56,7 @@ plain Postgres, on your own machines.
 
 ## Get started
 
-With Docker installed, one command brings up the whole stack:
+On an Intel or AMD machine with Docker installed, one command brings up the whole stack:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/binarysquadd/truss/main/install.sh | sh
@@ -64,6 +64,9 @@ curl -fsSL https://raw.githubusercontent.com/binarysquadd/truss/main/install.sh 
 
 Then open `http://localhost:3000`. The [install guide](docs/INSTALL.md) covers your first sign-in,
 Kubernetes, and what to set before going live.
+
+> The published images are for Intel/AMD (`linux/amd64`) only for now. They do not run on ARM machines
+> such as Apple Silicon Macs, AWS Graviton or Raspberry Pi.
 
 ## How it works
 

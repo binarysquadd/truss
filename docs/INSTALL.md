@@ -2,6 +2,10 @@
 
 Three ways to run it, all from the same signed images. You do not need to clone this repository.
 
+> **Intel/AMD only for now.** The published images are built for `linux/amd64`. They do not run on ARM
+> machines such as Apple Silicon Macs, AWS Graviton or Raspberry Pi. There you need to build the
+> images from source.
+
 | | Best for |
 |---|---|
 | [Docker Compose](#docker-compose) | One machine, or trying it out |
@@ -13,7 +17,7 @@ lists [every setting](https://docs.truss.binarysquad.org/getting-started/configu
 
 ## Docker Compose
 
-You need Docker with Compose v2, about 4 GB of memory, and ports 3000 and 4444 free.
+You need an Intel or AMD (amd64) machine with Docker and Compose v2, about 4 GB of memory, and ports 3000 and 4444 free.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/binarysquadd/truss/main/install.sh | sh

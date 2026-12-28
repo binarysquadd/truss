@@ -15,6 +15,11 @@ None of these paths needs a repo clone. All pull the published (cosign-signed)
 Postgres, the Ory services (Kratos, Keto, Hydra, Oathkeeper), RustFS, flagd, and Valkey. The
 current release is **v0.4.0**. {/* x-release-please-version */}
 
+<Aside type="caution" title="Intel/AMD only for now">
+The published images are built for `linux/amd64`. They do not run on ARM machines such as Apple
+Silicon Macs, AWS Graviton or Raspberry Pi. There you need to build the images from source.
+</Aside>
+
 <Aside type="tip" title="Or skip the ops entirely">
 [Truss Cloud](https://truss.binarysquad.org) runs and manages all of this for you, plus
 multi-org, metering, and backups. Create an account if you would rather not operate it yourself.
