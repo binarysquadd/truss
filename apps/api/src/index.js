@@ -793,10 +793,8 @@ ensureInternalSchema().then(async () => {
       Promise.resolve(globalThis.__trussTelemetryShutdown?.()).finally(() => process.exit(0));
     });
     // Close all WebSocket connections gracefully
-    for (const [, clients] of realtimeChannels) {
-      for (const ws of clients) {
-        try { ws.close(1001, "Server shutting down"); } catch {}
-      }
+    for (const ws of realtimeClients) {
+      try { ws.close(1001, "Server shutting down"); } catch {}
     }
     // Force exit after 10s if connections don't drain
     setTimeout(() => {
