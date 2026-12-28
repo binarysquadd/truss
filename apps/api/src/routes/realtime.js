@@ -10,6 +10,7 @@ import {
   subscribeTable,
   unsubscribeTable,
   presenceMap,
+  presenceKey,
 } from "../lib/realtime.js";
 import logger from "../lib/logger.js";
 import { trackFeature } from "../lib/observability.js";
@@ -197,7 +198,7 @@ router.post("/api/realtime/clear-log", async (req, res) => {
 // GET /api/realtime/presence/:channel — list users present in a channel
 router.get("/api/realtime/presence/:channel", (req, res) => {
   const { channel } = req.params;
-  const ch = presenceMap.get(channel);
+  const ch = presenceMap.get(presenceKey(req.tenant?.id, channel));
   if (!ch) return res.json({ channel, users: [], count: 0 });
   const users = [...ch.entries()].map(([user_id, e]) => ({
     user_id,

@@ -20,12 +20,16 @@ export const REALTIME_LOG_MAX = 200;
 export const channelTenantMap = new Map();
 
 // ─── Presence state ───
-// presenceMap: channel → Map<userId, { meta, joinedAt, lastSeen, _conns: Set<ws> }>
+// presenceMap: presenceKey → Map<userId, { meta, joinedAt, lastSeen, _conns: Set<ws> }>
 export const presenceMap = new Map();
 
+// Two organizations may use the same channel name without seeing each other.
+export const presenceKey = (tenantId, channel) => JSON.stringify([tenantId ?? null, channel]);
+
 export function presenceJoin(ws, channel, userId, meta) {
-  if (!presenceMap.has(channel)) presenceMap.set(channel, new Map());
-  const ch = presenceMap.get(channel);
+  const key = presenceKey(ws.tenantId, channel);
+  if (!presenceMap.has(key)) presenceMap.set(key, new Map());
+  const ch = presenceMap.get(key);
 
   const isNew = !ch.has(userId);
   if (isNew) {
@@ -56,14 +60,15 @@ export function presenceLeave(ws, channel) {
   const userId = ws._presenceUserIds?.get(channel);
   if (!userId) return;
 
-  const ch = presenceMap.get(channel);
+  const key = presenceKey(ws.tenantId, channel);
+  const ch = presenceMap.get(key);
   if (ch) {
     const entry = ch.get(userId);
     if (entry) {
       entry._conns.delete(ws);
       if (entry._conns.size === 0) {
         ch.delete(userId);
-        if (ch.size === 0) presenceMap.delete(channel);
+        if (ch.size === 0) presenceMap.delete(key);
         realtimeBroadcast({ type: "presence_update", channel, joins: [], leaves: [userId] }, ws.tenantId);
       }
     }
@@ -82,7 +87,7 @@ export function presenceHeartbeat(ws) {
   if (!ws._presenceUserIds) return;
   const now = new Date().toISOString();
   for (const [channel, userId] of ws._presenceUserIds) {
-    const entry = presenceMap.get(channel)?.get(userId);
+    const entry = presenceMap.get(presenceKey(ws.tenantId, channel))?.get(userId);
     if (entry) entry.lastSeen = now;
   }
 }

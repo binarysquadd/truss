@@ -1,9 +1,11 @@
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import express from "express";
 import {
-  channelTenantMap, onNotification, realtimeBroadcast,
+  channelTenantMap, onNotification, presenceJoin, presenceLeave, presenceMap, realtimeBroadcast,
   realtimeChannelName, realtimeChannels, realtimeClients, realtimeEventLog, tenantChannels,
 } from "../../src/lib/realtime.js";
+import { router } from "../../src/routes/realtime.js";
 
 const ORG_A = "11111111-1111-4111-8111-111111111111";
 const ORG_B = "22222222-2222-4222-8222-222222222222";
@@ -19,6 +21,7 @@ beforeEach(() => {
   realtimeClients.clear();
   realtimeChannels.clear();
   channelTenantMap.clear();
+  presenceMap.clear();
   realtimeEventLog.length = 0;
 });
 
@@ -68,4 +71,22 @@ test("a client is told only about its own organization's channels", () => {
   channelTenantMap.set(mine, ORG_A).set(theirs, ORG_B);
   assert.deepEqual(tenantChannels(ORG_A), [mine]);
   assert.deepEqual(tenantChannels(null), []);
+});
+
+test("presence in a channel of the same name stays inside each organization", async () => {
+  const a = client(ORG_A), b = client(ORG_B);
+  presenceJoin(a, "lobby", "alice", { email: "alice@a.test" });
+  presenceJoin(b, "lobby", "bob", {});
+  assert.deepEqual(b.got.find((m) => m.type === "presence_state").users.map((u) => u.user_id), ["bob"]);
+
+  const app = express();
+  app.use((req, _res, next) => { req.tenant = { id: ORG_B }; next(); }, router);
+  const server = app.listen(0);
+  const body = await (await fetch(`http://127.0.0.1:${server.address().port}/api/realtime/presence/lobby`)).json();
+  server.close();
+  assert.deepEqual(body.users.map((u) => u.user_id), ["bob"]);
+
+  presenceLeave(b, "lobby");
+  presenceLeave(a, "lobby");
+  assert.equal(presenceMap.size, 0);
 });
