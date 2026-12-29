@@ -98,6 +98,8 @@ drive() {
 inspect() {
   local since="${1:-}" pod restarts
   restarts="$(k get pods -o jsonpath='{range .items[*]}{range .status.containerStatuses[*]}{.name}{" "}{.restartCount}{" "}{.lastState.terminated.reason}{"\n"}{end}{end}' | awk '$2 > 0')"
+  # A migration Job tries again until the Job that creates its schema is done.
+  if grep -qE '^(migrate|init) ' <<<"$restarts"; then echo "note  Jobs that tried again: $(grep -E '^(migrate|init) ' <<<"$restarts" | tr '\n' ' ')"; restarts="$(grep -vE '^(migrate|init) ' <<<"$restarts" || true)"; fi
   [ -z "$restarts" ] && ok "no restarts" || bad "restarted (container, times, reason): $restarts"
   for pod in $(k get pods -l app=truss-api -o name); do k logs "$pod" -c truss-api ${since:+--since-time "$since"}; done >"$work/api.log" 2>&1
   if grep -E '"level":(50|60)|"level":"(error|fatal)"|UnhandledPromise|TypeError|ReferenceError' "$work/api.log" >"$work/errors"; then
