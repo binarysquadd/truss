@@ -17,6 +17,8 @@ export function ensureInternalSchema() {
   const pool = getPool();
   if (!pool) return Promise.resolve();
   _ensuredPromise = pool.query(`
+    -- Two servers that start at the same time would otherwise deadlock here
+    select pg_advisory_xact_lock(hashtext('truss_internal.schema'));
     create schema if not exists truss_internal;
 
     create table if not exists truss_internal.saved_queries (

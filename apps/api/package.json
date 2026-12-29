@@ -15,7 +15,7 @@
     "migrate:down": "node-pg-migrate --migrations-dir db/migrations down",
     "migrate:redo": "node-pg-migrate --migrations-dir db/migrations redo",
     "test": "node --test tests/*.test.js",
-    "test:unit": "node --test tests/unit/*.test.js",
+    "test:unit": "node --test --test-concurrency=1 tests/unit/*.test.js",
     "test:auth": "node --test tests/auth.test.js",
     "test:health": "node --test tests/health.test.js",
     "test:demo": "node --test tests/demo.test.js",

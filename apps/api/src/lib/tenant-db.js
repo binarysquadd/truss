@@ -105,8 +105,17 @@ function makeTenantDbName(tenantId) {
   return `truss_t_${short}`;
 }
 
-/** Provision a new database for a tenant. Returns the db_name. */
-export async function provisionTenantDatabase(tenantId) {
+const _creating = new Map();
+
+/** Provision a new database for a tenant. Returns the db_name. Callers at the same time share one attempt. */
+export function provisionTenantDatabase(tenantId) {
+  if (!_creating.has(tenantId)) {
+    _creating.set(tenantId, createTenantDatabase(tenantId).finally(() => _creating.delete(tenantId)));
+  }
+  return _creating.get(tenantId);
+}
+
+async function createTenantDatabase(tenantId) {
   const pool = getPool();
   if (!pool) throw new Error("Platform database not available");
 
