@@ -61,6 +61,7 @@ Keep `.env.selfhosted` with them: saved connection passwords cannot be read with
 truss up -d postgres
 gunzip -c truss-20260101.sql.gz | truss exec -T postgres psql -U truss -d postgres
 truss create rustfs && docker cp ./files-backup/. "$(truss ps -aq rustfs)":/data
+truss run --rm --no-deps -u root --entrypoint chown rustfs -R rustfs /data
 truss up -d
 ```
 

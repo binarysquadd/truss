@@ -232,6 +232,7 @@ ENV
   gunzip -c "$work/backup.sql.gz" | dc "$u" exec -T postgres psql -U truss -d postgres >"$work/restore.log" 2>&1
   echo "      restore errors: $(grep -c ERROR "$work/restore.log" || true)"; grep ERROR "$work/restore.log" | sort | uniq -c | head
   dc "$u" create rustfs >/dev/null 2>&1; docker cp "$work/files-backup/." "$(dc "$u" ps -aq rustfs)":/data >/dev/null 2>&1 || bad "the documented restore of the files failed"
+  dc "$u" run --rm --no-deps -u root --entrypoint chown rustfs -R rustfs /data >/dev/null 2>&1 || bad "the files cannot be given back to the storage service"
   dc "$u" up -d >/dev/null 2>&1
   cp "$work/state.first.json" "$work/$u.state.json"
   drive "$u" "$port" check ADMIN_PASSWORD="$password" SIGNUP=closed AGENTS=on
