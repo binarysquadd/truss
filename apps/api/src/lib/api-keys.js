@@ -4,6 +4,8 @@ import { ensureInternalSchema } from "./internal.js";
 import { logSecurityEvent } from "./observability.js";
 import { ensureTenantDatabase } from "./tenant-db.js";
 import { markKeyVerified } from "./rate-limits.js";
+import { agentConfig } from "./agent-config.js";
+import { authenticateAgent, bearerToken } from "./agent-access.js";
 
 // ─── API Key helpers ───
 
@@ -78,6 +80,10 @@ setInterval(() => {
 
 export async function apiKeyAuth(req, res, next) {
   const rawKey = req.headers["apikey"] || req.headers["x-api-key"];
+  // Connected agents send the token from their browser sign-in instead of a key.
+  const config = rawKey ? null : agentConfig();
+  const token = config && bearerToken(req);
+  if (token) return authenticateAgent(req, res, next, token, config);
   if (!rawKey) return res.status(401).json({ error: "Missing API key. Pass it via the apikey header." });
   try {
     await ensureInternalSchema();

@@ -419,6 +419,34 @@ export function ensureInternalSchema() {
     ALTER TABLE truss_internal.branches ADD COLUMN IF NOT EXISTS environment_id text;
     ALTER TABLE truss_internal.api_keys ADD COLUMN IF NOT EXISTS environment_id text;
 
+    -- AI agents connected through browser sign-in. One row per approval.
+    create table if not exists truss_internal.agent_grants (
+      id text primary key,
+      client_id text not null,
+      client_name text not null,
+      redirect_host text not null,
+      hydra_client_id text not null unique,
+      tenant_id text not null,
+      project_id text not null,
+      permissions jsonb not null,
+      created_at timestamptz not null default now(),
+      connected_at timestamptz,
+      last_used_at timestamptz,
+      removed_at timestamptz,
+      removed_by text
+    );
+    create index if not exists idx_agent_grants_tenant on truss_internal.agent_grants(tenant_id);
+    create index if not exists idx_agent_grants_project on truss_internal.agent_grants(project_id);
+
+    -- Apps that registered themselves. A registration grants nothing until a person approves it.
+    create table if not exists truss_internal.agent_clients (
+      id text primary key,
+      name text not null,
+      redirect_uris jsonb not null,
+      created_at timestamptz not null default now(),
+      last_used_at timestamptz not null default now()
+    );
+
     insert into truss_internal.billing_config (key, value)
     values ('plan', 'starter'), ('deployment', 'self-hosted')
     on conflict do nothing;

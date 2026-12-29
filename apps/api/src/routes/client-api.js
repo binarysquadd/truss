@@ -602,6 +602,14 @@ router.get("/v1/status", apiKeyAuth, requireServiceRole, async (req, res) => {
   }
 });
 
+// ─── GET /v1/agent — What the calling agent was approved for ───
+
+router.get("/v1/agent", apiKeyAuth, (req, res) => {
+  if (!req.agent) return res.status(404).json({ error: "This is only for agents connected through browser sign-in." });
+  const { grant, person, permissions, routes } = req.agent;
+  return res.json({ name: grant.client_name, project: { id: person.projectId, name: person.projectName }, permissions, routes });
+});
+
 // ─── GET /v1/projects — List all projects ───
 
 router.get("/v1/projects", apiKeyAuth, requireServiceRole, async (req, res) => {
@@ -613,6 +621,7 @@ router.get("/v1/projects", apiKeyAuth, requireServiceRole, async (req, res) => {
     const tenantId = req.tenant?.id || req.apiKey?.tenantId || null;
     let sql = `SELECT * FROM truss_internal.projects WHERE status != 'deleted' AND tenant_id = $1`;
     const params = [tenantId];
+    if (req.agent) { sql += ` AND id::text = $${params.length + 1}`; params.push(req.agent.projectId); }
     if (status && ["provisioning", "active", "paused"].includes(status)) { sql += ` AND status = $${params.length + 1}`; params.push(status); }
     sql += ` ORDER BY created_at DESC`;
     const result = await pool.query(sql, params);

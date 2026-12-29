@@ -29,7 +29,7 @@ export async function hydraAdminRequest(pathname, options = {}) {
   if (HYDRA_ADMIN_TOKEN) {
     headers.Authorization = `Bearer ${HYDRA_ADMIN_TOKEN}`;
   }
-  if (options.body && !headers["Content-Type"]) {
+  if (options.body && !headers["Content-Type"] && !(options.body instanceof URLSearchParams)) {
     headers["Content-Type"] = "application/json";
   }
 
@@ -38,13 +38,13 @@ export async function hydraAdminRequest(pathname, options = {}) {
     {
       method: options.method || "GET",
       headers,
-      body: options.body ? JSON.stringify(options.body) : undefined,
+      body: options.body instanceof URLSearchParams ? options.body : options.body ? JSON.stringify(options.body) : undefined,
     },
     8000
   );
 
   if (!response.ok) {
-    throw new Error(await parseHydraError(response));
+    throw Object.assign(new Error(await parseHydraError(response)), { status: response.status });
   }
 
   const contentType = response.headers.get("content-type") || "";
@@ -53,3 +53,7 @@ export async function hydraAdminRequest(pathname, options = {}) {
   }
   return null;
 }
+
+/** Asks Hydra whether a token is active and what it stands for. */
+export const introspectToken = (token) =>
+  hydraAdminRequest("/admin/oauth2/introspect", { method: "POST", body: new URLSearchParams({ token }) });

@@ -31,10 +31,14 @@ import { ensureTenantDatabase, setupTenantRls } from "./lib/tenant-db.js";
 import swaggerUi from "swagger-ui-express";
 import { openApiBase } from "./docs/openapi-base.js";
 import { clientIp, createRateLimits, trustedProxyHops } from "./lib/rate-limits.js";
+import { cleanupAgents } from "./lib/agent-oauth.js";
+import { dropStaleAgentLogins } from "./lib/agent-db.js";
+import { removeGrant } from "./lib/agent-access.js";
 
 // ─── Route modules ───
 import { startBackupScheduler } from "./lib/backups.js";
 import { router as sqlRoutes } from "./routes/sql.js";
+import { router as agentRoutes, mcpProxy, oauthRouter } from "./routes/agents.js";
 import { router as clientApiRoutes } from "./routes/client-api.js";
 import { router as authRoutes } from "./routes/auth.js";
 import { router as authWebhookRoutes } from "./routes/auth-webhooks.js";
@@ -112,6 +116,12 @@ app.use(helmet({
   contentSecurityPolicy: false, // API serves JSON, not HTML — CSP not applicable
   crossOriginEmbedderPolicy: false, // Would break Swagger UI
 }));
+
+// See lib/rate-limits.js for who is counted how.
+const limits = createRateLimits();
+
+// The MCP server reads the request itself, so this comes before body parsing.
+app.all("/mcp", limits.data, mcpProxy);
 
 // Signed storage links authorize themselves, so they skip cookies, body parsing and CSRF.
 app.use(signedStorageProxy);
@@ -262,6 +272,9 @@ app.use((req, res, next) => {
   });
   next();
 });
+
+// ─── Browser sign-in for AI agents (no cookies, so before the session check) ───
+app.use(oauthRouter(limits));
 
 // ─── Cloud pre-session middleware (e.g. demo-tenant resolver in truss-cloud) ───
 cloudHooks.preSession.forEach((m) => app.use(m));
@@ -507,8 +520,7 @@ app.use("/v1/docs", swaggerUi.serve, swaggerUi.setup(openApiBase, {
 app.get("/v1/openapi.json", (_req, res) => res.json(openApiBase));
 
 // ─── Rate limiting ───
-// The console and the data API have separate budgets. See lib/rate-limits.js for who is counted how.
-const limits = createRateLimits();
+// The console and the data API have separate budgets.
 app.use("/api/", limits.console);
 app.use("/v1/", limits.data);
 app.use("/api/admin/", limits.admin);
@@ -524,6 +536,7 @@ app.post("/api/auth/login/magic-link", limits.credentials);
 // ─── Mount routes ───
 app.use(sqlRoutes);
 app.use(clientApiRoutes);
+app.use(agentRoutes);
 app.use(authRoutes);
 app.use(authWebhookRoutes);
 app.use(storageRoutes);
@@ -742,8 +755,12 @@ ensureInternalSchema().then(async () => {
     startBackupScheduler();
     setInterval(() => closeRevokedKeyClients().catch((err) => logger.warn({ err: err.message }, "could not check realtime keys")), 30_000).unref();
     // Clean up old logs daily (24h interval)
-    cleanupOldLogs();
-    setInterval(cleanupOldLogs, 24 * 60 * 60 * 1000);
+    const cleanup = () => {
+      cleanupOldLogs();
+      cleanupAgents(removeGrant).then(dropStaleAgentLogins).catch((err) => logger.warn({ err: err.message }, "could not clean up connected agents"));
+    };
+    cleanup();
+    setInterval(cleanup, 24 * 60 * 60 * 1000);
   });
 
   // ─── Graceful shutdown ───

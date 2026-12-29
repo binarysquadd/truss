@@ -20,7 +20,7 @@ export function markKeyVerified(rawKey, id) {
 }
 
 function verifiedKeyId(req) {
-  const rawKey = req.headers.apikey || req.headers["x-api-key"];
+  const rawKey = req.headers.apikey || req.headers["x-api-key"] || /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || "")?.[1];
   const entry = rawKey && verifiedKeys.get(hashKey(rawKey));
   return entry && entry.until > Date.now() ? entry.id : null;
 }

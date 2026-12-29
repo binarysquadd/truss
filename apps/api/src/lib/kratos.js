@@ -44,7 +44,7 @@ export async function kratosAdminRequest(pathname, options = {}) {
   );
 
   if (!response.ok) {
-    throw new Error(await parseKratosError(response));
+    throw Object.assign(new Error(await parseKratosError(response)), { status: response.status });
   }
 
   const contentType = response.headers.get("content-type") || "";

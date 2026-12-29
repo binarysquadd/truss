@@ -1,4 +1,5 @@
 import { signupAllowed } from "./signup.js";
+import { isInstanceAdmin } from "./admin.js";
 import crypto from "node:crypto";
 import { getPool, getPoolForDatabase } from "./state.js";
 import { getTenantDbName, provisionTenantDatabase, dataTenantId, ensureTenantDatabase } from "./tenant-db.js";
@@ -31,7 +32,6 @@ function sanitizeError(error) {
 
 const KRATOS_PUBLIC_URL = process.env.KRATOS_PUBLIC_URL || "http://127.0.0.1:4433";
 let AUTH_REQUIRED = process.env.TRUSS_AUTH_REQUIRED !== "false"; // default true
-const ADMIN_IDENTITY_IDS = (process.env.TRUSS_ADMIN_IDENTITY_IDS || "").split(",").map(s => s.trim()).filter(Boolean);
 
 // Safety: force auth on in production even if TRUSS_AUTH_REQUIRED=false
 if (!AUTH_REQUIRED && process.env.NODE_ENV === "production") {
@@ -93,7 +93,7 @@ export async function verifySession(req) {
 
     if (result.rows.length === 0) {
       // Auto-provision tenant on first login. Single-instance core has no plans/trials.
-      const isAdmin = ADMIN_IDENTITY_IDS.includes(identityId) || session.identity?.metadata_public?.truss_admin === true;
+      const isAdmin = isInstanceAdmin(false, identityId, session.identity);
       const initialPlan = "business";
       result = await pool.query(
         `INSERT INTO truss_internal.tenants (identity_id, email, display_name, is_admin, plan)
@@ -126,7 +126,7 @@ export async function verifySession(req) {
       email: tenant.email,
       displayName: tenant.display_name,
       plan: tenant.plan,
-      isAdmin: tenant.is_admin || ADMIN_IDENTITY_IDS.includes(tenant.identity_id) || session.identity?.metadata_public?.truss_admin === true,
+      isAdmin: isInstanceAdmin(tenant.is_admin, tenant.identity_id, session.identity),
     };
 
     // Cache
