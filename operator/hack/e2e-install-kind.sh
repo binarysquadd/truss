@@ -79,6 +79,7 @@ prepare_namespace() {
   c create namespace "$NS" >/dev/null
   helm template truss charts/truss -s templates/secret.yaml -s templates/postgres.yaml -s templates/kratos.yaml --set "publicUrl=http://localhost:$PORT" | k apply -f - >/dev/null
   k create secret generic truss-first-admin --from-literal="password=$PASSWORD" >/dev/null
+  k create secret generic truss-sign-in --from-literal="KRATOS_ADMIN_URL=http://truss-kratos:4434" --from-literal="TRUSS_BOOTSTRAP_ADMIN_PASSWORD=$PASSWORD" >/dev/null
   k apply -f - >/dev/null <<YAML
 apiVersion: v1
 kind: Service
@@ -92,8 +93,11 @@ spec: { type: NodePort, selector: { app.kubernetes.io/instance: truss, app.kuber
 YAML
   k rollout status deploy/truss-kratos --timeout=300s >/dev/null
 }
-# instance <version>
+# instance <version>. Up to 0.5.0 the operator mixed up variables when podTemplate added one, so there they come from a Secret.
 instance() {
+  local sign_in='                - { name: KRATOS_ADMIN_URL, value: "http://truss-kratos:4434" }
+                - { name: TRUSS_BOOTSTRAP_ADMIN_PASSWORD, valueFrom: { secretKeyRef: { name: truss-first-admin, key: password } } }'
+  [ "$1" = "$TAG" ] || sign_in='              envFrom: [{ secretRef: { name: truss-sign-in } }]'
   apply_yaml <<YAML
 apiVersion: apps.truss.binarysquad.org/v1beta1
 kind: TrussInstance
@@ -111,8 +115,7 @@ spec:
             - name: api
               env:
                 - { name: TRUSS_PUBLIC_URL, value: "http://localhost:$PORT" }
-                - { name: KRATOS_ADMIN_URL, value: "http://truss-kratos:4434" }
-                - { name: TRUSS_BOOTSTRAP_ADMIN_PASSWORD, valueFrom: { secretKeyRef: { name: truss-first-admin, key: password } } }
+$sign_in
   dependencies:
     postgres: { mode: managed }
     storage: { mode: managed }
