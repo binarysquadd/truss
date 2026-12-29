@@ -28,15 +28,31 @@ import {
   Robot,
 } from "@phosphor-icons/react";
 import { AgentsView } from "./AgentsPanel";
+import { AdminOnly } from "./AuthPanel";
 import {
   type SettingsView,
   type ThemeMode,
   deleteAllConnectionProfilesFromApi,
   downloadFile,
   apiFetch,
-  hasView,
-  IS_PLATFORM,
+  parseApiResponse,
+  toCsv,
 } from "../types";
+
+type Note = { ok: boolean; text: string } | null;
+
+/** Calls the API and returns its answer, or throws the reason it gave. */
+async function call(url: string, method = "GET", body?: unknown): Promise<any> {
+  const res = await apiFetch(url, body ? { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : { method });
+  const data = await parseApiResponse(res);
+  if (!res.ok) throw new Error(data.error || "The request failed.");
+  return data;
+}
+const reason = (err: unknown): Note => ({ ok: false, text: err instanceof Error ? err.message : "The request failed." });
+
+function NoteLine({ note }: { note: Note }) {
+  return note && <p role={note.ok ? "status" : "alert"} className={`text-xs ${note.ok ? "text-emerald-300" : "text-red-300"}`}>{note.text}</p>;
+}
 
 // ---------------------------------------------------------------------------
 // Helper: ApiKeysTable
@@ -523,175 +539,104 @@ function TeamPanel({ apiBaseUrl, session }: { apiBaseUrl: string; session: any }
 // ---------------------------------------------------------------------------
 // Helper: GeneralSettingsPanel
 // ---------------------------------------------------------------------------
-function GeneralSettingsPanel({ apiBaseUrl, appEnvironment, setAppEnvironment, accountInfo, setAccountInfo }: {
-  apiBaseUrl: string;
-  appEnvironment: string;
-  setAppEnvironment: (e: "development" | "staging" | "production") => void;
-  accountInfo: string;
-  setAccountInfo: (s: string) => void;
-}) {
-  const [appName, setAppName] = useState("");
-  const [envLabel, setEnvLabel] = useState(appEnvironment as "development" | "staging" | "production");
-  const [smtpHost, setSmtpHost] = useState("");
-  const [smtpPort, setSmtpPort] = useState("587");
-  const [smtpUser, setSmtpUser] = useState("");
-  const [smtpPass, setSmtpPass] = useState("");
-  const [smtpFrom, setSmtpFrom] = useState("");
-  const [smtpConfigured, setSmtpConfigured] = useState(false);
-  const [alertPct, setAlertPct] = useState(80);
-  const [isSavingGeneral, setIsSavingGeneral] = useState(false);
-  const [isSavingSmtp, setIsSavingSmtp] = useState(false);
-  const [testEmailStatus, setTestEmailStatus] = useState("");
-  const [isSavingAlert, setIsSavingAlert] = useState(false);
+function GeneralSettingsPanel({ apiBaseUrl, onGeneralSaved }: { apiBaseUrl: string; onGeneralSaved: () => void }) {
+  const [config, setConfig] = useState<any>(null);
+  const [general, setGeneral] = useState({ project_name: "", environment: "production" });
+  const [smtp, setSmtp] = useState({ smtp_host: "", smtp_port: "587", smtp_user: "", smtp_pass: "", smtp_from: "" });
+  const [note, setNote] = useState<Note>(null);
+  const [busy, setBusy] = useState("");
 
-  useEffect(() => {
-    apiFetch(`${apiBaseUrl}/api/settings/dashboard-config`).then(r => r.json()).then(b => {
-      if (b.general) {
-        if (b.general.project_name) setAppName(b.general.project_name);
-        if (b.general.environment) setEnvLabel(b.general.environment);
-      }
-      if (b.smtp) {
-        if (b.smtp.smtp_host) { setSmtpHost(b.smtp.smtp_host); setSmtpConfigured(true); }
-        if (b.smtp.smtp_port) setSmtpPort(b.smtp.smtp_port);
-        if (b.smtp.smtp_user) setSmtpUser(b.smtp.smtp_user);
-        if (b.smtp.smtp_from) setSmtpFrom(b.smtp.smtp_from);
-      }
-      if (b.billing_alert_pct) setAlertPct(Number(b.billing_alert_pct));
-    }).catch(() => {});
+  const load = useCallback(async () => {
+    const b = await call(`${apiBaseUrl}/api/settings/dashboard-config`);
+    setConfig(b);
+    setGeneral({ project_name: b.general.project_name, environment: b.general.environment || "production" });
+    if (b.smtp) setSmtp({ smtp_host: b.smtp.smtp_host, smtp_port: String(b.smtp.smtp_port || "587"), smtp_user: b.smtp.smtp_user, smtp_from: b.smtp.smtp_from, smtp_pass: "" });
   }, [apiBaseUrl]);
+  useEffect(() => { load().catch(err => setNote(reason(err))); }, [load]);
 
-  async function saveGeneral() {
-    setIsSavingGeneral(true);
-    try {
-      await apiFetch(`${apiBaseUrl}/api/settings/general`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ project_name: appName, environment: envLabel }),
-      });
-      setAppEnvironment(envLabel);
-      setAccountInfo("General settings saved.");
-    } catch { setAccountInfo("Failed to save general settings."); }
-    finally { setIsSavingGeneral(false); }
+  async function run(name: string, action: () => Promise<string>) {
+    setBusy(name);
+    setNote(null);
+    try { setNote({ ok: true, text: await action() }); }
+    catch (err) { setNote(reason(err)); }
+    finally { setBusy(""); }
   }
+  const saveGeneral = () => run("general", async () => {
+    await call(`${apiBaseUrl}/api/settings/general`, "POST", general);
+    onGeneralSaved();
+    return "General settings saved.";
+  });
+  const saveSmtp = () => run("smtp", async () => {
+    const { configured } = await call(`${apiBaseUrl}/api/settings/smtp`, "POST", smtp);
+    await load();
+    return configured ? "Mail server saved. Send a test email to check it." : "Mail server removed.";
+  });
+  const testEmail = () => run("test", async () => (await call(`${apiBaseUrl}/api/settings/test-email`, "POST")).message);
 
-  async function saveSmtp() {
-    setIsSavingSmtp(true);
-    try {
-      await apiFetch(`${apiBaseUrl}/api/settings/smtp`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ smtp_host: smtpHost, smtp_port: smtpPort, smtp_user: smtpUser, smtp_pass: smtpPass, smtp_from: smtpFrom }),
-      });
-      setSmtpConfigured(!!smtpHost);
-      setAccountInfo("SMTP configuration saved. Email notifications will be enabled in a future update.");
-    } catch { setAccountInfo("Failed to save SMTP settings."); }
-    finally { setIsSavingSmtp(false); }
-  }
-
-  async function saveAlert() {
-    setIsSavingAlert(true);
-    try {
-      await apiFetch(`${apiBaseUrl}/api/settings/billing-alert`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ alert_pct: alertPct }),
-      });
-      setAccountInfo(`Usage alert threshold set to ${alertPct}%.`);
-    } catch { setAccountInfo("Failed to save alert threshold."); }
-    finally { setIsSavingAlert(false); }
-  }
+  const input = "w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:ring-1 focus:ring-accent-400";
+  const button = "rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-50";
+  const field = (key: keyof typeof smtp, label: string, placeholder: string, type = "text") => (
+    <label className="block text-[11px] text-slate-400">{label}
+      <input type={type} value={smtp[key]} onChange={e => setSmtp(v => ({ ...v, [key]: e.target.value }))} placeholder={placeholder} autoComplete={type === "password" ? "new-password" : "off"} className={`mt-1 ${input}`} />
+    </label>
+  );
+  const admin = Boolean(config?.smtp);
+  const byServer = config?.email?.source === "server";
+  const configured = Boolean(config?.email?.configured);
 
   return (
     <div className="min-h-0 flex-1 overflow-auto p-5 space-y-4 w-full">
       <div>
         <h2 className="text-sm font-medium text-slate-100">General Settings</h2>
-        <p className="mt-0.5 text-[11px] text-slate-500">Configure your project identity, email, and alerting.</p>
+        <p className="mt-0.5 text-[11px] text-slate-400">These apply to everyone on this server.</p>
       </div>
-      {accountInfo && <p className="text-xs text-emerald-300">{accountInfo}</p>}
+      <NoteLine note={note} />
+      {config && !admin && <AdminOnly what="and change these settings" />}
+      {admin && <>
+        <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-4">
+          <p className="text-xs font-semibold text-slate-300">App Identity</p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block text-[11px] text-slate-400">App Name
+              <input value={general.project_name} maxLength={60} onChange={e => setGeneral(v => ({ ...v, project_name: e.target.value }))} placeholder="My App" className={`mt-1 ${input}`} />
+            </label>
+            <label className="block text-[11px] text-slate-400">Environment Label
+              <select value={general.environment} onChange={e => setGeneral(v => ({ ...v, environment: e.target.value }))} className={`mt-1 ${input}`}>
+                <option value="development">Development</option>
+                <option value="staging">Staging</option>
+                <option value="production">Production</option>
+              </select>
+            </label>
+          </div>
+          <p className="text-[11px] text-slate-400">Both are shown at the top of the console. The name is also used in emails.</p>
+          <button onClick={saveGeneral} disabled={Boolean(busy)} className={button}>{busy === "general" ? "Saving\u2026" : "Save"}</button>
+        </div>
 
-      {/* App identity */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-4">
-        <p className="text-xs font-semibold text-slate-300">App Identity</p>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div>
-            <label className="mb-1 block text-[11px] text-slate-400">App Name</label>
-            <input value={appName} onChange={e => setAppName(e.target.value)} placeholder="My App" className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:ring-1 focus:ring-accent-400" />
+        <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <p className="text-xs font-semibold text-slate-300">SMTP / Email</p>
+            <div className="flex items-center gap-1.5">
+              <div className={`w-2 h-2 rounded-full ${configured ? "bg-emerald-400" : "bg-slate-600"}`} />
+              <span className="text-[10px] text-slate-400">{configured ? "Configured" : "Not configured"}</span>
+            </div>
           </div>
-          <div>
-            <label className="mb-1 block text-[11px] text-slate-400">Environment Label</label>
-            <select value={envLabel} onChange={e => setEnvLabel(e.target.value as any)} className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100">
-              <option value="development">Development</option>
-              <option value="staging">Staging</option>
-              <option value="production">Production</option>
-            </select>
-          </div>
-        </div>
-        <button onClick={saveGeneral} disabled={isSavingGeneral} className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-50">
-          {isSavingGeneral ? "Saving\u2026" : "Save"}
-        </button>
-      </div>
-
-      {/* SMTP */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-4">
-        <div className="flex items-center justify-between">
-          <p className="text-xs font-semibold text-slate-300">SMTP / Email</p>
-          <div className="flex items-center gap-1.5">
-            <div className={`w-2 h-2 rounded-full ${smtpConfigured ? "bg-emerald-400" : "bg-slate-600"}`} />
-            <span className="text-[10px] text-slate-500">{smtpConfigured ? "Configured" : "Not configured"}</span>
+          {byServer ? (
+            <p className="text-[11px] text-slate-400">The mail server is set by the SMTP variables of this server. Change it there.</p>
+          ) : <>
+            <p className="text-[11px] text-slate-400">Used for verification, recovery, invitation and notification emails. A mail server inside a private network must be set with the SMTP_HOST variable instead.</p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {field("smtp_host", "SMTP Host", "smtp.example.com")}
+              {field("smtp_port", "Port", "587")}
+              {field("smtp_user", "Username", "user@example.com")}
+              {field("smtp_pass", "Password", config.smtp.smtp_pass_set ? "Saved. Leave empty to keep it" : "", "password")}
+              <div className="sm:col-span-2">{field("smtp_from", "From Address", "no-reply@example.com")}</div>
+            </div>
+          </>}
+          <div className="flex items-center gap-2">
+            {!byServer && <button onClick={saveSmtp} disabled={Boolean(busy)} className={button}>{busy === "smtp" ? "Saving\u2026" : "Save SMTP"}</button>}
+            {configured && <button onClick={testEmail} disabled={Boolean(busy)} title="Sends to your own address" className={button}>{busy === "test" ? "Sending\u2026" : "Send Test Email"}</button>}
           </div>
         </div>
-        <p className="text-[11px] text-slate-500">Configure your own mail provider for transactional emails (verification, recovery, alerts).</p>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div>
-            <label className="mb-1 block text-[11px] text-slate-400">SMTP Host</label>
-            <input value={smtpHost} onChange={e => setSmtpHost(e.target.value)} placeholder="smtp.example.com" className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:ring-1 focus:ring-accent-400" />
-          </div>
-          <div>
-            <label className="mb-1 block text-[11px] text-slate-400">Port</label>
-            <input value={smtpPort} onChange={e => setSmtpPort(e.target.value)} placeholder="587" className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100" />
-          </div>
-          <div>
-            <label className="mb-1 block text-[11px] text-slate-400">Username</label>
-            <input value={smtpUser} onChange={e => setSmtpUser(e.target.value)} placeholder="user@example.com" className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100" />
-          </div>
-          <div>
-            <label className="mb-1 block text-[11px] text-slate-400">Password</label>
-            <input type="password" value={smtpPass} onChange={e => setSmtpPass(e.target.value)} placeholder="\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022" className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100" />
-          </div>
-          <div className="sm:col-span-2">
-            <label className="mb-1 block text-[11px] text-slate-400">From Address</label>
-            <input value={smtpFrom} onChange={e => setSmtpFrom(e.target.value)} placeholder="no-reply@example.com" className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100" />
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <button onClick={saveSmtp} disabled={isSavingSmtp} className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-50">
-            {isSavingSmtp ? "Saving\u2026" : "Save SMTP"}
-          </button>
-          {smtpConfigured && (
-            <button onClick={async () => {
-              setTestEmailStatus("sending");
-              try {
-                const r = await apiFetch(`${apiBaseUrl}/api/settings/test-email`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ to: smtpFrom || smtpUser }) });
-                const b = await r.json();
-                setTestEmailStatus(b.ok || b.success ? "sent" : "failed");
-              } catch { setTestEmailStatus("failed"); }
-              setTimeout(() => setTestEmailStatus(""), 4000);
-            }} disabled={testEmailStatus === "sending"} className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-50">
-              {testEmailStatus === "sending" ? "Sending\u2026" : testEmailStatus === "sent" ? "\u2713 Sent!" : testEmailStatus === "failed" ? "Failed" : "Send Test Email"}
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Billing alert threshold */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-4">
-        <p className="text-xs font-semibold text-slate-300">Usage Alert Threshold</p>
-        <p className="text-[11px] text-slate-500">Show a warning when any resource reaches this percentage of its plan limit.</p>
-        <div className="flex items-center gap-3">
-          <input type="range" min={50} max={100} step={5} value={alertPct} onChange={e => setAlertPct(Number(e.target.value))} className="flex-1 accent-accent-400" />
-          <span className="text-xs font-semibold text-slate-200 w-10">{alertPct}%</span>
-        </div>
-        <button onClick={saveAlert} disabled={isSavingAlert} className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-50">
-          {isSavingAlert ? "Saving\u2026" : "Save Threshold"}
-        </button>
-      </div>
+      </>}
     </div>
   );
 }
@@ -701,45 +646,24 @@ function GeneralSettingsPanel({ apiBaseUrl, appEnvironment, setAppEnvironment, a
 // ---------------------------------------------------------------------------
 function NotificationsPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
   const categories = [
-    { key: "security", label: "Security alerts", desc: "Failed logins, password changes, new sessions" },
-    { key: "usage", label: "Usage warnings", desc: "Approaching plan limits, quota alerts" },
-    { key: "billing", label: "Billing events", desc: "Payment success, failed charges, plan changes" },
-    { key: "team", label: "Team activity", desc: "Member joins, role changes, invitations" },
-    { key: "deployment", label: "Deployment", desc: "Deploy status, migration results, health changes" },
+    { key: "security", label: "Security alerts", desc: "Your password changed, a new API key, a new AI agent" },
+    { key: "team", label: "Team activity", desc: "Someone joined your organization, your role changed" },
   ];
-
-  const [prefs, setPrefs] = useState<Record<string, boolean>>({
-    security: true,
-    usage: true,
-    billing: true,
-    team: false,
-    deployment: false,
-  });
-  const [loaded, setLoaded] = useState(false);
+  const [prefs, setPrefs] = useState<Record<string, boolean> | null>(null);
+  const [email, setEmail] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [msg, setMsg] = useState("");
+  const [note, setNote] = useState<Note>(null);
 
   useEffect(() => {
-    if (!loaded) {
-      setLoaded(true);
-      apiFetch(`${apiBaseUrl}/api/settings/notifications`).then(r => r.json()).then(b => {
-        if (b.prefs) setPrefs(b.prefs);
-      }).catch(() => {});
-    }
-  }, [loaded, apiBaseUrl]);
+    call(`${apiBaseUrl}/api/settings/notifications`).then(b => { setPrefs(b.prefs); setEmail(b.email); }).catch(err => setNote(reason(err)));
+  }, [apiBaseUrl]);
 
   async function save() {
     setSaving(true);
-    setMsg("");
     try {
-      const res = await apiFetch(`${apiBaseUrl}/api/settings/notifications`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prefs }),
-      });
-      if (res.ok) setMsg("Notification preferences saved.");
-      else setMsg("Failed to save preferences.");
-    } catch { setMsg("Failed to save preferences."); }
+      await call(`${apiBaseUrl}/api/settings/notifications`, "POST", { prefs });
+      setNote({ ok: true, text: "Notification preferences saved." });
+    } catch (err) { setNote(reason(err)); }
     finally { setSaving(false); }
   }
 
@@ -747,55 +671,34 @@ function NotificationsPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
     <div className="min-h-0 flex-1 overflow-auto p-5 space-y-4 w-full">
       <div>
         <h2 className="text-sm font-medium text-slate-100">Notifications</h2>
-        <p className="mt-0.5 text-[11px] text-slate-500">Choose which events trigger notifications.</p>
+        <p className="mt-0.5 text-[11px] text-slate-400">Choose which emails you get. This only changes your own account.</p>
       </div>
-
-      <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
-        {/* Header */}
-        <div className="flex items-center gap-4 pb-3 mb-3 border-b border-slate-800">
-          <span className="flex-1 text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Category</span>
-          <span className="w-16 text-center text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Email</span>
-          <span className="w-16 text-center text-[10px] font-semibold text-slate-500 uppercase tracking-wider">In-App</span>
-        </div>
-
-        <div className="space-y-1">
-          {categories.map(cat => (
-            <div key={cat.key} className="flex items-center gap-4 py-2.5 rounded-lg px-2 hover:bg-slate-800/30">
-              <div className="flex-1">
-                <p className="text-xs text-slate-200">{cat.label}</p>
-                <p className="text-[10px] text-slate-500">{cat.desc}</p>
-              </div>
-              {/* Email toggle */}
-              <div className="w-16 flex justify-center">
-                <button
-                  onClick={() => setPrefs(p => ({ ...p, [cat.key]: !p[cat.key] }))}
-                  className={`w-9 h-5 rounded-full transition-colors relative ${prefs[cat.key] ? "bg-accent-600" : "bg-slate-700"}`}
-                >
-                  <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-transform ${prefs[cat.key] ? "left-[18px]" : "left-0.5"}`} />
-                </button>
-              </div>
-              {/* In-App toggle (disabled) */}
-              <div className="w-16 flex justify-center" title="Coming soon">
-                <button disabled className="w-9 h-5 rounded-full bg-slate-800 opacity-40 cursor-not-allowed relative">
-                  <div className="absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-slate-500" />
-                </button>
-              </div>
+      {!email && <p className="text-xs text-amber-300">Email is not set up on this server, so nothing is sent yet. An administrator can add a mail server under General.</p>}
+      {prefs && <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-1">
+        {categories.map(cat => (
+          <div key={cat.key} className="flex items-center gap-4 py-2.5 rounded-lg px-2 hover:bg-slate-800/30">
+            <div className="flex-1">
+              <p className="text-xs text-slate-200">{cat.label}</p>
+              <p className="text-[10px] text-slate-400">{cat.desc}</p>
             </div>
-          ))}
-        </div>
-
-        <div className="mt-4 pt-3 border-t border-slate-800 flex items-center justify-between">
-          {msg && <p className={`text-xs ${msg.includes("Failed") ? "text-red-400" : "text-emerald-400"}`}>{msg}</p>}
-          {!msg && <span />}
-          <button
-            onClick={save}
-            disabled={saving}
-            className="rounded-lg bg-accent-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-accent-500 disabled:opacity-50 transition"
-          >
+            <button
+              role="switch"
+              aria-checked={prefs[cat.key]}
+              aria-label={cat.label}
+              onClick={() => setPrefs({ ...prefs, [cat.key]: !prefs[cat.key] })}
+              className={`w-9 h-5 rounded-full transition-colors relative ${prefs[cat.key] ? "bg-accent-600" : "bg-slate-500"}`}
+            >
+              <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-transform ${prefs[cat.key] ? "left-[18px]" : "left-0.5"}`} />
+            </button>
+          </div>
+        ))}
+        <div className="pt-3 flex justify-end">
+          <button onClick={save} disabled={saving} className="rounded-lg bg-accent-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-accent-500 disabled:opacity-50 transition">
             {saving ? "Saving\u2026" : "Save Preferences"}
           </button>
         </div>
-      </div>
+      </div>}
+      <NoteLine note={note} />
     </div>
   );
 }
@@ -803,95 +706,68 @@ function NotificationsPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
 // ---------------------------------------------------------------------------
 // Helper: DataExportPanel
 // ---------------------------------------------------------------------------
-function DataExportPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
+function DataExportPanel({ apiBaseUrl, isAdmin }: { apiBaseUrl: string; isAdmin: boolean }) {
   const [sizes, setSizes] = useState<Record<string, string>>({});
-  const [loadedSizes, setLoadedSizes] = useState(false);
   const [exporting, setExporting] = useState<string | null>(null);
-  const [msg, setMsg] = useState("");
+  const [note, setNote] = useState<Note>(null);
 
   useEffect(() => {
-    if (!loadedSizes) {
-      setLoadedSizes(true);
-      apiFetch(`${apiBaseUrl}/api/settings/export-sizes`).then(r => r.json()).then(b => {
-        if (b.sizes) setSizes(b.sizes);
-      }).catch(() => {});
-    }
-  }, [loadedSizes, apiBaseUrl]);
+    call(`${apiBaseUrl}/api/settings/export-sizes`).then(b => setSizes(b.sizes)).catch(err => setNote(reason(err)));
+  }, [apiBaseUrl]);
 
   const exportItems = [
-    { type: "database", icon: <Database size={18} weight="regular" />, label: "Database", desc: "PostgreSQL dump of your database", color: "text-sky-400" },
-    { type: "storage", icon: <CloudArrowDown size={18} weight="regular" />, label: "Storage", desc: "All files in your storage buckets", color: "text-amber-400" },
-    { type: "auth", icon: <ShieldCheck size={18} weight="regular" />, label: "Auth Identities", desc: "User identities from authentication", color: "text-emerald-400" },
-    { type: "config", icon: <Wrench size={18} weight="regular" />, label: "Configuration", desc: "Settings, webhooks, saved queries", color: "text-accent-400" },
+    { type: "database", file: "truss-database.sql", icon: <Database size={18} weight="regular" />, label: "Database", desc: "Your PostgreSQL database as an SQL file", color: "text-sky-400" },
+    { type: "storage", file: "truss-storage.tar", icon: <CloudArrowDown size={18} weight="regular" />, label: "Storage", desc: "All files in your storage buckets as a tar archive", color: "text-amber-400" },
+    ...(isAdmin ? [{ type: "users", file: "truss-users.csv", icon: <ShieldCheck size={18} weight="regular" />, label: "Users", desc: "Everyone with an account on this server as CSV, without passwords", color: "text-emerald-400" }] : []),
+    { type: "config", file: "truss-config.json", icon: <Wrench size={18} weight="regular" />, label: "Configuration", desc: "Projects, webhooks, saved queries and preferences as JSON, without secrets", color: "text-accent-400" },
   ];
 
-  async function doExport(type: string) {
+  async function doExport({ type, file, label }: { type: string; file: string; label: string }) {
     setExporting(type);
-    setMsg("");
+    setNote(null);
     try {
-      const res = await apiFetch(`${apiBaseUrl}/api/settings/export`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type }),
-      });
-      if (!res.ok) {
-        const b = await res.json().catch(() => ({}));
-        setMsg(b.error || `Failed to export ${type}.`);
-        setExporting(null);
-        return;
-      }
-      // For config and auth, download as JSON
-      if (type === "config" || type === "auth") {
-        const data = await res.json();
-        downloadFile(`truss-${type}-export.json`, JSON.stringify(data, null, 2), "application/json");
-        setMsg(`${type === "config" ? "Configuration" : "Auth identities"} exported successfully.`);
-      } else {
-        // Database and storage return instructions
-        const data = await res.json();
-        setMsg(data.message || `${type} export initiated. Check the instructions provided.`);
-      }
-    } catch { setMsg(`Failed to export ${type}.`); }
-    finally { setExporting(null); }
+      const res = type === "users"
+        ? await apiFetch(`${apiBaseUrl}/api/auth/users/export?format=csv`)
+        : await apiFetch(`${apiBaseUrl}/api/settings/export`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type }) });
+      if (!res.ok) throw new Error((await parseApiResponse(res)).error || "The export failed.");
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(await res.blob());
+      link.download = file;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+      setNote({ ok: true, text: `${label} exported.` });
+    } catch (err) {
+      // The server cuts the connection when an export fails halfway, so a partial file is never saved.
+      setNote(err instanceof TypeError ? { ok: false, text: "The export stopped before it was complete." } : reason(err));
+    } finally { setExporting(null); }
   }
 
   return (
     <div className="min-h-0 flex-1 overflow-auto p-5 space-y-4 w-full">
-      {/* Hero */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
-        <div className="flex items-center gap-3">
-          <Export size={18} weight="regular" className="text-accent-400" />
-          <div>
-            <h2 className="text-sm font-medium text-slate-100">Your Data, Your Choice</h2>
-            <p className="mt-0.5 text-[11px] text-slate-500">No vendor lock-in. Export everything.</p>
-          </div>
-        </div>
+      <div>
+        <h2 className="text-sm font-medium text-slate-100">Data Export</h2>
+        <p className="mt-0.5 text-[11px] text-slate-400">Download your own data. Files hold everything in them, so store them safely.</p>
       </div>
-
-      {msg && <p className={`text-xs ${msg.includes("Failed") ? "text-red-400" : msg.includes("use ") || msg.includes("pg_dump") || msg.includes("S3 client") || msg.includes("instructions") ? "text-sky-400" : "text-emerald-400"}`}>{msg}</p>}
-
-      {/* Export cards */}
+      <NoteLine note={note} />
       {exportItems.map(item => (
-        <div key={item.type} className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <span className={item.color}>{item.icon}</span>
-              <div>
-                <p className="text-xs font-medium text-slate-200">{item.label}</p>
-                <p className="text-[10px] text-slate-500">{item.desc}</p>
-              </div>
+        <div key={item.type} className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+          <div className="flex items-center gap-3">
+            <span className={item.color}>{item.icon}</span>
+            <div>
+              <p className="text-xs font-medium text-slate-200">{item.label}</p>
+              <p className="text-[10px] text-slate-400">{item.desc}</p>
             </div>
-            <div className="flex items-center gap-3">
-              {sizes[item.type] && (
-                <span className="text-[10px] text-slate-500">{sizes[item.type]}</span>
-              )}
-              <button
-                onClick={() => doExport(item.type)}
-                disabled={exporting === item.type}
-                className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-50 transition"
-              >
-                {exporting === item.type ? "Exporting\u2026" : "Export"}
-              </button>
-            </div>
+          </div>
+          <div className="flex items-center gap-3">
+            {sizes[item.type] && <span className="text-[10px] text-slate-400">{sizes[item.type]}</span>}
+            <button
+              onClick={() => doExport(item)}
+              aria-label={`Export ${item.label}`}
+              disabled={exporting !== null}
+              className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-50 transition"
+            >
+              {exporting === item.type ? "Exporting\u2026" : "Export"}
+            </button>
           </div>
         </div>
       ))}
@@ -949,9 +825,9 @@ export function renderSettingsMain(s: any): React.JSX.Element | null {
     profileConfirmPassword, setProfileConfirmPassword,
     profilePasswordError, profilePasswordSuccess,
     changePassword, handleLogout,
-    appEnvironment, setAppEnvironment, accountInfo, setAccountInfo,
+    accountInfo, setAccountInfo,
     themeMode, setThemeMode,
-    auditLogs, loadAuditLogs, isAuditLogsLoading, accountError,
+    auditLogs, loadAuditLogs, isAuditLogsLoading,
     apiKeys, loadApiKeys, isApiKeysLoading, createApiKey, revokeApiKey, updateApiKeyRateLimit,
     newKeySecret, setNewKeySecret, apiKeyCopied, setApiKeyCopied,
     connectionProfiles, setConnectionProfiles,
@@ -996,10 +872,7 @@ export function renderSettingsMain(s: any): React.JSX.Element | null {
   if (settingsView === "general") {
     return <GeneralSettingsPanel
       apiBaseUrl={apiBaseUrl}
-      appEnvironment={appEnvironment}
-      setAppEnvironment={setAppEnvironment}
-      accountInfo={accountInfo}
-      setAccountInfo={setAccountInfo}
+      onGeneralSaved={s.loadEnvironment}
     />;
   }
 
@@ -1206,7 +1079,7 @@ export function renderSettingsMain(s: any): React.JSX.Element | null {
   // Data Export
   // -----------------------------------------------------------------------
   if (settingsView === "data-export") {
-    return <DataExportPanel apiBaseUrl={apiBaseUrl} />;
+    return <DataExportPanel apiBaseUrl={apiBaseUrl} isAdmin={Boolean(session?.isAdmin)} />;
   }
 
   // -----------------------------------------------------------------------
@@ -1217,7 +1090,7 @@ export function renderSettingsMain(s: any): React.JSX.Element | null {
       auditLogs={auditLogs}
       loadAuditLogs={loadAuditLogs}
       isAuditLogsLoading={isAuditLogsLoading}
-      accountError={accountError}
+      accountError={s.auditLogsError}
       distinctActions={(s as any).auditLogDistinctActions || []}
     />;
   }
@@ -1230,8 +1103,7 @@ export function renderSettingsMain(s: any): React.JSX.Element | null {
       apiBaseUrl={apiBaseUrl}
       connectionProfiles={connectionProfiles}
       setConnectionProfiles={setConnectionProfiles}
-      setAccountInfo={setAccountInfo}
-      accountInfo={accountInfo}
+      onSettingsReset={s.loadEnvironment}
       session={session}
       handleLogout={handleLogout}
     />;
@@ -1262,64 +1134,36 @@ function AccountView({ session, themeMode, setThemeMode, profileNewPassword, set
 }) {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  const [deleteConfirmEmail, setDeleteConfirmEmail] = useState("");
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [deleteError, setDeleteError] = useState("");
   // Display name editing
   const [editingName, setEditingName] = useState(false);
   const [nameValue, setNameValue] = useState("");
   const [nameSaving, setNameSaving] = useState(false);
-  const [nameMsg, setNameMsg] = useState("");
+  const [nameMsg, setNameMsg] = useState<Note>(null);
+  const [savedName, setSavedName] = useState("");
 
   const email = session?.email || "";
-  const displayName = session?.displayName || "User";
+  const displayName = savedName || session?.displayName || "User";
 
   const saveDisplayName = async () => {
     const trimmed = nameValue.trim();
     if (!trimmed || trimmed === displayName) { setEditingName(false); return; }
     setNameSaving(true);
-    setNameMsg("");
+    setNameMsg(null);
     try {
-      const res = await apiFetch(`${apiBaseUrl}/api/settings/profile`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ display_name: trimmed }),
-      });
-      if (!res.ok) { const b = await res.json().catch(() => ({})); setNameMsg(b.error || "Failed to save."); }
-      else { setNameMsg("Display name updated. Reload to see changes everywhere."); if (session) session.displayName = trimmed; }
-    } catch { setNameMsg("Failed to save display name."); }
+      await call(`${apiBaseUrl}/api/settings/profile`, "PATCH", { display_name: trimmed });
+      setSavedName(trimmed);
+      setNameMsg({ ok: true, text: "Display name saved." });
+    } catch (err) { setNameMsg(reason(err)); }
     setNameSaving(false);
     setEditingName(false);
   };
-  const plan = session?.plan || "starter";
-  const role = session?.isAdmin ? "Admin" : "Member";
+  const role = session?.isAdmin ? "Administrator" : "Member";
 
   const themeOptions: { mode: ThemeMode; label: string; icon: React.ReactNode }[] = [
     { mode: "system", label: "System", icon: <Monitor size={15} weight="regular" /> },
     { mode: "dark", label: "Dark", icon: <Moon size={15} weight="regular" /> },
     { mode: "light", label: "Light", icon: <Sun size={15} weight="regular" /> },
   ];
-
-  async function deleteAccount() {
-    if (deleteConfirmEmail !== email) {
-      setDeleteError("Email does not match.");
-      return;
-    }
-    setDeleteError("");
-    try {
-      const res = await apiFetch(`${apiBaseUrl}/api/settings/danger/delete-account`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ confirm_email: deleteConfirmEmail }),
-      });
-      if (!res.ok) {
-        const b = await res.json().catch(() => ({}));
-        setDeleteError(b.error || "Failed to delete account.");
-        return;
-      }
-      handleLogout();
-    } catch { setDeleteError("Failed to delete account."); }
-  }
 
   return (
     <div className="min-h-0 flex-1 overflow-auto p-5 space-y-4 w-full">
@@ -1336,6 +1180,8 @@ function AccountView({ session, themeMode, setThemeMode, profileNewPassword, set
                 {editingName ? (
                   <input
                     autoFocus
+                    aria-label="Display name"
+                    maxLength={100}
                     value={nameValue}
                     onChange={e => setNameValue(e.target.value)}
                     onBlur={saveDisplayName}
@@ -1346,16 +1192,15 @@ function AccountView({ session, themeMode, setThemeMode, profileNewPassword, set
                 ) : (
                   <>
                     <p className="text-sm font-semibold text-slate-100">{displayName}</p>
-                    {IS_PLATFORM && <button onClick={() => { setNameValue(displayName); setEditingName(true); setNameMsg(""); }} className="text-slate-500 hover:text-slate-300" title="Edit display name">
+                    <button onClick={() => { setNameValue(displayName); setEditingName(true); setNameMsg(null); }} className="text-slate-500 hover:text-slate-300" title="Edit display name">
                       <PencilSimple size={13} weight="regular" />
-                    </button>}
+                    </button>
                   </>
                 )}
               </div>
-              {nameMsg && <p className={`text-[10px] mt-0.5 ${nameMsg.includes("Failed") ? "text-red-400" : "text-emerald-400"}`}>{nameMsg}</p>}
+              <NoteLine note={nameMsg} />
               <p className="text-xs text-slate-400 mt-0.5">{email}</p>
               <div className="flex items-center gap-2 mt-2">
-                <span className="rounded-full bg-accent-600/15 px-2.5 py-0.5 text-[10px] font-semibold text-accent-300 uppercase tracking-wide capitalize">{plan}</span>
                 <span className="rounded-full bg-slate-700/50 px-2.5 py-0.5 text-[10px] font-semibold text-slate-300 uppercase tracking-wide">{role}</span>
               </div>
             </div>
@@ -1450,49 +1295,7 @@ function AccountView({ session, themeMode, setThemeMode, profileNewPassword, set
         </div>
       </div>
 
-      {/* Delete Account */}
-      {IS_PLATFORM && <div className="rounded-xl border border-red-900/30 bg-red-950/10 p-5 space-y-3">
-        <div className="flex items-center gap-2">
-          <Warning size={15} weight="regular" className="text-red-400" />
-          <p className="text-xs font-semibold text-red-300">Delete Account</p>
-        </div>
-        <p className="text-[10px] text-slate-500">Permanently delete your account and all associated data. This action cannot be undone.</p>
-        {!showDeleteConfirm ? (
-          <button
-            onClick={() => setShowDeleteConfirm(true)}
-            className="rounded-lg border border-red-400/40 px-3 py-1.5 text-xs text-red-300 hover:bg-red-400/10 transition"
-          >
-            Delete Account
-          </button>
-        ) : (
-          <div className="space-y-2 pt-1">
-            <p className="text-[11px] text-slate-400">Type your email to confirm: <span className="font-mono text-slate-300">{email}</span></p>
-            <input
-              type="text"
-              value={deleteConfirmEmail}
-              onChange={e => setDeleteConfirmEmail(e.target.value)}
-              placeholder="your@email.com"
-              className="w-full rounded-lg border border-red-900/40 bg-slate-950 px-3 py-2 text-xs text-slate-200 placeholder-slate-600 focus:border-red-500 focus:outline-none"
-            />
-            {deleteError && <p className="text-xs text-red-400">{deleteError}</p>}
-            <div className="flex items-center gap-2">
-              <button
-                onClick={deleteAccount}
-                disabled={deleteConfirmEmail !== email}
-                className="rounded-lg bg-red-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50 transition"
-              >
-                Confirm Delete
-              </button>
-              <button
-                onClick={() => { setShowDeleteConfirm(false); setDeleteConfirmEmail(""); setDeleteError(""); }}
-                className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-400 hover:bg-slate-800 transition"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        )}
-      </div>}
+      <DeleteAccount apiBaseUrl={apiBaseUrl} email={email} handleLogout={handleLogout} />
     </div>
   );
 }
@@ -1543,13 +1346,10 @@ function AuditLogView({ auditLogs, loadAuditLogs, isAuditLogsLoading, accountErr
           <button
             onClick={() => {
               if (!auditLogs.length) return;
-              const headers = ["Timestamp","Actor","Action","Resource Type","Resource ID","Meta"];
-              const rows = auditLogs.map((l: any) => [
-                l.created_at, l.actor, l.action, l.resource_type, l.resource_id,
-                l.meta ? JSON.stringify(l.meta) : "",
-              ]);
-              const escape = (v: string) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-              const csv = [headers.map(escape).join(","), ...rows.map((r: string[]) => r.map(escape).join(","))].join("\n");
+              const columns = ["Timestamp", "Actor", "Action", "Resource Type", "Resource ID", "Meta"];
+              const csv = toCsv({ columns, rows: auditLogs.map((l: any) => ({
+                Timestamp: l.created_at, Actor: l.actor, Action: l.action, "Resource Type": l.resource_type, "Resource ID": l.resource_id, Meta: l.meta ? JSON.stringify(l.meta) : "",
+              })) } as any);
               downloadFile("audit-logs.csv", csv, "text/csv;charset=utf-8");
             }}
             disabled={!auditLogs.length}
@@ -1599,10 +1399,11 @@ function AuditLogView({ auditLogs, loadAuditLogs, isAuditLogsLoading, accountErr
             <button
               key={chip.value}
               onClick={() => handleRangeChange(chip.value)}
+              aria-pressed={filterRange === chip.value}
               className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
                 filterRange === chip.value
-                  ? "bg-accent-600/15 text-accent-300"
-                  : "bg-slate-800 text-slate-400 hover:text-slate-200"
+                  ? "bg-accent-600 text-white"
+                  : "bg-slate-800 text-slate-300 hover:text-slate-100"
               }`}
             >
               {chip.label}
@@ -1627,7 +1428,7 @@ function AuditLogView({ auditLogs, loadAuditLogs, isAuditLogsLoading, accountErr
           <tbody>
             {auditLogs.length === 0 ? (
               <tr>
-                <td colSpan={4} className="px-4 py-8 text-center text-slate-500">No audit logs yet. Actions will be tracked here automatically.</td>
+                <td colSpan={4} className="px-4 py-8 text-center text-slate-500">{filterAction === "all" && filterRange === "all" ? "No audit logs yet. Actions will be tracked here automatically." : "Nothing matches these filters."}</td>
               </tr>
             ) : (
               auditLogs.map((log: any) => (
@@ -1657,171 +1458,113 @@ function AuditLogView({ auditLogs, loadAuditLogs, isAuditLogsLoading, accountErr
 // ---------------------------------------------------------------------------
 // Danger Zone View
 // ---------------------------------------------------------------------------
-function DangerZoneView({ apiBaseUrl, connectionProfiles, setConnectionProfiles, setAccountInfo, accountInfo, session, handleLogout }: {
+function DeleteAccount({ apiBaseUrl, email, handleLogout }: { apiBaseUrl: string; email: string; handleLogout: () => void }) {
+  const [typed, setTyped] = useState("");
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<Note>(null);
+
+  async function remove() {
+    setBusy(true);
+    setNote(null);
+    try {
+      await call(`${apiBaseUrl}/api/settings/danger/delete-account`, "POST", { confirm_email: typed });
+      handleLogout();
+    } catch (err) { setNote(reason(err)); setBusy(false); }
+  }
+
+  return (
+    <div className="rounded-xl border border-red-900/30 bg-red-950/10 p-5 space-y-3">
+      <div className="flex items-center gap-2">
+        <Warning size={15} weight="regular" className="text-red-400" />
+        <p className="text-xs font-semibold text-red-300">Delete Account</p>
+      </div>
+      <p className="text-[11px] text-slate-400">
+        Removes your sign-in, API keys, memberships and personal details, and closes your projects and any organization only you belong to. This cannot be undone.
+        Databases and files stay on the server until its administrator removes them, so export or delete them first if you need to. If others use an organization you own, make one of them an owner first.
+      </p>
+      {!open ? (
+        <button onClick={() => setOpen(true)} className="rounded-lg border border-red-400/40 px-3 py-1.5 text-xs text-red-300 hover:bg-red-400/10 transition">Delete Account</button>
+      ) : (
+        <div className="space-y-2 pt-1">
+          <label className="block text-[11px] text-slate-400">Type your email to confirm: <span className="font-mono text-slate-300">{email}</span>
+            <input value={typed} onChange={e => setTyped(e.target.value)} autoComplete="off" className="mt-1 w-full rounded-lg border border-red-900/40 bg-slate-950 px-3 py-2 text-xs text-slate-200 focus:border-red-500 focus:outline-none" />
+          </label>
+          <NoteLine note={note} />
+          <div className="flex items-center gap-2">
+            <button onClick={remove} disabled={busy || typed.trim().toLowerCase() !== email.toLowerCase()} className="rounded-lg bg-red-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50 transition">
+              {busy ? "Deleting\u2026" : "Confirm Delete"}
+            </button>
+            <button onClick={() => { setOpen(false); setTyped(""); setNote(null); }} className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800 transition">Cancel</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DangerZoneView({ apiBaseUrl, connectionProfiles, setConnectionProfiles, onSettingsReset, session, handleLogout }: {
   apiBaseUrl: string;
   connectionProfiles: any[];
   setConnectionProfiles: (p: any[]) => void;
-  setAccountInfo: (s: string) => void;
-  accountInfo: string;
+  onSettingsReset: () => void;
   session: any;
   handleLogout: () => void;
 }) {
-  const [msg, setMsg] = useState("");
-  const [deleteConfirmEmail, setDeleteConfirmEmail] = useState("");
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [deleteError, setDeleteError] = useState("");
+  const [note, setNote] = useState<Note>(null);
+  const run = async (action: () => Promise<string>) => {
+    setNote(null);
+    try { setNote({ ok: true, text: await action() }); } catch (err) { setNote(reason(err)); }
+  };
+  const danger = (name: string) => call(`${apiBaseUrl}/api/settings/danger/${name}`, "POST");
 
-  const email = session?.email || "";
-
-  async function clearAuditLogs() {
-    try {
-      const res = await apiFetch(`${apiBaseUrl}/api/settings/danger/clear-audit-logs`, { method: "POST" });
-      if (res.ok) setMsg("Audit logs cleared.");
-      else setMsg("Failed to clear audit logs.");
-    } catch { setMsg("Failed to clear audit logs."); }
-  }
-
-  async function clearSavedQueries() {
-    try {
-      const res = await apiFetch(`${apiBaseUrl}/api/settings/danger/clear-saved-queries`, { method: "POST" });
-      if (res.ok) setMsg("Saved queries cleared.");
-      else setMsg("Failed to clear saved queries.");
-    } catch { setMsg("Failed to clear saved queries."); }
-  }
-
-  async function resetSettings() {
-    try {
-      const res = await apiFetch(`${apiBaseUrl}/api/settings/danger/reset-settings`, { method: "POST" });
-      if (res.ok) setMsg("All settings have been reset to defaults.");
-      else setMsg("Failed to reset settings.");
-    } catch { setMsg("Failed to reset settings."); }
-  }
-
-  async function deleteAccount() {
-    if (deleteConfirmEmail !== email) {
-      setDeleteError("Email does not match.");
-      return;
-    }
-    setDeleteError("");
-    try {
-      const res = await apiFetch(`${apiBaseUrl}/api/settings/danger/delete-account`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ confirm_email: deleteConfirmEmail }),
-      });
-      if (!res.ok) {
-        const b = await res.json().catch(() => ({}));
-        setDeleteError(b.error || "Failed to delete account.");
-        return;
-      }
-      handleLogout();
-    } catch { setDeleteError("Failed to delete account."); }
-  }
+  const items = [
+    {
+      title: "Clear Connection Profiles", confirm: "Remove your saved connections?",
+      text: "Removes the database connections you saved. The databases themselves are not touched.",
+      action: async () => {
+        await deleteAllConnectionProfilesFromApi(apiBaseUrl, connectionProfiles);
+        setConnectionProfiles([]);
+        return "Connection profiles cleared.";
+      },
+    },
+    {
+      title: "Clear Audit Logs", confirm: "Delete your audit log?",
+      text: "Deletes the audit entries of your own account. Entries about administering the server are kept. Cannot be undone.",
+      action: async () => `${(await danger("clear-audit-logs")).removed} audit entries deleted.`,
+    },
+    {
+      title: "Clear Saved Queries", confirm: "Delete your saved queries?",
+      text: "Deletes every SQL query you saved. Cannot be undone.",
+      action: async () => `${(await danger("clear-saved-queries")).removed} saved queries deleted.`,
+    },
+    {
+      title: "Reset My Settings", confirm: "Reset your settings?",
+      text: "Puts your notification choices back to the defaults.",
+      action: async () => { await danger("reset-settings"); return "Your settings are back to the defaults."; },
+    },
+    ...(session?.isAdmin ? [{
+      title: "Reset Server Settings", confirm: "Reset these for everyone?",
+      text: "Clears the app name, environment label, mail server and email templates saved in this console, for everyone on this server.",
+      action: async () => { await danger("reset-server-settings"); onSettingsReset(); return "The server settings are back to the defaults."; },
+    }] : []),
+  ];
 
   return (
     <div className="min-h-0 flex-1 overflow-auto p-5 space-y-4 w-full">
       <div>
         <h2 className="text-sm font-medium text-red-400">Danger Zone</h2>
-        <p className="mt-0.5 text-[11px] text-slate-500">Destructive actions that cannot be reversed. Proceed with caution.</p>
+        <p className="mt-0.5 text-[11px] text-slate-400">Destructive actions that cannot be reversed. Proceed with caution.</p>
       </div>
-
-      {(msg || accountInfo) && <p className="text-xs text-emerald-300">{msg || accountInfo}</p>}
-
-      {/* 1. Clear Connection Profiles */}
-      <div className="rounded-xl border border-red-900/30 bg-red-950/10 p-5 space-y-2">
-        <p className="text-xs font-medium text-slate-200">Clear Connection Profiles</p>
-        <p className="text-[11px] text-slate-500">Clears the active DATABASE_URL override. Truss will revert to the server's environment variable.</p>
-        <DangerConfirmButton
-          label="Clear Connection Profiles"
-          confirmLabel="Are you sure?"
-          onConfirm={() => {
-            deleteAllConnectionProfilesFromApi(apiBaseUrl, connectionProfiles).then(() => {
-              setConnectionProfiles([]);
-              setMsg("Connection profiles cleared.");
-            });
-          }}
-        />
-      </div>
-
-      {/* The API for the rest exists only in Truss Cloud. */}
-      {IS_PLATFORM && <>
-      {/* 2. Clear Audit Logs */}
-      <div className="rounded-xl border border-red-900/30 bg-red-950/10 p-5 space-y-2">
-        <p className="text-xs font-medium text-slate-200">Clear Audit Logs</p>
-        <p className="text-[11px] text-slate-500">Permanently deletes all audit log entries from the database. Cannot be undone.</p>
-        <DangerConfirmButton
-          label="Clear All Logs"
-          confirmLabel="This will delete all audit logs."
-          onConfirm={clearAuditLogs}
-        />
-      </div>
-
-      {/* 3. Clear Saved Queries */}
-      <div className="rounded-xl border border-red-900/30 bg-red-950/10 p-5 space-y-2">
-        <p className="text-xs font-medium text-slate-200">Clear Saved Queries</p>
-        <p className="text-[11px] text-slate-500">Permanently deletes all saved SQL queries. This cannot be undone.</p>
-        <DangerConfirmButton
-          label="Clear Saved Queries"
-          confirmLabel="This will delete all saved queries."
-          onConfirm={clearSavedQueries}
-        />
-      </div>
-
-      {/* 4. Reset All Settings */}
-      <div className="rounded-xl border border-red-900/30 bg-red-950/10 p-5 space-y-2">
-        <p className="text-xs font-medium text-slate-200">Reset All Settings</p>
-        <p className="text-[11px] text-slate-500">Resets all project settings (app name, environment, SMTP, alert thresholds) to their defaults.</p>
-        <DangerConfirmButton
-          label="Reset All Settings"
-          confirmLabel="This will reset all settings to defaults."
-          onConfirm={resetSettings}
-        />
-      </div>
-
-      {/* 5. Delete Account */}
-      <div className="rounded-xl border border-red-900/30 bg-red-950/10 p-5 space-y-3">
-        <div className="flex items-center gap-2">
-          <Warning size={15} weight="regular" className="text-red-400" />
-          <p className="text-xs font-medium text-red-300">Delete Account</p>
+      <NoteLine note={note} />
+      {items.map(item => (
+        <div key={item.title} className="rounded-xl border border-red-900/30 bg-red-950/10 p-5 space-y-2">
+          <p className="text-xs font-medium text-slate-200">{item.title}</p>
+          <p className="text-[11px] text-slate-400">{item.text}</p>
+          <DangerConfirmButton label={item.title} confirmLabel={item.confirm} onConfirm={() => run(item.action)} />
         </div>
-        <p className="text-[11px] text-slate-500">Permanently delete your account and all associated data. This action cannot be undone.</p>
-        {!showDeleteConfirm ? (
-          <button
-            onClick={() => setShowDeleteConfirm(true)}
-            className="rounded-lg border border-red-400/40 px-3 py-1.5 text-xs text-red-300 hover:bg-red-400/10 transition"
-          >
-            Delete Account
-          </button>
-        ) : (
-          <div className="space-y-2 pt-1">
-            <p className="text-[11px] text-slate-400">Type your email to confirm: <span className="font-mono text-slate-300">{email}</span></p>
-            <input
-              type="text"
-              value={deleteConfirmEmail}
-              onChange={e => setDeleteConfirmEmail(e.target.value)}
-              placeholder="your@email.com"
-              className="w-full rounded-lg border border-red-900/40 bg-slate-950 px-3 py-2 text-xs text-slate-200 placeholder-slate-600 focus:border-red-500 focus:outline-none"
-            />
-            {deleteError && <p className="text-xs text-red-400">{deleteError}</p>}
-            <div className="flex items-center gap-2">
-              <button
-                onClick={deleteAccount}
-                disabled={deleteConfirmEmail !== email}
-                className="rounded-lg bg-red-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50 transition"
-              >
-                Confirm Delete
-              </button>
-              <button
-                onClick={() => { setShowDeleteConfirm(false); setDeleteConfirmEmail(""); setDeleteError(""); }}
-                className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-400 hover:bg-slate-800 transition"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-      </>}
+      ))}
+      <DeleteAccount apiBaseUrl={apiBaseUrl} email={session?.email || ""} handleLogout={handleLogout} />
     </div>
   );
 }
@@ -1865,7 +1608,7 @@ export function renderSettingsPaneB(s: any): React.JSX.Element | null {
         <div key={group.label}>
           <p className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5 px-2.5">{group.label}</p>
           <div className="space-y-1">
-            {group.items.filter(item => hasView(item.id)).map(item => (
+            {group.items.map(item => (
               <button
                 key={item.id}
                 onClick={() => {

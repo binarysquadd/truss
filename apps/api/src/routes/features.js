@@ -60,13 +60,14 @@ router.get("/api/auth/audit-logs", async (req, res) => {
 router.post("/api/auth/audit-logs", async (req, res) => {
   const pool = getPool();
   if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
-  const { action, actor, resource_type, resource_id, payload } = req.body || {};
-  if (!action) return res.status(400).json({ error: "action is required." });
+  const { action, resource_type, resource_id, payload } = req.body || {};
+  if (typeof action !== "string" || !action || action.length > 100) return res.status(400).json({ error: "action is required." });
+  if (action.startsWith("admin.")) return res.status(400).json({ error: "Actions that start with admin. are written by the server only." });
   try {
     await ensureInternalSchema();
     await pool.query(
       `insert into truss_internal.audit_logs (action, actor, resource_type, resource_id, payload, tenant_id) values ($1, $2, $3, $4, $5, $6)`,
-      [action, actor || "system", resource_type || "auth", resource_id || null, payload ? JSON.stringify(payload) : "{}", req.tenant?.id || null]
+      [action, req.tenant?.email || req.tenant?.id || "system", resource_type || "auth", resource_id || null, payload ? JSON.stringify(payload) : "{}", req.tenant?.id || null]
     );
     return res.status(201).json({ ok: true });
   } catch (error) {

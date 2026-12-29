@@ -459,8 +459,12 @@ const PROVIDERS = [
 router.get("/api/auth/providers", serverAdmin, answer(async () => {
   let active = [];
   let healthy = false;
+  let base = KRATOS_PUBLIC_URL;
   try {
-    active = socialIds(await flow("login"));
+    const login = await flow("login");
+    active = socialIds(login);
+    // Kratos names its public address in the form; the API may reach it under another one.
+    base = String(login?.ui?.action || "").match(/^(https?:\/\/.*)\/self-service\//)?.[1] || base;
     healthy = true;
   } catch (err) {
     log.warn({ err: err.message }, "could not ask Ory Kratos for its providers");
@@ -472,7 +476,7 @@ router.get("/api/auth/providers", serverAdmin, answer(async () => {
     providers: ids.map((id) => ({
       id, displayName: known.get(id) || id, configured: active.includes(id),
       docs: "https://www.ory.sh/docs/kratos/social-signin/overview",
-      callbackPath: `/self-service/methods/oidc/callback/${id}`,
+      callbackUrl: `${base}/self-service/methods/oidc/callback/${id}`,
     })),
   };
 }));

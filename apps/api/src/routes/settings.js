@@ -46,7 +46,7 @@ const clearServerKeys = (keys) => getPool().query(`delete from truss_internal.bi
 
 // ─── General and email ───
 
-const generalOf = (saved) => ({ project_name: saved.project_name || "", environment: saved.environment || "production" });
+const generalOf = (saved) => ({ project_name: saved.project_name || "", environment: saved.environment || null });
 
 router.get("/api/settings/general", answer(async () => generalOf(await getSettingsConfig(null))));
 
