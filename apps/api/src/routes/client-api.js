@@ -2,6 +2,7 @@ import express from "express";
 import { getPool, getCustomerPool, getActiveDatabaseUrl, QUERY_TIMEOUT_MS, API_PORT, consumptionMetrics } from "../lib/state.js";
 import { generateApiKey, apiKeyAuth, requireServiceRole } from "../lib/api-keys.js";
 import { runReadOnlySql, isTransactionControl } from "../lib/readonly-sql.js";
+import { changesSession, runCapped } from "../lib/capped-query.js";
 import { ensureInternalSchema, getSettingsConfig, writeAuditLog } from "../lib/internal.js";
 import { dataTenantId } from "../lib/tenant-db.js";
 import { maskConnectionString, checkUrlReachable, quoteIdent } from "../lib/helpers.js";
@@ -236,39 +237,36 @@ router.post("/v1/sql", apiKeyAuth, async (req, res) => {
       return res.status(400).json({ error: error.message || "Query failed.", code: error.code || null, hint: error.hint || null, position: error.position || null });
     }
   }
+  if (isTransactionControl(sql) || changesSession(sql)) {
+    return res.status(400).json({ error: "Transaction and session statements (BEGIN, COMMIT, SET, LISTEN, ...) have no lasting effect here. Use /v1/sql/transaction to run several statements together." });
+  }
   // Use a dedicated client (connect/release) instead of pool.query for isolation
   const client = await getCustomerPool(req).connect();
   try {
     // Enforce statement timeout per-query
     await client.query(`SET statement_timeout = '30s'`);
-    // Wrap with row limit if not already limited
-    const limitedSql = /\blimit\b/i.test(sql) ? sql : `${sql} LIMIT ${rowLimit}`;
-    const result = await client.query({
-      text: limitedSql,
-      values: params,
-      query_timeout: timeout,
-    });
+    const result = await runCapped(client, { text: sql, values: params, rowLimit, timeoutMs: timeout });
     // Resolve OID to type name
     const typeMap = {};
-    if (result.fields?.length) {
+    if (result.fields.length) {
       const oids = [...new Set(result.fields.map((f) => f.dataTypeID))];
       try {
         const typeResult = await client.query(`SELECT oid, typname FROM pg_type WHERE oid = ANY($1)`, [oids]);
         for (const t of typeResult.rows) typeMap[t.oid] = t.typname;
       } catch {}
     }
-    const columns = result.fields?.map((f) => ({ name: f.name, dataTypeID: f.dataTypeID, typeName: typeMap[f.dataTypeID] || null })) || [];
+    const columns = result.fields.map((f) => ({ name: f.name, dataTypeID: f.dataTypeID, typeName: typeMap[f.dataTypeID] || null }));
     return res.json({
       rows: result.rows,
       rowCount: result.rowCount,
       columns,
       command: result.command,
-      rowLimitApplied: !/\blimit\b/i.test(sql),
+      rowLimitApplied: result.truncated,
     });
   } catch (error) {
     const pgError = error;
     return res.status(400).json({
-      error: pgError.message || "Query failed.",
+      error: /multiple commands/.test(pgError.message) ? "Send one statement at a time, or use /v1/sql/transaction for several." : pgError.message || "Query failed.",
       code: pgError.code || null,
       detail: pgError.detail || null,
       hint: pgError.hint || null,

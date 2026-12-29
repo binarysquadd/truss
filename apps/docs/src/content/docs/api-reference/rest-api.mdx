@@ -35,7 +35,11 @@ Two key types: `anon` (prefix `truss_pk_`) respects RLS, `service_role` (prefix 
 }
 ```
 
-`timeout` is in milliseconds (default 15000, max 30000). `row_limit` defaults to 10000 (max 50000) and is only applied when the query has no explicit `LIMIT`.
+`timeout` is in milliseconds (default 15000, max 30000). `row_limit` is the most rows to return: 10000 by default, 50000 at most. It also applies when the
+query has its own `LIMIT`. `rowLimitApplied` is `true` when rows were left out. A write always completes,
+even when it returns more rows than that.
+
+Send one statement per request, without `BEGIN` or `SET`. For several, use `/v1/sql/transaction` below.
 
 Add `"read_only": true` to run one statement in a `READ ONLY` transaction. Postgres then rejects any
 write, and the response includes `truncated` when more rows were available.
@@ -46,7 +50,8 @@ Response:
   "rows": [...],
   "rowCount": 42,
   "columns": [{"name": "id", "dataTypeID": 23, "typeName": "int4"}],
-  "command": "SELECT"
+  "command": "SELECT",
+  "rowLimitApplied": false
 }
 ```
 

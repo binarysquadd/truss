@@ -6427,7 +6427,7 @@ export const openApiBase = {
           rowCount: { type: "integer", description: "Number of rows affected or returned" },
           columns: { type: "array", items: { $ref: "#/components/schemas/SqlColumn" } },
           command: { type: "string", description: "SQL command type (SELECT, INSERT, etc.)" },
-          rowLimitApplied: { type: "boolean", description: "Whether an automatic row limit was applied" },
+          rowLimitApplied: { type: "boolean", description: "True when the row limit left out rows" },
         },
       },
       TransactionResult: {
