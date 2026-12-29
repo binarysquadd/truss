@@ -298,7 +298,10 @@ curl -X POST http://localhost:8787/api/realtime/subscribe \
 Then connect via WebSocket:
 
 ```javascript
-const ws = new WebSocket('ws://your-truss-host:8787/realtime');
+// On your server: table changes need a service_role key
+const ws = new WebSocket(`ws://your-truss-host:8787/realtime?apikey=${process.env.TRUSS_SERVICE_KEY}`);
+
+ws.onopen = () => ws.send(JSON.stringify({ type: 'subscribe', table: 'messages' }));
 
 ws.onmessage = (event) => {
   const data = JSON.parse(event.data);
@@ -308,7 +311,9 @@ ws.onmessage = (event) => {
 };
 ```
 
-See the [Realtime](./realtime/) guide for the full API reference and client examples.
+Unlike Supabase, Truss does not send table changes to `anon` keys, because row-level security is not
+applied to them. The [Realtime](./realtime/#passing-changes-on-to-browsers) guide shows how to pass
+them on to browsers.
 
 ---
 

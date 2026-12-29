@@ -2057,7 +2057,8 @@ const REALTIME_SNIPPETS = {
   subscribe: {
     label: "Subscribe",
     code: {
-      js: `// Connect to Truss Realtime via WebSocket
+      js: `// Run this on your server: table changes need a service_role key,
+// because row-level security is not applied to them.
 const ws = new WebSocket("{{wsUrl}}")
 
 ws.onopen = () => {
@@ -2076,13 +2077,13 @@ ws.onmessage = (event) => {
   const data = JSON.parse(event.data)
   switch (data.type) {
     case "INSERT":
-      console.log("New message:", data.record)
+      console.log("New message:", data.new)
       break
     case "UPDATE":
-      console.log("Updated:", data.record)
+      console.log("Updated:", data.new)
       break
     case "DELETE":
-      console.log("Deleted:", data.old_record)
+      console.log("Deleted:", data.old)
       break
   }
 }`,
@@ -2092,11 +2093,11 @@ import json
 def on_message(ws, message):
     data = json.loads(message)
     if data["type"] == "INSERT":
-        print("New record:", data["record"])
+        print("New record:", data["new"])
     elif data["type"] == "UPDATE":
-        print("Updated:", data["record"])
+        print("Updated:", data["new"])
     elif data["type"] == "DELETE":
-        print("Deleted:", data["old_record"])
+        print("Deleted:", data["old"])
 
 def on_open(ws):
     # Subscribe to changes on "messages" table
@@ -2131,7 +2132,7 @@ conn.WriteJSON(map[string]interface{}{
 for {
     var msg map[string]interface{}
     conn.ReadJSON(&msg)
-    fmt.Printf("[%s] %v\\n", msg["type"], msg["record"])
+    fmt.Printf("[%s] %v\\n", msg["type"], msg["new"])
 }`,
       curl: `# Connect via websocat (WebSocket CLI tool)
 # Install: cargo install websocat
@@ -2145,15 +2146,14 @@ websocat "{{wsUrl}}"
     },
   },
   filter: {
-    label: "Filtered Subscribe",
+    label: "Choose Events",
     code: {
-      js: `// Subscribe with filters — only specific events/tables
+      js: `// Only some events, and only some tables
 ws.send(JSON.stringify({
   type: "subscribe",
   table: "orders",
   schema: "public",
   events: ["INSERT"],  // Only new orders
-  filter: "status=eq.pending",  // Only pending orders
 }))
 
 // Subscribe to multiple tables
@@ -2164,13 +2164,12 @@ for (const table of ["users", "orders", "payments"]) {
     events: ["INSERT", "UPDATE"],
   }))
 }`,
-      python: `# Subscribe with filters
+      python: `# Only some events
 ws.send(json.dumps({
     "type": "subscribe",
     "table": "orders",
     "schema": "public",
     "events": ["INSERT"],
-    "filter": "status=eq.pending",
 }))
 
 # Subscribe to multiple tables
@@ -2180,12 +2179,11 @@ for table in ["users", "orders", "payments"]:
         "table": table,
         "events": ["INSERT", "UPDATE"],
     }))`,
-      go: `// Subscribe with filter
+      go: `// Only some events
 conn.WriteJSON(map[string]interface{}{
     "type":   "subscribe",
     "table":  "orders",
     "events": []string{"INSERT"},
-    "filter": "status=eq.pending",
 })
 
 // Multiple subscriptions
@@ -2196,15 +2194,16 @@ for _, table := range []string{"users", "orders", "payments"} {
         "events": []string{"INSERT", "UPDATE"},
     })
 }`,
-      curl: `# Subscribe with filter (via websocat)
-echo '{"type":"subscribe","table":"orders","events":["INSERT"],"filter":"status=eq.pending"}' | \\
+      curl: `# Only some events (via websocat)
+echo '{"type":"subscribe","table":"orders","events":["INSERT"]}' | \\
   websocat "{{wsUrl}}"`,
     },
   },
   react: {
     label: "React Hook",
     code: {
-      js: `// Custom React hook for Truss Realtime
+      js: `// Never put a service_role key in the browser. Connect to a WebSocket on your own
+// server, which holds the key and passes on only what this user may see.
 import { useEffect, useRef, useState, useCallback } from "react"
 
 function useTrussRealtime(table, events = ["INSERT", "UPDATE", "DELETE"]) {
@@ -2213,7 +2212,7 @@ function useTrussRealtime(table, events = ["INSERT", "UPDATE", "DELETE"]) {
   const [connected, setConnected] = useState(false)
 
   useEffect(() => {
-    ws.current = new WebSocket("{{wsUrl}}")
+    ws.current = new WebSocket("wss://your-app.example.com/live")
 
     ws.current.onopen = () => {
       setConnected(true)
@@ -2223,9 +2222,9 @@ function useTrussRealtime(table, events = ["INSERT", "UPDATE", "DELETE"]) {
     ws.current.onmessage = (event) => {
       const data = JSON.parse(event.data)
       setRecords(prev => {
-        if (data.type === "INSERT") return [...prev, data.record]
-        if (data.type === "UPDATE") return prev.map(r => r.id === data.record.id ? data.record : r)
-        if (data.type === "DELETE") return prev.filter(r => r.id !== data.old_record.id)
+        if (data.type === "INSERT") return [...prev, data.new]
+        if (data.type === "UPDATE") return prev.map(r => r.id === data.new.id ? data.new : r)
+        if (data.type === "DELETE") return prev.filter(r => r.id !== data.old.id)
         return prev
       })
     }
@@ -2277,7 +2276,7 @@ class TrussRealtime:
 
 # Usage:
 rt = TrussRealtime("{{wsUrl}}")
-rt.on("messages", lambda d: print(f"[{d['type']}] {d['record']}"))
+rt.on("messages", lambda d: print(f"[{d['type']}] {d.get('new')}"))
 asyncio.run(rt.connect())`,
       go: `// Go: Realtime client with reconnection
 type RealtimeClient struct {

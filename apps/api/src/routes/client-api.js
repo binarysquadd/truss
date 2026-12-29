@@ -9,7 +9,7 @@ import { maskConnectionString, checkUrlReachable, quoteIdent } from "../lib/help
 import { kratosAdminRequest } from "../lib/kratos.js";
 import { hydraAdminRequest } from "../lib/hydra.js";
 import { getS3Client } from "../lib/s3.js";
-import { realtimeClients, tenantChannels, realtimeEventLog, realtimeConnected, webhookTriggers } from "../lib/realtime.js";
+import { closeRevokedKeyClients, realtimeClients, tenantChannels, realtimeEventLog, realtimeConnected, webhookTriggers } from "../lib/realtime.js";
 import { KRATOS_PUBLIC_URL, KETO_READ_URL, STORAGE_S3_ENDPOINT, HYDRA_PUBLIC_URL, HYDRA_ADMIN_URL, OATHKEEPER_ADMIN_URL, OATHKEEPER_PROXY_URL } from "../lib/state.js";
 import { oathkeeperAdminRequest } from "../lib/oathkeeper.js";
 import { isConfigured as isCacheConfigured } from "../lib/cache.js";
@@ -170,6 +170,7 @@ router.delete("/api/keys/:id", async (req, res) => {
     if (!tenantId) return res.status(401).json({ error: "Unauthorized." });
     const delResult = await getPool().query(`update truss_internal.api_keys set revoked = true where id = $1 and tenant_id = $2`, [req.params.id, tenantId]);
     if (delResult.rowCount === 0) return res.status(404).json({ error: "Key not found." });
+    closeRevokedKeyClients().catch(() => {});
     writeAuditLog('dashboard', 'delete', 'api_key', req.params.id, {}, tenantId);
     const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.ip || null;
     logSecurityEvent("api_key.revoked", { keyId: req.params.id }, ip, tenantId);
@@ -768,6 +769,7 @@ router.delete("/v1/keys/:id", apiKeyAuth, requireServiceRole, async (req, res) =
     const tenantId = req.tenant?.id || req.apiKey?.tenantId || null;
     const result = await pool.query(`UPDATE truss_internal.api_keys SET revoked = true WHERE id = $1 AND tenant_id = $2 RETURNING id, key_type, key_prefix, label, revoked`, [req.params.id, tenantId]);
     if (result.rows.length === 0) return res.status(404).json({ error: "Key not found." });
+    closeRevokedKeyClients().catch(() => {});
     writeAuditLog(req.apiKey?.id || 'api', 'delete', 'api_key', req.params.id, { key_type: result.rows[0].key_type }, req.apiKey?.tenantId || null);
     const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.ip || null;
     logSecurityEvent("api_key.revoked", { keyId: req.params.id }, ip, tenantId);
@@ -795,6 +797,7 @@ router.post("/v1/keys/:id/rotate", apiKeyAuth, requireServiceRole, async (req, r
     const { key_type, label, project_id, data_tenant_id } = old.rows[0];
     await pool.query(`UPDATE truss_internal.api_keys SET revoked = true WHERE id = $1 AND tenant_id = $2`, [req.params.id, tenantId]);
     const { fullKey, prefix, hash } = generateApiKey(key_type);
+    closeRevokedKeyClients().catch(() => {});
     const result = await pool.query(
       `INSERT INTO truss_internal.api_keys (key_type, key_prefix, key_hash, label, project_id, tenant_id, data_tenant_id) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, key_type, key_prefix, label, project_id, created_at`,
       [key_type, prefix, hash, label, project_id, tenantId, data_tenant_id]

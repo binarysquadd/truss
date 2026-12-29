@@ -11,7 +11,7 @@ Truss provides realtime subscriptions using PostgreSQL's LISTEN/NOTIFY mechanism
 2. Truss creates a PostgreSQL trigger on that table
 3. On INSERT, UPDATE, or DELETE, the trigger sends a NOTIFY to a channel
 4. Truss's dedicated LISTEN connection picks up the notification
-5. The event is broadcast to all connected WebSocket clients
+5. The event goes to the console, and to the clients of your organization that subscribed to that table
 
 ## Setup
 
@@ -66,31 +66,51 @@ Returns the listener connection status, active channels, connected WebSocket cli
 
 ## Connecting via WebSocket
 
-Connect to the WebSocket endpoint at `/realtime`:
+Connect to `/realtime` with a `service_role` API key, then say which tables you want. Do this on your
+server:
 
 ```javascript
-const ws = new WebSocket('ws://localhost:8787/realtime');
+import WebSocket from 'ws';
 
-ws.onopen = () => {
-  console.log('Connected to Truss realtime');
-};
+const ws = new WebSocket(`ws://localhost:8787/realtime?apikey=${process.env.TRUSS_SERVICE_KEY}`);
 
-ws.onmessage = (event) => {
-  const data = JSON.parse(event.data);
-  console.log('Event:', data);
-  // {
-  //   schema: "public",
-  //   table: "messages",
-  //   type: "INSERT",
-  //   new: { id: 1, text: "Hello", created_at: "..." },
-  //   ts: "2025-01-15T10:00:00Z"
-  // }
-};
+ws.on('open', () => {
+  ws.send(JSON.stringify({ type: 'subscribe', schema: 'public', table: 'messages' }));
+});
 
-ws.onclose = () => {
-  console.log('Disconnected — will auto-reconnect');
-};
+ws.on('message', (raw) => {
+  const event = JSON.parse(raw);
+  // {"type":"subscribed","schema":"public","table":"messages","channel":"truss_rt_...","events":["INSERT","UPDATE","DELETE"]}
+  // {"type":"INSERT","schema":"public","table":"messages","new":{"id":1,"text":"Hello"},"ts":"2025-01-15T10:00:00Z"}
+  if (event.type === 'error') console.error(event.error);
+});
 ```
+
+With the bundled Docker Compose install, use the dashboard's address, for example
+`ws://localhost:3000/realtime`.
+
+| Message | Fields |
+|---------|--------|
+| `subscribe` | `table`, and optionally `schema` (default `public`) and `events`, for example `["INSERT"]` |
+| `unsubscribe` | `table`, and optionally `schema` |
+| `unsubscribe_all` | None |
+
+The key can also go in an `apikey` header, which keeps it out of the logs of proxies in between.
+
+Realtime must be on for the table first, see above. A connection is closed within 30 seconds after its
+key is revoked.
+
+### Which keys receive changes
+
+| Connection | Table changes | Presence |
+|------------|---------------|----------|
+| Console (signed in) | All tables of your organization that have realtime on | Yes |
+| `service_role` key | Tables it subscribed to, in the key's database | Channels it joined |
+| `anon` key | Refused with `SERVICE_ROLE_REQUIRED` | Channels it joined |
+
+Row-level security is not applied to events, so an `anon` key could otherwise read rows that your
+policies hide. To update a browser, receive events on your server and pass on what each user may see,
+or send a signal and let the browser read the rows again through `/v1/db`, where policies apply.
 
 ### Event format
 
@@ -135,28 +155,17 @@ Under the hood, Truss creates a PostgreSQL trigger function for each subscriptio
 1. **Trigger creation**: when you subscribe to `public.messages`, Truss adds a trigger to the table. It fires `AFTER INSERT OR UPDATE OR DELETE`. Its name is `truss_rt_` followed by a hash of the organization, schema and table.
 2. **NOTIFY payload**: the trigger function builds the JSON event and calls `pg_notify` on a channel with that name. If this fails, Postgres logs a warning and your write still succeeds.
 3. **LISTEN connection** — a dedicated `pg.Client` (separate from the connection pool) runs `LISTEN` on that channel. This connection is long-lived and auto-reconnects on failure.
-4. **Broadcast** — when a notification arrives, Truss deserializes the JSON and sends it to the connected WebSocket clients of the organization that subscribed.
+4. **Broadcast**: when a notification arrives, Truss deserializes the JSON and sends it to the console and to the clients of that organization that subscribed to the table.
 
-## Subscription Filters
+## Choosing events
 
-By default, a subscription receives all INSERT, UPDATE, and DELETE events for the subscribed table. You can filter events by type when consuming them on the client side:
+Name the events you want when you subscribe:
 
 ```javascript
-ws.onmessage = (event) => {
-  const data = JSON.parse(event.data);
-
-  // Only process INSERT events
-  if (data.type !== 'INSERT') return;
-
-  // Only process events for a specific table
-  if (data.table !== 'messages') return;
-
-  // Process the event
-  handleNewMessage(data.new);
-};
+ws.send(JSON.stringify({ type: 'subscribe', table: 'messages', events: ['INSERT'] }));
 ```
 
-Server-side filtering (subscribing to only specific event types) is planned for a future release. Currently, all three event types are sent for every subscription, and filtering happens on the client.
+Conditions on columns are not supported. Filter the events in your code.
 
 ## Event Log Browsing
 
@@ -184,78 +193,45 @@ The **Realtime** panel in the dashboard shows a live-updating event log. Events 
 
 ## Connecting from Client Applications
 
-### Browser (vanilla JavaScript)
+### Passing changes on to browsers
+
+This server holds the key and sends each browser only a signal. The browser then reads the rows through
+`/v1/db`, where row-level security applies.
 
 ```javascript
-const ws = new WebSocket('ws://localhost:8787/realtime');
+import WebSocket, { WebSocketServer } from 'ws';
 
-ws.onopen = () => console.log('Connected');
+const browsers = new WebSocketServer({ port: 4000 });
 
-ws.onmessage = (event) => {
-  const data = JSON.parse(event.data);
-  console.log(`${data.type} on ${data.table}:`, data.new);
-};
-
-// Reconnect on close
-ws.onclose = () => {
-  setTimeout(() => {
-    // Re-create the WebSocket connection
-  }, 1000);
-};
-```
-
-### React hook
-
-```javascript
-import { useEffect, useState, useRef } from 'react';
-
-function useRealtime(table) {
-  const [events, setEvents] = useState([]);
-  const wsRef = useRef(null);
-
-  useEffect(() => {
-    const ws = new WebSocket('ws://localhost:8787/realtime');
-    wsRef.current = ws;
-
-    ws.onmessage = (event) => {
-      const data = JSON.parse(event.data);
-      if (data.table === table) {
-        setEvents((prev) => [data, ...prev].slice(0, 100));
-      }
-    };
-
-    return () => ws.close();
-  }, [table]);
-
-  return events;
+function connect() {
+  const truss = new WebSocket(`ws://localhost:8787/realtime?apikey=${process.env.TRUSS_SERVICE_KEY}`);
+  truss.on('open', () => truss.send(JSON.stringify({ type: 'subscribe', table: 'messages' })));
+  truss.on('message', (raw) => {
+    const { type, table } = JSON.parse(raw);
+    if (!['INSERT', 'UPDATE', 'DELETE'].includes(type)) return;
+    for (const browser of browsers.clients) browser.send(JSON.stringify({ changed: table }));
+  });
+  truss.on('error', () => {});
+  truss.on('close', () => setTimeout(connect, 2000));
 }
-```
-
-### Node.js (server-side)
-
-```javascript
-import WebSocket from 'ws';
-
-const ws = new WebSocket('ws://localhost:8787/realtime');
-
-ws.on('message', (raw) => {
-  const event = JSON.parse(raw.toString());
-  console.log(event);
-});
+connect();
 ```
 
 ### Python
 
 ```python
 import asyncio
-import websockets
 import json
+import os
+import websockets
 
 async def listen():
-    async with websockets.connect("ws://localhost:8787/realtime") as ws:
+    url = f"ws://localhost:8787/realtime?apikey={os.environ['TRUSS_SERVICE_KEY']}"
+    async with websockets.connect(url) as ws:
+        await ws.send(json.dumps({"type": "subscribe", "table": "messages"}))
         async for message in ws:
             event = json.loads(message)
-            print(f"{event['type']} on {event['table']}: {event.get('new')}")
+            print(event["type"], event.get("table"), event.get("new"))
 
 asyncio.run(listen())
 ```

@@ -19,6 +19,9 @@ export const REALTIME_LOG_MAX = 200;
 // Maps channel name → tenant_id (null when it has none). A channel missing here is never broadcast.
 export const channelTenantMap = new Map();
 
+// Maps channel name → the database its table is in (null = the main one).
+export const channelSource = new Map();
+
 // ─── Presence state ───
 // presenceMap: presenceKey → Map<userId, { meta, joinedAt, lastSeen, _conns: Set<ws> }>
 export const presenceMap = new Map();
@@ -111,8 +114,75 @@ export function realtimeBroadcast(event, tenantId) {
     if (ws.readyState !== 1) continue;
     // Only matching clients (null matches null for admin/dev); undefined matches nobody.
     if (tenantId === undefined || ws.tenantId !== tenantId) continue;
+    if (ws._apiKey && !keyMayReceive(ws, event)) continue;
     ws.send(msg);
   }
+}
+
+// ─── Connections opened with an API key ───
+// The console sees everything in its organization. A key sees what it subscribed to, and only a service_role
+// key sees rows: events do not pass row-level security, so a public key could read what a policy hides.
+
+const isPresence = (event) => event.type === "presence_update";
+
+function keyMayReceive(ws, event) {
+  if (isPresence(event)) return Boolean(ws._presenceChannels?.has(event.channel));
+  if (!mayReadChannel(ws, event.channel) || !ws._channels?.has(event.channel)) return false;
+  return ws._channels.get(event.channel).includes(event.type);
+}
+
+const mayReadChannel = (ws, channel) =>
+  ws._apiKey.keyType === "service_role"
+  && ws.tenantId != null
+  && channelTenantMap.get(channel) === ws.tenantId
+  && channelSource.has(channel)
+  && channelSource.get(channel) === ws._keyDbName;
+
+/** Channels to announce to a new connection. */
+export function clientChannels(ws) {
+  const channels = tenantChannels(ws.tenantId);
+  return ws._apiKey ? channels.filter((channel) => mayReadChannel(ws, channel)) : channels;
+}
+
+const ROW_EVENTS = ["INSERT", "UPDATE", "DELETE"];
+const reply = (ws, message) => { if (ws.readyState === 1) ws.send(JSON.stringify(message)); };
+
+/** Answers {type: "subscribe", schema, table, events}. */
+export function subscribeClient(ws, { schema = "public", table, events = ["*"], filter }) {
+  const refuse = (error, code) => reply(ws, { type: "error", code, error, schema, table });
+  if (typeof table !== "string" || !table || typeof schema !== "string") return refuse("table is required.", "INVALID_SUBSCRIPTION");
+  if (filter !== undefined) return refuse("filter is not supported. Filter the events in your code.", "INVALID_SUBSCRIPTION");
+  const wanted = Array.isArray(events) && events.includes("*") ? ROW_EVENTS : events;
+  if (!Array.isArray(wanted) || !wanted.length || !wanted.every((e) => ROW_EVENTS.includes(e))) {
+    return refuse("events must list INSERT, UPDATE, DELETE or *.", "INVALID_SUBSCRIPTION");
+  }
+  if (ws._apiKey && ws._apiKey.keyType !== "service_role") {
+    return refuse("Table changes need a service_role key, because row-level security is not applied to them. Connect from your server and pass on what each user may see.", "SERVICE_ROLE_REQUIRED");
+  }
+  const channel = realtimeChannelName(schema, table, ws.tenantId);
+  if (!clientChannels(ws).includes(channel)) {
+    return refuse("Realtime is not on for this table. Turn it on under Realtime in the console.", "NOT_ENABLED");
+  }
+  ws._channels ??= new Map();
+  ws._channels.set(channel, wanted);
+  reply(ws, { type: "subscribed", schema, table, channel, events: wanted });
+}
+
+/** Answers {type: "unsubscribe", schema, table}. */
+export function unsubscribeClient(ws, { schema = "public", table }) {
+  ws._channels?.delete(realtimeChannelName(schema, table, ws.tenantId));
+  reply(ws, { type: "unsubscribed", schema, table });
+}
+
+/** A revoked key must stop receiving rows, also when it was revoked by another API process. */
+export async function closeRevokedKeyClients(pool = getPool()) {
+  const keyClients = [...realtimeClients].filter((ws) => ws._apiKey);
+  if (!keyClients.length || !pool) return;
+  const { rows } = await pool.query(
+    `SELECT id FROM truss_internal.api_keys WHERE id::text = ANY($1) AND NOT revoked`, [keyClients.map((ws) => String(ws._apiKey.id))]
+  );
+  const valid = new Set(rows.map((r) => r.id));
+  for (const ws of keyClients) if (!valid.has(ws._apiKey.id)) ws.close(1008, "API key revoked");
 }
 
 // ─── Realtime triggers ───
@@ -381,6 +451,7 @@ export async function subscribeTable({ schema, table, tenantId = null, dbName = 
   );
   const channel = realtimeChannelName(schema, table, tenantId);
   channelTenantMap.set(channel, tenantId);
+  channelSource.set(channel, dbName);
   await listenOn(dbName, channel);
   return channel;
 }
@@ -395,6 +466,7 @@ export async function unsubscribeTable({ schema, table, tenantId = null }) {
   await dropRealtimeTrigger(schema, table, tenantId, dbName);
   const channel = realtimeChannelName(schema, table, tenantId);
   channelTenantMap.delete(channel);
+  channelSource.delete(channel);
   await unlistenOn(dbName, channel);
 }
 
@@ -419,6 +491,7 @@ export async function followMovedTables(dbName) {
     const channel = realtimeChannelName(row.schema_name, row.table_name, row.tenant_id);
     await unlistenOn(null, channel);
     channelTenantMap.set(channel, row.tenant_id);
+    channelSource.set(channel, dbName);
     await listenOn(dbName, channel);
   }
   const { rows: webhooks } = await pool.query(`UPDATE truss_internal.webhooks SET db_name = $1 WHERE db_name IS NULL RETURNING *`, [dbName]);
@@ -481,6 +554,7 @@ export async function bootstrapRealtimeListener() {
       try { await createRealtimeTrigger(row.schema_name, row.table_name, row.tenant_id, row.db_name); }
       catch (err) { log.warn({ schema: row.schema_name, table: row.table_name, err: err.message }, "realtime trigger not restored"); }
       channelTenantMap.set(channel, row.tenant_id);
+      channelSource.set(channel, row.db_name);
       await listenOn(row.db_name, channel);
     }
     const { rows: webhooks } = await pool.query(`SELECT * FROM truss_internal.webhooks WHERE active = true`);

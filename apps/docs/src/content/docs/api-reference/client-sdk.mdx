@@ -167,24 +167,25 @@ await fetch(url, {
 
 ## Realtime (WebSocket)
 
+Table changes need a `service_role` key, so connect from your server. See
+[Realtime](../../guides/realtime/#which-keys-receive-changes) for how to pass them on to browsers.
+
 ```typescript
-function connectRealtime(url = 'ws://localhost:8787/realtime') {
+import WebSocket from 'ws';
+
+function connectRealtime(url = `ws://localhost:8787/realtime?apikey=${process.env.TRUSS_SERVICE_KEY}`) {
   const ws = new WebSocket(url);
 
-  ws.onmessage = (event) => {
-    const data = JSON.parse(event.data);
+  ws.on('open', () => ws.send(JSON.stringify({ type: 'subscribe', table: 'users' })));
+  ws.on('message', (raw) => {
+    const data = JSON.parse(raw.toString());
     console.log(`${data.type} on ${data.table}:`, data.new);
-  };
-
-  ws.onclose = () => {
-    // Auto-reconnect after 2 seconds
-    setTimeout(() => connectRealtime(url), 2000);
-  };
-
-  return ws;
+  });
+  ws.on('error', () => {});
+  ws.on('close', () => setTimeout(() => connectRealtime(url), 2000));
 }
 
-const ws = connectRealtime();
+connectRealtime();
 ```
 
 ## Using with popular frameworks

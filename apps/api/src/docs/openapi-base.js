@@ -704,7 +704,7 @@ export const openApiBase = {
       get: {
         tags: ["Realtime"],
         summary: "Realtime engine status",
-        description: "Get the current state of the realtime engine including listener status, connected WebSocket clients, active channels, subscriptions, and webhook triggers.",
+        description: "Get the current state of the realtime engine including listener status, connected WebSocket clients, active channels, subscriptions, and webhook triggers. To receive table changes, open a WebSocket to `/realtime?apikey=...` with a service_role key and send `{\"type\":\"subscribe\",\"table\":\"...\"}`.",
         security: svcRole,
         responses: {
           200: {

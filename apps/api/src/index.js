@@ -18,7 +18,7 @@ import logger from "./lib/logger.js";
 import { API_PORT, getActiveDatabaseUrl, getPool, consumptionMetrics } from "./lib/state.js";
 import { maskConnectionString } from "./lib/helpers.js";
 import { ensureInternalSchema } from "./lib/internal.js";
-import { realtimeClients, tenantChannels, bootstrapRealtimeListener, presenceJoin, presenceLeave, presenceDisconnect, presenceHeartbeat } from "./lib/realtime.js";
+import { realtimeClients, clientChannels, subscribeClient, unsubscribeClient, closeRevokedKeyClients, bootstrapRealtimeListener, presenceJoin, presenceLeave, presenceDisconnect, presenceHeartbeat } from "./lib/realtime.js";
 import { sessionMiddleware, verifySession, resolveOrg, resolveEnvironment, resolveTenantPool } from "./lib/session.js";
 import { bootstrapAdmin } from "./lib/bootstrap-admin.js";
 import { csrfMiddleware } from "./lib/csrf.js";
@@ -26,7 +26,7 @@ import { resolveApiKey } from "./lib/api-keys.js";
 import { requestLogger, globalErrorHandler, cleanupOldLogs } from "./lib/observability.js";
 import { metricsMiddleware, metricsHandler } from "./lib/metrics.js";
 import { seedDevTenants } from "./lib/dev-tenants.js";
-import { setupTenantRls } from "./lib/tenant-db.js";
+import { ensureTenantDatabase, setupTenantRls } from "./lib/tenant-db.js";
 import swaggerUi from "swagger-ui-express";
 import { openApiBase } from "./docs/openapi-base.js";
 import { clientIp, createRateLimits, trustedProxyHops } from "./lib/rate-limits.js";
@@ -603,19 +603,21 @@ httpServer.on("upgrade", async (req, socket, head) => {
   }
 
   try {
-    // Check for API key in query string
+    // Check for API key in the apikey header or query string
     // NOTE: API keys in query strings may appear in server access logs and proxy logs.
     // This is a known limitation of the WebSocket protocol — the browser upgrade request
     // does not support custom headers, so query params are the only option for client-side WS auth.
     const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
-    const apiKeyParam = url.searchParams.get("apikey");
+    const apiKeyParam = req.headers.apikey || url.searchParams.get("apikey");
     if (apiKeyParam) {
       const key = await resolveApiKey(apiKeyParam);
-      if (key) {
+      if (key?.tenantId) {
+        const keyDbName = await ensureTenantDatabase(key.dataTenantId);
         wss.handleUpgrade(req, socket, head, (ws) => {
           ws._authMode = "apikey";
           ws._apiKey = key;
-          ws.tenantId = key.tenant_id || null;
+          ws._keyDbName = keyDbName || null;
+          ws.tenantId = key.tenantId;
           trackWsIp(ws);
           wss.emit("connection", ws, req);
         });
@@ -662,12 +664,21 @@ httpServer.on("upgrade", async (req, socket, head) => {
 
 wss.on("connection", (ws) => {
   realtimeClients.add(ws);
-  ws.send(JSON.stringify({ type: "connected", channels: tenantChannels(ws.tenantId), ts: new Date().toISOString() }));
+  ws.send(JSON.stringify({ type: "connected", channels: clientChannels(ws), ts: new Date().toISOString() }));
 
   ws.on("message", (raw) => {
     try {
       const msg = JSON.parse(raw);
       switch (msg.type) {
+        case "subscribe":
+          subscribeClient(ws, msg);
+          break;
+        case "unsubscribe":
+          unsubscribeClient(ws, msg);
+          break;
+        case "unsubscribe_all":
+          ws._channels?.clear();
+          break;
         case "presence_join":
           if (msg.channel && msg.user_id)
             presenceJoin(ws, String(msg.channel).slice(0, 128), String(msg.user_id).slice(0, 128), msg.meta || {});
@@ -728,6 +739,7 @@ ensureInternalSchema().then(async () => {
     // First-boot default admin (no-op if any identity already exists)
     bootstrapAdmin();
     startBackupScheduler();
+    setInterval(() => closeRevokedKeyClients().catch((err) => logger.warn({ err: err.message }, "could not check realtime keys")), 30_000).unref();
     // Clean up old logs daily (24h interval)
     cleanupOldLogs();
     setInterval(cleanupOldLogs, 24 * 60 * 60 * 1000);

@@ -32,7 +32,7 @@ export function renderRealtimeMain(s: any): React.JSX.Element | null {
 
   if (realtimeView === "developer") {
     const baseUrl = s.apiBaseUrl || "http://localhost:8787";
-    const wsUrl = baseUrl.replace(/^http/, "ws") + "/api/realtime";
+    const wsUrl = baseUrl.replace(/^http/, "ws") + "/realtime?apikey=YOUR_SERVICE_ROLE_KEY";
     return (
       <div className="space-y-4" style={{ maxWidth: 1200 }}>
         <DeveloperSDK

@@ -166,7 +166,10 @@ curl -X POST http://localhost:8787/api/realtime/subscribe \
 Then connect a WebSocket client to receive events when Drizzle writes to the table:
 
 ```typescript
-const ws = new WebSocket('ws://your-truss-host:8787/realtime');
+// On your server: table changes need a service_role key
+const ws = new WebSocket(`ws://your-truss-host:8787/realtime?apikey=${process.env.TRUSS_SERVICE_KEY}`);
+
+ws.onopen = () => ws.send(JSON.stringify({ type: 'subscribe', table: 'todos' }));
 
 ws.onmessage = (event) => {
   const data = JSON.parse(event.data);
@@ -180,7 +183,7 @@ await db.insert(todos).values({ title: 'New task' });
 // WebSocket receives: { type: "INSERT", schema: "public", table: "todos", new: { ... }, ts: "..." }
 ```
 
-This pattern works well for React apps: use Drizzle on the server for mutations, and a WebSocket hook on the client for live updates.
+This pattern works well for React apps: use Drizzle on the server for mutations, and [pass changes on to the browser](./realtime/#passing-changes-on-to-browsers) from your server.
 
 ---
 
