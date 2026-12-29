@@ -147,6 +147,7 @@ TRUSS_PORT=$port
 TRUSS_OAUTH_PORT=$((port + 1))
 TRUSS_MCP_PORT=$((port + 2))
 ENV
+  cp "$work/$u/.env.selfhosted" "$work/old.env"
   dc "$u" up -d >"$work/$u.up.log" 2>&1 || { tail -20 "$work/$u.up.log"; exit 1; }
   password=""
   for _ in $(seq 60); do
@@ -190,7 +191,18 @@ ENV
   [ -z "$worse" ] && ok "everything that worked in $FROM works again" || bad "worked in $FROM before the upgrade, and not after going back: $worse"
   inspect "$u" "$back"
 
-  say "upgrade again, and stop the API halfway"
+  say "upgrade with the documented second way: run install.sh again"
+  cp "$work/old.env" "$work/$u/.env.selfhosted"
+  install "$u" "$port"
+  cmp -s "$work/old.env" "$work/$u/.env.selfhosted" && ok "the env file is unchanged" || bad "the env file was changed"
+  grep "AI agents" "$work/$u.install.log" | grep -q "http" && bad "the installer offers agents an address, but this install has no MCP server" || ok "the installer does not offer an address without an MCP server"
+  dc "$u" stop truss-mcp >/dev/null 2>&1
+  drive "$u" "$port" check ADMIN_PASSWORD="$password" SIGNUP=open AGENTS=no-server
+
+  say "back to $FROM, then upgrade again and stop the API halfway"
+  cp "$work/old-compose.yml" "$work/$u/docker-compose.selfhosted.yml"
+  dc "$u" up -d >/dev/null 2>&1
+  printf 'COMPOSE_PROFILES=mcp\nTRUSS_ALLOW_SIGNUP=false\n' >>"$work/$u/.env.selfhosted"
   again="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   cp "$work/new-compose.yml" "$work/$u/docker-compose.selfhosted.yml"
   dc "$u" up -d >/dev/null 2>&1 &

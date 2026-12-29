@@ -105,12 +105,16 @@ else
 Your accounts and passwords are unchanged."
 fi
 
+# Installs from before the MCP server was on by default do not have it.
+if grep -q '^COMPOSE_PROFILES=.*mcp' "$ENVFILE"; then AGENTS="${URL:-http://localhost:3000}/mcp"
+else AGENTS="off. Add COMPOSE_PROFILES=mcp to $DIR/$ENVFILE and run this again to turn it on"; fi
+
 cat <<EOF
 
 Truss is starting. Give it a minute to migrate and become healthy.
 
   Dashboard:  ${URL:-http://localhost:3000}
-  AI agents:  ${URL:-http://localhost:3000}/mcp
+  AI agents:  $AGENTS
 $LOGIN
 
 Stop with:  (cd $DIR && $DC -f $COMPOSE --env-file $ENVFILE down)
