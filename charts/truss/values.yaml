@@ -51,6 +51,8 @@ secrets:
   kratosCipherSecret: ""
   hydraSystemSecret: ""
   valkeyPassword: ""
+  # First password of the admin account. Used once, on the first start.
+  bootstrapAdminPassword: ""
 
 # Mail server for password recovery, invitations and notices. An empty host means no email is sent.
 # Port 465 uses TLS and other ports STARTTLS. Set startTls to false only for a private server without TLS.
@@ -94,8 +96,9 @@ corsAllowedOrigins: "http://localhost:3000"
 adminIdentityIds: ""
 
 # First-boot default admin: seeded only if no account exists yet, so you can log in
-# right after install. The password is generated + printed to the API logs on first
-# boot (`kubectl -n truss logs deploy/truss-api`) — change it after first login.
+# right after install. Its password is generated into the truss-secrets Secret. Read it with:
+#   kubectl -n truss get secret truss-secrets -o jsonpath='{.data.bootstrap-admin-password}' | base64 -d
+# Change it after first login.
 bootstrapAdminEmail: "admin@truss.local"
 
 # Whether anyone who can reach the console may create an account, with their own database.

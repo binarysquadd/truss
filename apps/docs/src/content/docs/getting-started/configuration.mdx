@@ -56,7 +56,7 @@ Required for user authentication. Without these, the dashboard runs in dev mode 
 | `TRUSS_ALLOW_SIGNUP` | Let anyone who can reach the console create an account. See [Sign-up](#sign-up) | `true` |
 | `TRUSS_BOOTSTRAP_ADMIN` | Seed a default admin on first boot (set `false` to disable) | `true` |
 | `TRUSS_BOOTSTRAP_ADMIN_EMAIL` | Email for the seeded first-boot admin | `admin@truss.local` |
-| `TRUSS_BOOTSTRAP_ADMIN_PASSWORD` | Password for the seeded admin (blank = a random one is generated and printed to the API logs) | (none; blank → a random password is generated and logged) |
+| `TRUSS_BOOTSTRAP_ADMIN_PASSWORD` | Password for the seeded admin. When empty, a random one is written to `backups/initial-admin-password` in the API container | (none) |
 | `TRUSS_DEMO_MODE` | **Cloud only** — not read by the open-source API. Anonymous read-only demo access is a Truss Cloud feature; setting this on a self-hosted install has no effect. | `false` |
 
 ### Sign-up
@@ -84,19 +84,23 @@ This only ever runs when no identity exists yet, so it never overwrites real use
 
 - **Email:** `admin@truss.local` (override with `TRUSS_BOOTSTRAP_ADMIN_EMAIL`).
 - **Password:** if you set `TRUSS_BOOTSTRAP_ADMIN_PASSWORD`, that value is used. If you
-  leave it blank, a random password is generated and printed once to the API logs:
+  leave it blank, a random one is written to a file that only the API can read. It is never logged.
+  `install.sh` and the Helm chart generate one for you:
 
   ```bash
-  # Docker Compose
-  docker compose logs truss-api | grep "Default admin"
-  # Kubernetes / Helm
-  kubectl -n truss logs deploy/truss-api | grep "Default admin"
+  # Installed with install.sh: it was shown at the end, and is in the env file
+  grep ADMIN_PASSWORD truss/.env.selfhosted
+  # Compose, without a password in the env file
+  docker compose -f docker-compose.selfhosted.yml --env-file .env.selfhosted exec truss-api cat backups/initial-admin-password
+  # Helm
+  kubectl -n truss get secret truss-secrets -o jsonpath='{.data.bootstrap-admin-password}' | base64 -d
   ```
 
 The seeded account has full admin rights. **Change the password right after your first
 login** in the dashboard under **Settings → Account → Change Password** (which runs the
 Ory Kratos self-service settings flow). To opt out of seeding entirely, set
-`TRUSS_BOOTSTRAP_ADMIN=false` and create your first user via the normal registration screen.
+`TRUSS_BOOTSTRAP_ADMIN=false` and create your first user via the normal registration screen, which
+needs `TRUSS_ALLOW_SIGNUP=true` until you have.
 
 ## Authorization (Ory Keto)
 

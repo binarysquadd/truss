@@ -71,17 +71,24 @@ EOF
 
 ## Your first sign-in
 
-On first start Truss creates one admin, `admin@truss.local`, and prints a random password once in
-the API logs:
+On first start Truss creates one admin, `admin@truss.local`. To read its password:
 
 ```bash
-docker compose -f docker-compose.selfhosted.yml logs truss-api | grep "Default admin"   # Compose
-kubectl -n truss logs deploy/truss-api | grep "Default admin"                            # Helm
+# Installed with install.sh: it was shown at the end, and is in the env file
+grep ADMIN_PASSWORD truss/.env.selfhosted
+# Compose, without a password in the env file
+docker compose -f docker-compose.selfhosted.yml --env-file .env.selfhosted exec truss-api cat backups/initial-admin-password
+# Helm
+kubectl -n truss get secret truss-secrets -o jsonpath='{.data.bootstrap-admin-password}' | base64 -d
 ```
 
+With the operator, set `TRUSS_BOOTSTRAP_ADMIN_PASSWORD` from a Secret under
+`podTemplate.spec.containers[].env`, for the container `api`, before the first start.
+
 Change it under **Settings → Account**. To choose the password yourself, set
-`TRUSS_BOOTSTRAP_ADMIN_PASSWORD` before the first start. To skip the admin and register the first
-person yourself, set `TRUSS_BOOTSTRAP_ADMIN=false`.
+`TRUSS_BOOTSTRAP_ADMIN_PASSWORD` (`secrets.bootstrapAdminPassword` in Helm) before the first start. To
+skip the admin and register the first person yourself, set `TRUSS_BOOTSTRAP_ADMIN=false`, and leave
+sign-up on until you have.
 
 ## Monitoring (optional)
 

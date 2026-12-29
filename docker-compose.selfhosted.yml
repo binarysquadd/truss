@@ -548,7 +548,7 @@ services:
       # backups, authz rules). Register first, copy your ID from the Authentication panel.
       TRUSS_ADMIN_IDENTITY_IDS: "${TRUSS_ADMIN_IDENTITY_IDS:-}"
       # First-boot default admin (seeded only if no identity exists yet). If the
-      # password is left empty a random one is generated + printed to the API logs.
+      # password is left empty a random one is written to backups/initial-admin-password.
       TRUSS_BOOTSTRAP_ADMIN: "${TRUSS_BOOTSTRAP_ADMIN:-true}"
       TRUSS_BOOTSTRAP_ADMIN_EMAIL: "${TRUSS_BOOTSTRAP_ADMIN_EMAIL:-admin@truss.local}"
       TRUSS_BOOTSTRAP_ADMIN_PASSWORD: "${TRUSS_BOOTSTRAP_ADMIN_PASSWORD:-}"

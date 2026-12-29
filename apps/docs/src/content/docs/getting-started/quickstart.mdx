@@ -64,10 +64,16 @@ On first boot Truss seeds a default admin (the way Grafana and Argo CD do) so yo
 right away:
 
 - **Email:** `admin@truss.local`
-- **Password:** printed once to the API logs —
+- **Password:** shown at the end of the install, and saved in the env file:
 
   ```bash
-  docker compose -f docker-compose.selfhosted.yml logs truss-api | grep "Default admin"
+  grep ADMIN_PASSWORD truss/.env.selfhosted
+  ```
+
+  In a manual install without `TRUSS_BOOTSTRAP_ADMIN_PASSWORD`, a random one is in a file:
+
+  ```bash
+  docker compose -f docker-compose.selfhosted.yml --env-file .env.selfhosted exec truss-api cat backups/initial-admin-password
   ```
 
 Change it immediately under **Settings → Account → Change Password**.

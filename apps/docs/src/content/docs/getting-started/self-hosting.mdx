@@ -146,15 +146,22 @@ is empty, so it never overwrites real users.
 
 - **Email:** `admin@truss.local` (override with `TRUSS_BOOTSTRAP_ADMIN_EMAIL`).
 - **Password:** set `TRUSS_BOOTSTRAP_ADMIN_PASSWORD` for a known value, or leave it blank and
-  a random one is printed once to the API logs:
+  a random one is generated. To read it:
 
   ```bash
-  docker compose -f docker-compose.selfhosted.yml logs truss-api | grep "Default admin"   # Compose
-  kubectl -n truss logs deploy/truss-api | grep "Default admin"                            # Kubernetes
+  # Installed with install.sh: it was shown at the end, and is in the env file
+  grep ADMIN_PASSWORD truss/.env.selfhosted
+  # Compose, without a password in the env file
+  docker compose -f docker-compose.selfhosted.yml --env-file .env.selfhosted exec truss-api cat backups/initial-admin-password
+  # Helm
+  kubectl -n truss get secret truss-secrets -o jsonpath='{.data.bootstrap-admin-password}' | base64 -d
   ```
 
+  With the operator, set it from a Secret under `podTemplate.spec.containers[].env` for the
+  container `api`.
+
 Change it right after logging in under **Settings → Account → Change Password**. To opt out
-entirely, set `TRUSS_BOOTSTRAP_ADMIN=false` and register the first user yourself.
+entirely, set `TRUSS_BOOTSTRAP_ADMIN=false` and register the first user yourself, with sign-up still on.
 
 See [Configuration](../configuration/) for the full list of environment variables.
 
