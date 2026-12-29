@@ -65,4 +65,16 @@ describe("Auth-required login path", { skip: !process.env.TEST_AUTH_MODE ? "set 
     assert.equal(res.status, 200, `flush status (${JSON.stringify(res.data).slice(0, 120)})`);
     assert.equal(res.data.ok, true, "flush ok");
   });
+
+  it("someone who is not an admin cannot flush the cache", async () => {
+    jar.clear();
+    const flow = await jfetch("/api/auth/register");
+    const res = await jfetch("/api/auth/register", {
+      method: "POST",
+      json: { flowId: flow.data.id, method: "password", traits: { email: `member-${Date.now()}@acme.test` }, password: "A-long-test-pass-83" },
+    });
+    assert.equal(res.status, 200, `sign-up status (${JSON.stringify(res.data).slice(0, 120)})`);
+    assert.equal((await jfetch("/api/auth/session")).data.tenant.isAdmin, false);
+    assert.equal((await jfetch("/api/cache/flush", { method: "POST" })).status, 403);
+  });
 });

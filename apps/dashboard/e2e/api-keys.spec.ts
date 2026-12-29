@@ -82,7 +82,7 @@ test.describe.serial("API Keys", () => {
     expect(res.status, "missing CSRF should be rejected with 403").toBe(403);
   });
 
-  test("Revoked key no longer in list", async ({ page }) => {
+  test("Revoked key is listed as revoked", async ({ page }) => {
     test.skip(!createdKeyId, "No key id from create step — skipping verification");
 
     await loadDashboard(page);
@@ -90,16 +90,7 @@ test.describe.serial("API Keys", () => {
     expect(res.status, "should not be 403 (forbidden)").not.toBe(403);
     expect(res.status, "should not be 401 (unauthorized)").not.toBe(401);
 
-    if (res.status === 200) {
-      const keys = (Array.isArray(res.body) ? res.body : (res.body as Record<string, unknown>)?.keys) as
-        | Array<Record<string, unknown>>
-        | undefined;
-      if (keys) {
-        const found = keys.some(
-          (k) => k.label === keyName || k.id === createdKeyId,
-        );
-        expect(found, `key "${keyName}" should NOT appear after revocation`).toBe(false);
-      }
-    }
+    const { keys } = res.body as { keys: { id: string; revoked: boolean }[] };
+    expect(keys.find((k) => k.id === createdKeyId)?.revoked).toBe(true);
   });
 });

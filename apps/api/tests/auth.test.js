@@ -64,13 +64,10 @@ describe("Authentication — Demo Access", () => {
     assertStatus(res, 200, "demo flag access");
   });
 
-  it("Demo user cannot create projects (or dev mode allows)", async () => {
-    const res = await demoApi("/api/projects/provision", {
-      method: "POST",
-      json: { name: "smoke-test-project" },
-    });
-    // 403 in demo mode, 200 in dev mode (admin bypass)
-    assert(res.status === 403 || res.status === 200, `Expected 403 (demo) or 200 (dev), got ${res.status}`);
+  it("an install holds one project, so a second one is refused", async () => {
+    const create = (name) => api("/api/projects/provision", { method: "POST", json: { name } });
+    await create("smoke-test-project");
+    assertStatus(await create("smoke-test-project-2"), 402, "second project");
   });
 
 });
