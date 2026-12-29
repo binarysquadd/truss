@@ -1,6 +1,6 @@
 import express from "express";
 import { getPool, getCustomerPool } from "../lib/state.js";
-import { ensureInternalSchema } from "../lib/internal.js";
+import { ensureInternalSchema, writeAuditLog } from "../lib/internal.js";
 import {
   realtimeClients,
   realtimeConnected,
@@ -67,12 +67,7 @@ router.post("/api/realtime/subscribe", async (req, res) => {
 
     const channel = await subscribeTable({ schema, table, tenantId, dbName: req.tenantDbName || null });
 
-    // Audit
-    try {
-      await pool.query(`INSERT INTO truss_internal.audit_logs (action, actor, resource, meta, tenant_id) VALUES ($1,$2,$3,$4,$5)`,
-        ["realtime.subscribe", "admin", `${schema}.${table}`, JSON.stringify({ schema, table }), tenantId]
-      );
-    } catch { /* */ }
+    await writeAuditLog("dashboard", "realtime.subscribe", "table", `${schema}.${table}`, { schema, table }, tenantId);
 
     log.info({ schema, table, channel }, "realtime subscription created");
     trackFeature(req.tenant?.id || null, "realtime", "subscribe");
@@ -94,12 +89,7 @@ router.delete("/api/realtime/subscribe", async (req, res) => {
   try {
     await unsubscribeTable({ schema: String(schema), table: String(table), tenantId });
 
-    // Audit
-    try {
-      await pool.query(`INSERT INTO truss_internal.audit_logs (action, actor, resource, meta, tenant_id) VALUES ($1,$2,$3,$4,$5)`,
-        ["realtime.unsubscribe", "admin", `${schema}.${table}`, JSON.stringify({ schema, table }), tenantId]
-      );
-    } catch { /* */ }
+    await writeAuditLog("dashboard", "realtime.unsubscribe", "table", `${schema}.${table}`, { schema, table }, tenantId);
 
     log.info({ schema, table }, "realtime subscription removed");
     return res.json({ ok: true });

@@ -1,5 +1,6 @@
 import express from "express";
 import { KETO_READ_URL, KETO_WRITE_URL, KETO_ADMIN_TOKEN, getPool } from "../lib/state.js";
+import { writeAuditLog } from "../lib/internal.js";
 import { adminMiddleware } from "../lib/session.js";
 import { fetchWithTimeout } from "../lib/helpers.js";
 import logger from "../lib/logger.js";
@@ -151,14 +152,6 @@ router.post("/api/keto/check", async (req, res) => {
       body: JSON.stringify(body),
     });
     const data = await r.json();
-    // Audit log the permission check
-    try {
-      const original = req.body;
-      await getPool().query(
-        `INSERT INTO truss_internal.audit_logs (action, actor, resource, meta) VALUES ($1, $2, $3, $4)`,
-        ["keto.permission.check", req.tenant?.id || "unknown", `${original.namespace}:${original.object}#${original.relation}`, JSON.stringify({ subject_id: original.subject_id, subject_set: original.subject_set, allowed: data.allowed ?? false })]
-      );
-    } catch { /* best-effort */ }
     return res.json(data);
   } catch (e) {
     return res.status(502).json({ error: e instanceof Error ? e.message : "Keto unreachable" });
@@ -240,15 +233,7 @@ router.put("/api/keto/relation-tuples", adminMiddleware, async (req, res) => {
       body: JSON.stringify(body),
     });
     const data = await r.json();
-    // Audit log
-    try {
-      const pool = getPool();
-      await pool.query(
-        `INSERT INTO truss_internal.audit_logs (action, actor, resource, meta)
-         VALUES ($1, $2, $3, $4)`,
-        ["keto.tuple.create", req.tenant.id, `${req.body.namespace}:${req.body.object}#${req.body.relation}`, JSON.stringify(req.body)]
-      );
-    } catch { /* best-effort audit */ }
+    if (r.ok) await writeAuditLog("dashboard", "keto.tuple.create", "permission", `${req.body.namespace}:${req.body.object}#${req.body.relation}`, req.body, req.tenant.id);
     log.info({ namespace: req.body.namespace, object: req.body.object, relation: req.body.relation }, "tuple created");
     trackFeature(req.tenant?.id || null, "keto", "tuple.create");
     return res.status(r.status).json(stripTupleNamespaces(data, prefix));
@@ -278,15 +263,7 @@ router.delete("/api/keto/relation-tuples", adminMiddleware, async (req, res) => 
       method: "DELETE",
       headers: { Authorization: `Bearer ${KETO_ADMIN_TOKEN}` },
     });
-    // Audit log
-    try {
-      const pool = getPool();
-      await pool.query(
-        `INSERT INTO truss_internal.audit_logs (action, actor, resource, meta)
-         VALUES ($1, $2, $3, $4)`,
-        ["keto.tuple.delete", req.tenant.id, `${req.query.namespace}:${req.query.object}#${req.query.relation}`, JSON.stringify(req.query)]
-      );
-    } catch { /* best-effort audit */ }
+    if (r.ok) await writeAuditLog("dashboard", "keto.tuple.delete", "permission", `${req.query.namespace}:${req.query.object}#${req.query.relation}`, req.query, req.tenant.id);
     log.info({ namespace: req.query.namespace, object: req.query.object, relation: req.query.relation }, "tuple deleted");
     return res.status(r.status).json({ ok: true });
   } catch (e) {
