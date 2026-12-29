@@ -3,7 +3,7 @@ import { isInstanceAdmin } from "./admin.js";
 import crypto from "node:crypto";
 import { getPool, getPoolForDatabase } from "./state.js";
 import { getTenantDbName, provisionTenantDatabase, dataTenantId, ensureTenantDatabase } from "./tenant-db.js";
-import { logLogin, logSecurityEvent } from "./observability.js";
+import { closeSessionClients } from "./realtime.js";
 import { ensureInternalSchema, writeAuditLog } from "./internal.js";
 import { generateApiKey } from "./api-keys.js";
 import { encryptValue } from "../routes/connections.js";
@@ -56,6 +56,20 @@ setInterval(() => {
 
 export function invalidateSessionCache(sessionToken) {
   if (sessionToken) sessionCache.delete(sessionToken);
+}
+
+/** Forgets a person on this server at once, instead of when their cached session runs out. */
+export function forgetIdentity(identityId) {
+  for (const [token, { tenant }] of sessionCache) {
+    if (tenant.identityId !== identityId) continue;
+    sessionCache.delete(token);
+    closeSessionClients(token);
+  }
+}
+
+/** Shows a changed name at once in sessions that are already open. */
+export function updateCachedTenant(tenantId, changes) {
+  for (const { tenant } of sessionCache.values()) if (tenant.id === tenantId) Object.assign(tenant, changes);
 }
 
 /** The session token in our cookie, or null. */
@@ -143,18 +157,9 @@ export async function verifySession(req) {
     // Cache
     sessionCache.set(sessionToken, { tenant: tenantInfo, expiresAt: Date.now() + CACHE_TTL_MS });
 
-    // Log successful login (fire-and-forget)
-    const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.ip || "";
-    const ua = req.headers["user-agent"] || "";
-    logLogin(tenantInfo.id, identityId, ip, ua, true);
-
     return tenantInfo;
   } catch (err) {
     log.error({ err: err.message }, "session verification error");
-    // Log failed login attempt
-    const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.ip || "";
-    logLogin(null, null, ip, req.headers["user-agent"] || "", false);
-    logSecurityEvent("failed_login", { error: err.message }, ip, null);
     throw err;
   }
 }
@@ -271,7 +276,7 @@ async function autoProvisionDefaults(tenantId, email, pool) {
 
 // Exempt paths that don't need auth
 // Paths that skip auth entirely (login/register must be reachable without a session)
-const EXEMPT_PATHS = ["/api/health", "/api/auth/login", "/api/auth/register", "/api/auth/recovery", "/api/billing/webhook", "/api/sample-app/demo"];
+const EXEMPT_PATHS = ["/api/health", "/api/auth/login", "/api/auth/register", "/api/auth/recovery", "/api/auth/verification", "/api/billing/webhook", "/api/sample-app/demo"];
 
 export function sessionMiddleware(req, res, next) {
   // Skip auth for exempt paths
@@ -332,6 +337,13 @@ export function sessionMiddleware(req, res, next) {
 export function adminMiddleware(req, res, next) {
   // Demo users get read-only admin access — demoWriteProtection blocks mutations separately
   if (!req.tenant?.isAdmin && !req.tenant?.isDemo) return res.status(403).json({ error: "Admin access required." });
+  next();
+}
+
+/** For everything that touches other people's accounts. Demo visitors get past adminMiddleware, but never this. */
+export function serverAdmin(req, res, next) {
+  if (!req.tenant) return res.status(401).json({ error: "Authentication required. Please log in." });
+  if (!req.tenant.isAdmin || req.tenant.isDemo || req.apiKey) return res.status(403).json({ error: "Admin access required." });
   next();
 }
 

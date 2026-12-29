@@ -15,15 +15,19 @@ export function pgToolPath(name, serverMajor, exists = existsSync) {
   return name;
 }
 
-/** Runs pg_dump or psql against dbName. Resolves on exit code 0, otherwise rejects with the tool's error. */
-export async function runPgTool(name, pool, dbName, args) {
+/** Runs pg_dump or psql against dbName. Resolves on exit code 0, otherwise rejects with the tool's error. What it prints goes to `output`. */
+export async function runPgTool(name, pool, dbName, args, output = null) {
   const { rows } = await pool.query("select current_setting('server_version_num')::int / 10000 as major");
   const url = new URL(getActiveDatabaseUrl());
   const connection = ["-h", url.hostname, "-p", url.port || "5432", "-U", decodeURIComponent(url.username), "-d", dbName];
   // The password goes through the environment, never the command line.
   const env = { ...process.env, PGPASSWORD: decodeURIComponent(url.password) };
   return new Promise((resolve, reject) => {
-    const child = spawn(pgToolPath(name, rows[0].major), [...connection, ...args], { env, stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn(pgToolPath(name, rows[0].major), [...connection, ...args], { env, stdio: ["ignore", output ? "pipe" : "ignore", "pipe"] });
+    if (output) {
+      child.stdout.pipe(output, { end: false });
+      output.once("close", () => child.kill());
+    }
     let stderr = "";
     child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-2000); });
     child.on("error", reject);

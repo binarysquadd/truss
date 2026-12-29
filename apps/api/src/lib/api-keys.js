@@ -25,13 +25,19 @@ export function requireServiceRole(req, res, next) {
   next();
 }
 
+/** SQL: whoever made key k is shut out. Keys of a project that other people share keep working. */
+export const KEY_OWNER_SHUT_OUT = `exists (
+  select 1 from truss_internal.tenants t left join truss_internal.projects kp on kp.id::text = k.project_id::text
+  where t.id = k.tenant_id and t.status <> 'active'
+    and (select count(*) from truss_internal.org_members m where m.org_id = kp.org_id) < 2)`;
+
 export async function resolveApiKey(rawKey) {
   const pool = getPool();
   if (!pool || !rawKey) return null;
   const hash = crypto.createHash("sha256").update(rawKey).digest("hex");
   const result = await pool.query(
     `select k.id, k.key_type, k.label, k.revoked, k.rate_limit, k.tenant_id, k.project_id,
-            coalesce(k.data_tenant_id, o.owner_tenant_id, k.tenant_id) as data_tenant_id
+            coalesce(k.data_tenant_id, o.owner_tenant_id, k.tenant_id) as data_tenant_id, ${KEY_OWNER_SHUT_OUT} as shut_out
      from truss_internal.api_keys k
      left join truss_internal.projects p on p.id::text = k.project_id::text
      left join truss_internal.organizations o on o.id = p.org_id
@@ -40,7 +46,7 @@ export async function resolveApiKey(rawKey) {
   );
   if (result.rows.length === 0) return null;
   const row = result.rows[0];
-  if (row.revoked) return null;
+  if (row.revoked || row.shut_out) return null;
   pool.query(`update truss_internal.api_keys set last_used_at = now() where id = $1`, [row.id]).catch(() => {});
   return { id: row.id, keyType: row.key_type, label: row.label, rateLimit: row.rate_limit, tenantId: row.tenant_id, projectId: row.project_id, dataTenantId: row.data_tenant_id };
 }

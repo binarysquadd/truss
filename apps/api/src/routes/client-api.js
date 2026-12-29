@@ -17,7 +17,7 @@ import { ListBucketsCommand, ListObjectsV2Command } from "@aws-sdk/client-s3";
 import logger from "../lib/logger.js";
 import { logSecurityEvent } from "../lib/observability.js";
 import { verifyEndUser } from "../lib/end-user-token.js";
-import { sendApiKeyNotification } from "../lib/email.js";
+import { notify } from "../lib/email.js";
 
 const log = logger.child({ module: "client-api" });
 
@@ -103,6 +103,10 @@ function invalidWriteFilter(query) {
 
 const TABLE_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
+const keyCreated = (tenantId, label, prefix) => notify(tenantId, "security", {
+  subject: "A new API key was created", lines: [`An API key was created on your account: ${label || "unnamed"} (${prefix}...).`, "If this was not you, revoke it and change your password."],
+});
+
 // ─── API Key management endpoints (dashboard) ───
 
 router.get("/api/keys", async (req, res) => {
@@ -155,6 +159,7 @@ router.post("/api/keys", async (req, res) => {
     const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.ip || null;
     logSecurityEvent("api_key.created", { label, keyType }, ip, tenantId);
     log.info({ keyId: result.rows[0].id, keyType, label }, "API key created");
+    keyCreated(tenantId, label, prefix);
     return res.json({ key: result.rows[0], secret: fullKey });
   } catch (error) {
     log.error({ err: error instanceof Error ? error.message : "unknown" }, "failed to create API key");
@@ -759,9 +764,7 @@ router.post("/v1/keys", apiKeyAuth, requireServiceRole, async (req, res) => {
     writeAuditLog(req.apiKey?.id || 'api', 'create', 'api_key', result.rows[0].id, { key_type: keyType, label, project_id: projectId }, req.apiKey?.tenantId || null);
     const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.ip || null;
     logSecurityEvent("api_key.created", { label, keyType }, ip, tenantId);
-    if (req.tenant?.email) {
-      sendApiKeyNotification({ to: req.tenant.email, displayName: req.tenant.displayName, action: "created", keyLabel: label, keyPrefix: prefix }).catch(() => {});
-    }
+    keyCreated(tenantId, label, prefix);
     return res.status(201).json({ key: result.rows[0], secret: fullKey });
   } catch (error) {
     return res.status(500).json({ error: error instanceof Error ? error.message : "Failed to create key." });
@@ -782,9 +785,6 @@ router.delete("/v1/keys/:id", apiKeyAuth, requireServiceRole, async (req, res) =
     writeAuditLog(req.apiKey?.id || 'api', 'delete', 'api_key', req.params.id, { key_type: result.rows[0].key_type }, req.apiKey?.tenantId || null);
     const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.ip || null;
     logSecurityEvent("api_key.revoked", { keyId: req.params.id }, ip, tenantId);
-    if (req.tenant?.email) {
-      sendApiKeyNotification({ to: req.tenant.email, displayName: req.tenant.displayName, action: "revoked", keyLabel: result.rows[0].label || "", keyPrefix: result.rows[0].key_prefix || "" }).catch(() => {});
-    }
     return res.json(result.rows[0]);
   } catch (error) {
     return res.status(500).json({ error: error instanceof Error ? error.message : "Failed to revoke key." });
