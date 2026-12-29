@@ -20,6 +20,8 @@ async function connect({ config: cfg = config(), reply = { ok: true, status: 200
   return { client, calls, tool: (name, args = {}) => client.callTool({ name, arguments: args }) };
 }
 
+const listen = (server) => new Promise((r) => server.listen(0, "127.0.0.1", () => r(`http://127.0.0.1:${server.address().port}`)));
+
 describe("catalog", () => {
   it("has unique names, known toolsets and an access level on every tool", () => {
     assert.equal(new Set(TOOLS.map((t) => t.name)).size, TOOLS.length);
@@ -103,7 +105,6 @@ describe("safety checks", () => {
 
 describe("HTTP transport", () => {
   let api, mcp, base, seen;
-  const listen = (server) => new Promise((r) => server.listen(0, "127.0.0.1", () => r(`http://127.0.0.1:${server.address().port}`)));
   before(async () => {
     api = http.createServer((req, res) => { seen = req.headers.apikey; res.setHeader("content-type", "application/json"); res.end('{"ok":true}'); });
     mcp = createHttpServer({ apiUrl: await listen(api), config: config() });
@@ -127,5 +128,62 @@ describe("HTTP transport", () => {
     await client.callTool({ name: "truss_status", arguments: {} });
     assert.equal(seen, "caller-key");
     await client.close();
+  });
+});
+
+describe("agents that signed in through the browser", () => {
+  const signIn = { TRUSS_PUBLIC_URL: "https://truss.example.com" };
+  const args = { schema: "public", table: "t", sql: "select 1", id: "x", rows: [{ a: 1 }], filters: { id: "eq.1" }, changes: { a: 1 }, statements: [{ sql: "select 1" }], function: "f", name: "n", args: {} };
+
+  it("every tool names exactly the API routes it calls", async () => {
+    const { calls, client } = await connect();
+    for (const t of TOOLS) {
+      calls.length = 0;
+      const props = Object.keys((await client.listTools()).tools.find((x) => x.name === t.name).inputSchema.properties || {});
+      await client.callTool({ name: t.name, arguments: Object.fromEntries(props.filter((p) => p in args).map((p) => [p, args[p]])) });
+      const patterns = t.routes.map((r) => new RegExp(`^${r.replace(/:\w+/g, "[^/]+")}$`));
+      for (const c of calls) assert.ok(patterns.some((p) => p.test(`${c.method} ${c.path.split("?")[0]}`)), `${t.name}: ${c.method} ${c.path}`);
+    }
+  });
+
+  it("lists only the tools the approval covers", async () => {
+    const { client } = await connect({ config: config({ routes: ["GET /v1/db/:table"], project: "Shop" }) });
+    assert.deepEqual((await client.listTools()).tools.map((t) => t.name), ["truss_query_table"]);
+    assert.match(client.getInstructions(), /Shop/);
+  });
+
+  it("is offered only on https or this computer, and can be switched off", () => {
+    assert.equal(envConfig(signIn).signIn.url, "https://truss.example.com/mcp");
+    for (const env of [{}, { TRUSS_PUBLIC_URL: "http://truss.example.com" }, { ...signIn, TRUSS_MCP_OAUTH: "false" }]) assert.equal(envConfig(env).signIn, null);
+  });
+
+  it("points a caller without credentials to the sign-in, and refuses a token the API refuses", async () => {
+    const seen = [];
+    let answer = 401;
+    const api = http.createServer((req, res) => {
+      seen.push([req.url, req.headers.authorization, req.headers.apikey]);
+      res.writeHead(answer, { "content-type": "application/json" });
+      res.end(JSON.stringify({ project: { name: "Shop" }, permissions: { database: "read" }, routes: ["GET /v1/db/:table"] }));
+    });
+    const mcp = createHttpServer({ apiUrl: await listen(api), config: envConfig(signIn) });
+    const url = `${await listen(mcp)}/mcp`;
+    try {
+      const none = await fetch(url, { method: "POST" });
+      assert.equal(none.status, 401);
+      assert.match(none.headers.get("www-authenticate"), /resource_metadata="https:\/\/truss\.example\.com\/\.well-known\/oauth-protected-resource\/mcp"/);
+      const bad = await fetch(url, { method: "POST", headers: { authorization: "Bearer ory_at_x" }, body: "{}" });
+      assert.equal(bad.status, 401);
+      assert.match(bad.headers.get("www-authenticate"), /error="invalid_token"/);
+      answer = 503;
+      assert.equal((await fetch(url, { method: "POST", headers: { authorization: "Bearer ory_at_x" }, body: "{}" })).status, 503);
+      answer = 200;
+      const client = new Client({ name: "test", version: "1" });
+      await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { authorization: "Bearer ory_at_x" } } }));
+      assert.equal((await client.listTools()).tools.length, 1);
+      await client.close();
+      assert.ok(seen.every(([path, auth, key]) => path === "/v1/agent" && auth === "Bearer ory_at_x" && !key));
+    } finally {
+      for (const s of [mcp, api]) { s.closeAllConnections(); s.close(); }
+    }
   });
 });

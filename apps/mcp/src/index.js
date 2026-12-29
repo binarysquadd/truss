@@ -18,6 +18,6 @@ if (!API_KEY) {
   process.exit(1);
 }
 
-const server = buildServer(makeApiClient(API_URL, API_KEY));
+const server = buildServer(makeApiClient(API_URL, { apiKey: API_KEY }));
 await server.connect(new StdioServerTransport());
 process.stderr.write(`truss-mcp (stdio): targeting ${API_URL}\n`);

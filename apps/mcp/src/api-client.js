@@ -1,5 +1,6 @@
-/** Minimal Truss API client used by every tool. Authenticates with a service_role key. */
-export function makeApiClient(baseUrl, apiKey) {
+/** Minimal Truss API client used by every tool. Authenticates with a service_role key or a sign-in token. */
+export function makeApiClient(baseUrl, { apiKey, token }) {
+  const credentials = token ? { authorization: `Bearer ${token}` } : { apikey: apiKey };
   const base = String(baseUrl).replace(/\/+$/, "");
   return {
     async request(method, path, { query, body } = {}) {
@@ -9,7 +10,7 @@ export function makeApiClient(baseUrl, apiKey) {
           if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, String(v));
         }
       }
-      const headers = { accept: "application/json", apikey: apiKey };
+      const headers = { accept: "application/json", ...credentials };
       if (body !== undefined) headers["content-type"] = "application/json";
       const res = await fetch(url, {
         method,
