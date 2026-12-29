@@ -61,6 +61,13 @@ export default defineConfig(({ mode }) => {
           return html.replace("</head>", `<meta name="truss-build" content="${gitHash}" data-time="${buildTime}">\n</head>`);
         },
       },
+      {
+        name: "platform-analytics",
+        // Truss Cloud only: a self-hosted console must not contact other sites.
+        transformIndexHtml: () => env.VITE_IS_PLATFORM === "true"
+          ? [{ tag: "script", attrs: { async: true, src: "https://scripts.simpleanalyticscdn.com/latest.js" }, injectTo: "body" as const }]
+          : [],
+      },
       react(),
       tailwindcss(),
     ],

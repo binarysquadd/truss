@@ -309,9 +309,6 @@ if (process.env.NODE_ENV === "production") {
 
 // ─── API Documentation (OpenAPI / Swagger UI) ───
 const swaggerCustomCss = `
-  /* ── Fonts ── */
-  @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
-
   /* ── Base / Dark Theme ── */
   html, body { background: #0c1222 !important; }
   .swagger-ui { font-family: 'DM Sans', -apple-system, sans-serif; color: #e2e8f0; }
