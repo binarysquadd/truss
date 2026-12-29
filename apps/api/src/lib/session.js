@@ -58,11 +58,15 @@ export function invalidateSessionCache(sessionToken) {
   if (sessionToken) sessionCache.delete(sessionToken);
 }
 
+/** The session token in our cookie, or null. */
+export function sessionTokenOf(req) {
+  const match = (req.headers.cookie || "").split(";").map(c => c.trim()).find(c => c.startsWith("truss_session="));
+  return match ? match.split("=").slice(1).join("=") : null;
+}
+
+/** The signed-in person, or null. Throws when the sign-in service or the database cannot answer. */
 export async function verifySession(req) {
-  // Extract truss_session token from our cookie
-  const cookieHeader = req.headers.cookie || "";
-  const match = cookieHeader.split(";").map(c => c.trim()).find(c => c.startsWith("truss_session="));
-  const sessionToken = match ? match.split("=").slice(1).join("=") : null;
+  const sessionToken = sessionTokenOf(req);
   if (!sessionToken) return null;
 
   // Check cache
@@ -75,6 +79,7 @@ export async function verifySession(req) {
       headers: { "x-session-token": sessionToken },
       signal: AbortSignal.timeout(5000),
     });
+    if (resp.status >= 500) throw new Error(`Kratos answered ${resp.status}`);
     if (!resp.ok) return null;
 
     const session = await resp.json();
@@ -150,7 +155,7 @@ export async function verifySession(req) {
     const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.ip || "";
     logLogin(null, null, ip, req.headers["user-agent"] || "", false);
     logSecurityEvent("failed_login", { error: err.message }, ip, null);
-    return null;
+    throw err;
   }
 }
 
@@ -319,8 +324,8 @@ export function sessionMiddleware(req, res, next) {
     req.tenant = tenant;
     next();
   }).catch(() => {
-    if (req.path === "/api/auth/session") return res.status(401).json({ error: "Not authenticated", signupEnabled: signupAllowed() });
-    res.status(401).json({ error: "Authentication required." });
+    // Not a 401: the dashboard would sign the person out because of a short outage.
+    res.status(503).json({ error: "The sign-in service is not available. Please try again." });
   });
 }
 

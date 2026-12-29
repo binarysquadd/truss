@@ -18,8 +18,8 @@ import logger from "./lib/logger.js";
 import { API_PORT, getActiveDatabaseUrl, getPool, consumptionMetrics } from "./lib/state.js";
 import { maskConnectionString } from "./lib/helpers.js";
 import { ensureInternalSchema } from "./lib/internal.js";
-import { realtimeClients, clientChannels, subscribeClient, unsubscribeClient, closeRevokedKeyClients, bootstrapRealtimeListener, presenceJoin, presenceLeave, presenceDisconnect, presenceHeartbeat } from "./lib/realtime.js";
-import { sessionMiddleware, verifySession, resolveOrg, resolveEnvironment, resolveTenantPool } from "./lib/session.js";
+import { realtimeClients, clientChannels, subscribeClient, unsubscribeClient, closeRevokedKeyClients, closeEndedSessionClients, bootstrapRealtimeListener, presenceJoin, presenceLeave, presenceDisconnect, presenceHeartbeat } from "./lib/realtime.js";
+import { sessionMiddleware, sessionTokenOf, verifySession, resolveOrg, resolveEnvironment, resolveTenantPool } from "./lib/session.js";
 import { bootstrapAdmin } from "./lib/bootstrap-admin.js";
 import { warnIfKratosAllowsSignup } from "./lib/signup.js";
 import { csrfMiddleware } from "./lib/csrf.js";
@@ -644,6 +644,7 @@ httpServer.on("upgrade", async (req, socket, head) => {
     if (tenant) {
       wss.handleUpgrade(req, socket, head, (ws) => {
         ws._authMode = "session";
+        ws._sessionToken = sessionTokenOf(req);
         ws._tenant = tenant;
         ws.tenantId = tenant.id || null;
         trackWsIp(ws);
@@ -753,7 +754,10 @@ ensureInternalSchema().then(async () => {
     // First-boot default admin (no-op if any identity already exists)
     bootstrapAdmin().then(warnIfKratosAllowsSignup).catch(() => {});
     startBackupScheduler();
-    setInterval(() => closeRevokedKeyClients().catch((err) => logger.warn({ err: err.message }, "could not check realtime keys")), 30_000).unref();
+    setInterval(() => {
+      closeRevokedKeyClients().catch((err) => logger.warn({ err: err.message }, "could not check realtime keys"));
+      closeEndedSessionClients();
+    }, 30_000).unref();
     // Clean up old logs daily (24h interval)
     const cleanup = () => {
       cleanupOldLogs();

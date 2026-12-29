@@ -1,6 +1,6 @@
 import pg from "pg";
 import crypto from "node:crypto";
-import { getPool, getPoolForDatabase, getActiveDatabaseUrl } from "./state.js";
+import { getPool, getPoolForDatabase, getActiveDatabaseUrl, KRATOS_PUBLIC_URL } from "./state.js";
 import { ensureInternalSchema } from "./internal.js";
 import { quoteIdent } from "./helpers.js";
 import { fetchPublic } from "./ssrf.js";
@@ -183,6 +183,20 @@ export async function closeRevokedKeyClients(pool = getPool()) {
   );
   const valid = new Set(rows.map((r) => r.id));
   for (const ws of keyClients) if (!valid.has(ws._apiKey.id)) ws.close(1008, "API key revoked");
+}
+
+/** Close the live connections that a browser session opened. */
+export function closeSessionClients(token) {
+  for (const ws of realtimeClients) if (ws._sessionToken === token) ws.close(1008, "Signed out");
+}
+
+/** The same for sessions that expired, or were ended through another API process. */
+export async function closeEndedSessionClients() {
+  const tokens = new Set([...realtimeClients].map((ws) => ws._sessionToken).filter(Boolean));
+  await Promise.all([...tokens].map(async (token) => {
+    const resp = await fetch(`${KRATOS_PUBLIC_URL}/sessions/whoami`, { headers: { "x-session-token": token }, signal: AbortSignal.timeout(5000) }).catch(() => null);
+    if (resp?.status === 401) closeSessionClients(token);
+  }));
 }
 
 // ─── Realtime triggers ───

@@ -3,13 +3,12 @@ import { z } from "zod";
 import { kratosAdminRequest } from "../lib/kratos.js";
 import {
   KRATOS_PUBLIC_URL,
-  KRATOS_ADMIN_URL,
-  KRATOS_ADMIN_TOKEN,
   getPool,
 } from "../lib/state.js";
 import { sendWelcomeEmail } from "../lib/email.js";
 import { EMAIL_OFF_ERROR, emailOff, recoveryResult } from "../lib/recovery.js";
 import { invalidateSessionCache } from "../lib/session.js";
+import { closeSessionClients } from "../lib/realtime.js";
 import { clearCsrfCookie } from "../lib/csrf.js";
 import { createInvitedIdentity, hasOpenInvite, SIGNUP_DISABLED, signupAllowed } from "../lib/signup.js";
 import { validate } from "../lib/validate.js";
@@ -543,15 +542,14 @@ router.post("/api/auth/logout", async (req, res) => {
     try {
       const sessionToken = extractSessionToken(req);
       if (sessionToken) {
-        invalidateSessionCache(sessionToken);
-        await fetch(`${KRATOS_ADMIN_URL}/admin/sessions`, {
+        const resp = await fetch(`${KRATOS_PUBLIC_URL}/self-service/logout/api`, {
           method: "DELETE",
-          headers: {
-            "content-type": "application/json",
-            ...(KRATOS_ADMIN_TOKEN ? { authorization: `Bearer ${KRATOS_ADMIN_TOKEN}` } : {}),
-          },
+          headers: { "content-type": "application/json" },
           body: JSON.stringify({ session_token: sessionToken }),
-        }).catch(() => {});
+        }).catch((err) => ({ status: err.message }));
+        if (!resp.ok) log.warn({ status: resp.status }, "could not end the session in Kratos");
+        invalidateSessionCache(sessionToken);
+        closeSessionClients(sessionToken);
       }
     } catch {}
   }
