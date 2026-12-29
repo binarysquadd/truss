@@ -94,6 +94,10 @@ export default defineConfig(({ mode }) => {
           target: "http://127.0.0.1:8787",
           changeOrigin: true,
         },
+        "^/(mcp$|oauth/|\\.well-known/oauth-)": {
+          target: "http://127.0.0.1:8787",
+          changeOrigin: true,
+        },
         [proxiedApiPrefix]: {
           target: "http://127.0.0.1:8787",
           changeOrigin: true,

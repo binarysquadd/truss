@@ -25,7 +25,9 @@ import {
   Wrench,
   PencilSimple,
   Plug,
+  Robot,
 } from "@phosphor-icons/react";
+import { AgentsView } from "./AgentsPanel";
 import {
   type SettingsView,
   type ThemeMode,
@@ -1072,6 +1074,10 @@ export function renderSettingsMain(s: any): React.JSX.Element | null {
     );
   }
 
+  if (settingsView === "agents") {
+    return <AgentsView apiBaseUrl={apiBaseUrl} />;
+  }
+
   // -----------------------------------------------------------------------
   // Notifications
   // -----------------------------------------------------------------------
@@ -1834,6 +1840,7 @@ export function renderSettingsPaneB(s: any): React.JSX.Element | null {
         { id: "general" as SettingsView, label: "General", icon: <GearSix size={18} weight="regular" /> },
         { id: "team" as SettingsView, label: "Team & Orgs", icon: <Users size={18} weight="regular" /> },
         { id: "api-keys" as SettingsView, label: "API Keys", icon: <Key size={18} weight="regular" /> },
+        { id: "agents" as SettingsView, label: "AI Agents", icon: <Robot size={18} weight="regular" /> },
         { id: "notifications" as SettingsView, label: "Notifications", icon: <Bell size={18} weight="regular" /> },
         { id: "integrations" as SettingsView, label: "Integrations", icon: <Plug size={18} weight="regular" /> },
       ],

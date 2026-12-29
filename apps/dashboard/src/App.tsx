@@ -76,6 +76,8 @@ import { renderDatabaseMain, renderDatabasePaneB } from "./DatabasePanel";
 import { renderModulesMain, renderModulesPaneB } from "./ModulePanels";
 import { renderSqlMain, renderSqlPaneB } from "./panels/SqlPanel";
 import { renderHomeMain, renderHomePaneB } from "./panels/HomePanel";
+import { ConnectScreen } from "./panels/AgentsPanel";
+import { connectQuery } from "./connectQuery";
 import { useAuth } from "./hooks/useAuth";
 import { useBilling } from "./hooks/useBilling";
 
@@ -1670,6 +1672,8 @@ function App() {
                   ? { label: "Team & Orgs", icon: <Users size={15} weight="regular" /> }
                   : settingsView === "api-keys"
                   ? { label: "API Keys", icon: <GearSix size={15} weight="regular" /> }
+                  : settingsView === "agents"
+                  ? { label: "AI Agents", icon: <GearSix size={15} weight="regular" /> }
                   : settingsView === "notifications"
                   ? { label: "Notifications", icon: <GearSix size={15} weight="regular" /> }
                   : settingsView === "integrations"
@@ -2328,7 +2332,7 @@ function App() {
     if (!_initialUrlApplied.current) return;
     if (_skipUrlPush.current) return;
     // Don't sync URL when not authenticated — avoids pushing ugly /~/_
-    if (!session) return;
+    if (!session || connectQuery) return;
     const target = buildUrlPath();
     if (target !== window.location.pathname) {
       window.history.pushState(null, "", target);
@@ -2342,7 +2346,7 @@ function App() {
     // Determine if the initial URL has a meaningful path beyond the base
     const cleanForCheck = base && path.startsWith(base) ? path.slice(base.length) : path;
     const hasPath = cleanForCheck && cleanForCheck !== "/" && cleanForCheck !== "";
-    if (hasPath) {
+    if (hasPath && !connectQuery) {
       applyUrlPath(path);
       // Track that the URL directed us to a specific nav (not root)
       _navFromUrl.current = true;
@@ -2357,7 +2361,7 @@ function App() {
   // Root redirect: when at "/" and projects are loaded, redirect to first project.
   // Skip if the initial URL directed us to a specific nav (e.g. /billing, /~/my-project/database).
   useEffect(() => {
-    if (_navFromUrl.current) return;
+    if (_navFromUrl.current || connectQuery) return;
     const base = _basePath.current;
     const tp = devCurrentTenant && devCurrentTenant !== "local" ? `/@${devCurrentTenant}` : "";
     const atRoot = window.location.pathname === `${base}/` || window.location.pathname === `${base}${tp}/` || window.location.pathname === base || window.location.pathname === "/";
@@ -4930,6 +4934,7 @@ function App() {
 
           {/* Card */}
           <div className="rounded-2xl border border-slate-800 bg-slate-950 p-6">
+            {connectQuery && <p className="mb-3 text-sm text-slate-300">Sign in to choose what the app that sent you here may do.</p>}
             <h2 className="text-sm font-semibold text-slate-200 mb-4">
               {authScreenView === "recovery" ? "Reset your password" : authScreenView === "login" ? "Sign in to your account" : "Create your account"}
             </h2>
@@ -5313,6 +5318,9 @@ function App() {
       </div>
     );
   }
+
+  // An AI agent asks for access. Shown without the console around it.
+  if (connectQuery) return <ConnectScreen apiBaseUrl={apiBaseUrl} onSignOut={handleLogout} />;
 
   const _paneBJsx = renderPaneB();
 

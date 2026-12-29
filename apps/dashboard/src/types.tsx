@@ -103,7 +103,7 @@ export type SqlMainView = "editor" | "erd" | "history";
 /** @deprecated Use SqlMainView instead — identical type kept for backward compat */
 export type SqlTool = SqlMainView;
 export type HomeView = "projects" | "stack" | "hierarchy";
-export type SettingsView = "account" | "general" | "team" | "api-keys" | "notifications" | "integrations" | "data-export" | "audit-logs" | "danger";
+export type SettingsView = "account" | "general" | "team" | "api-keys" | "agents" | "notifications" | "integrations" | "data-export" | "audit-logs" | "danger";
 export type ConnectionMethod = "uri" | "fields" | "guides";
 export type DeploymentMode = "managed";
 export type DatabaseView =
