@@ -33,18 +33,20 @@ if [ -z "${SKIP_BUILD:-}" ]; then
   docker build -q -t "ghcr.io/binarysquadd/truss-mcp:$TAG" -f apps/mcp/Dockerfile apps/mcp
 fi
 
-case " $PARTS " in *" integration "* | *" browser "*)
+# Each suite gets a new install, because an install holds one organization and one project.
+start() {
   say "start every service, with sign-in switched off"
+  "${base[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
   "${base[@]}" up -d >/dev/null 2>&1 || { "${base[@]}" ps -a; exit 1; }
   healthy
-esac
+}
 case " $PARTS " in *" integration "*)
-  say "API integration tests"
+  start; say "API integration tests"
   password="$(sed -n 's/^DB_PASSWORD=//p' "$env_file")"
   TEST_DB_URL="postgres://truss:$password@localhost:$TEST_DB_PORT/truss?sslmode=disable" node --test --test-concurrency=1 apps/api/tests/*.test.js || failed=1
 esac
 case " $PARTS " in *" browser "*)
-  say "browser tests"
+  start; say "browser tests"
   (cd apps/dashboard && node ../../node_modules/@playwright/test/cli.js test --project=chromium --reporter=list ${GREP:+-g "$GREP"}) || failed=1
 esac
 case " $PARTS " in *" auth "*)
