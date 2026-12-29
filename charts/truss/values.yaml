@@ -107,15 +107,18 @@ bootstrapAdminEmail: "admin@truss.local"
 allowSignup: true
 
 # MCP server (lets an AI agent operate this instance over the Model Context Protocol).
-# Exposed in-cluster as Service truss-mcp:8765 at /mcp; front it with your ingress to
-# expose it externally. Callers authenticate with a service_role key.
+# Agents connect at <publicUrl>/mcp, through the dashboard, and the user approves them in the
+# browser. Callers with a service_role key can also use Service truss-mcp:8765 at /mcp.
 mcp:
   enabled: true
+  # Sign-in through the browser. Needs publicUrl to be https (or localhost). false = API keys only.
+  browserSignIn: true
   # true = hide every tool that can change data, whatever key the caller uses.
   readOnly: false
   # Limit what is exposed: database, diagnostics, auth, platform. Empty = all.
   toolsets: []
-  # Optional Ingress so agents outside the cluster can reach /mcp. Use TLS: callers send a service_role key.
+  # Optional separate Ingress for callers with a service_role key. Browser sign-in uses publicUrl
+  # and does not need it. Use TLS: the key is sent with every request.
   ingress:
     enabled: false
     className: ""

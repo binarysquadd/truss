@@ -35,6 +35,8 @@ spec:
           env:
             - { name: TRUSS_API_URL, value: "http://truss-api:8787" }
             - { name: MCP_PORT, value: "8765" }
+            - { name: TRUSS_PUBLIC_URL, value: {{ .Values.publicUrl | quote }} }
+            - { name: TRUSS_MCP_OAUTH, value: {{ .Values.mcp.browserSignIn | quote }} }
             - { name: TRUSS_MCP_READ_ONLY, value: {{ .Values.mcp.readOnly | quote }} }
             - { name: TRUSS_MCP_TOOLSETS, value: {{ join "," .Values.mcp.toolsets | quote }} }
           readinessProbe: { httpGet: { path: /health, port: 8765 }, initialDelaySeconds: 5, periodSeconds: 10 }

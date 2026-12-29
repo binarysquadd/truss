@@ -8,7 +8,7 @@
 # safe: existing secrets are kept, and images move to that release.
 #
 # For a second install on the same machine, choose another folder, name and ports:
-#   curl -fsSL .../install.sh | TRUSS_DIR=truss2 COMPOSE_PROJECT_NAME=truss2 TRUSS_PORT=3001 TRUSS_OAUTH_PORT=4445 sh
+#   curl -fsSL .../install.sh | TRUSS_DIR=truss2 COMPOSE_PROJECT_NAME=truss2 TRUSS_PORT=3001 TRUSS_OAUTH_PORT=4445 TRUSS_MCP_PORT=8766 sh
 set -eu
 
 VERSION="${TRUSS_VERSION:-0.5.0}" # x-release-please-version
@@ -56,7 +56,7 @@ else
   To update that install, run this again from the folder that contains its '$DIR' folder.
   If its $ENVFILE is lost, restore it from your backup: the data cannot be opened without it.
   To add a second install, give it its own folder, name and ports:
-    TRUSS_DIR=truss2 COMPOSE_PROJECT_NAME=truss2 TRUSS_PORT=3001 TRUSS_OAUTH_PORT=4445"
+    TRUSS_DIR=truss2 COMPOSE_PROJECT_NAME=truss2 TRUSS_PORT=3001 TRUSS_OAUTH_PORT=4445 TRUSS_MCP_PORT=8766"
   fi
   say "Generating secrets into $ENVFILE"
   ADMIN_PASSWORD=$(gen 12)
@@ -66,8 +66,11 @@ else
 # ENCRYPTION_KEY in particular is unrecoverable: lose it and saved connection
 # passwords cannot be decrypted.
 COMPOSE_PROJECT_NAME=$PROJECT
+# Starts the MCP server, so AI agents can connect at <public URL>/mcp. Remove the line to leave it out.
+COMPOSE_PROFILES=mcp
 TRUSS_PORT=${TRUSS_PORT:-3000}
 TRUSS_OAUTH_PORT=${TRUSS_OAUTH_PORT:-4444}
+TRUSS_MCP_PORT=${TRUSS_MCP_PORT:-8765}
 DB_PASSWORD=$(gen 16)
 STORAGE_ACCESS_KEY=truss-$(gen 6)
 STORAGE_SECRET_KEY=$(gen 20)
@@ -86,7 +89,7 @@ EOF
 fi
 
 # The env file decides, not variables left over in this shell.
-unset COMPOSE_PROJECT_NAME TRUSS_PORT TRUSS_OAUTH_PORT
+unset COMPOSE_PROJECT_NAME COMPOSE_PROFILES TRUSS_PORT TRUSS_OAUTH_PORT TRUSS_MCP_PORT
 URL=$(sed -n 's/^TRUSS_PUBLIC_URL=//p' "$ENVFILE" | tail -1)
 
 say "Pulling images and starting the stack (first run downloads a few GB)"
@@ -107,6 +110,7 @@ cat <<EOF
 Truss is starting. Give it a minute to migrate and become healthy.
 
   Dashboard:  ${URL:-http://localhost:3000}
+  AI agents:  ${URL:-http://localhost:3000}/mcp
 $LOGIN
 
 Stop with:  (cd $DIR && $DC -f $COMPOSE --env-file $ENVFILE down)

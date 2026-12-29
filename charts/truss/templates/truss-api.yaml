@@ -61,6 +61,10 @@ spec:
             # Drives the session-cookie Secure flag from the URL scheme (http → off so
             # the cookie survives plain-HTTP/localhost; https → on).
             - { name: TRUSS_PUBLIC_URL, value: {{ .Values.publicUrl | quote }} }
+            - { name: TRUSS_MCP_OAUTH, value: {{ and .Values.mcp.enabled .Values.mcp.browserSignIn | quote }} }
+            {{- if .Values.mcp.enabled }}
+            - { name: TRUSS_MCP_INTERNAL_URL, value: "http://truss-mcp:8765" }
+            {{- end }}
             {{- $otlp := .Values.observability.otlpEndpoint }}
             {{- if and (not $otlp) .Values.observability.backends.enabled }}
             {{- $otlp = "http://otel-collector:4318" }}

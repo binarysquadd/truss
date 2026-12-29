@@ -563,6 +563,9 @@ services:
       # http:// (e.g. localhost) → no Secure (so the cookie isn't dropped over plain
       # HTTP); https:// → Secure. Override with COOKIE_SECURE=true/false if needed.
       TRUSS_PUBLIC_URL: "${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}"
+      # Browser sign-in for AI agents at <public URL>/mcp. "false" = API keys only.
+      TRUSS_MCP_OAUTH: ${TRUSS_MCP_OAUTH:-true}
+      TRUSS_MCP_INTERNAL_URL: http://truss-mcp:8765
       # Proxies in front of the API. 1 = the bundled dashboard. Use 2 when your own proxy is in front of it.
       TRUST_PROXY_HOPS: "${TRUST_PROXY_HOPS:-1}"
       # Requests per minute, empty = default: signed-in user, API key per address, everyone else per address.
@@ -667,11 +670,11 @@ services:
       # Main entry point — users access the dashboard here. (unprivileged nginx on :8080)
       - "${TRUSS_PORT:-3000}:8080"
 
-  # MCP server — lets an AI agent operate this instance over the Model Context Protocol
-  # at http://localhost:8765/mcp. Callers authenticate with a service_role key
-  # (Authorization: Bearer truss_sk_...). Talks to the API over the internal network.
-  # Optional, off by default. Enable with: docker compose --profile mcp up -d
-  # (the published truss-mcp image ships from v0.2.0 onward).
+  # MCP server: lets an AI agent operate this instance over the Model Context Protocol.
+  # Agents connect at <public URL>/mcp and the user approves them in the browser. Callers with a
+  # service_role key (Authorization: Bearer truss_sk_...) can also use port 8765 directly.
+  # New installs start it through COMPOSE_PROFILES=mcp in the env file. To add it to an older
+  # install, put that line in your env file and run `docker compose up -d` again.
   truss-mcp:
     profiles: ["mcp"]
     image: ghcr.io/binarysquadd/truss-mcp:${TRUSS_VERSION:-0.5.0} # x-release-please-version
@@ -683,6 +686,8 @@ services:
     environment:
       TRUSS_API_URL: http://truss-api:8787
       MCP_PORT: "8765"
+      TRUSS_PUBLIC_URL: "${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}"
+      TRUSS_MCP_OAUTH: ${TRUSS_MCP_OAUTH:-true}
       # Set to "true" to hide every tool that can change data.
       TRUSS_MCP_READ_ONLY: ${TRUSS_MCP_READ_ONLY:-false}
       # Comma-separated: database, diagnostics, auth, platform. Empty = all.
