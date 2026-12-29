@@ -30,20 +30,20 @@ services:
     # `!override` REPLACES the base port list instead of appending to it, so these
     # remapped ports do not collide with a running self-hosted stack.
     ports: !override
-      - "8788:8787"   # host:container — 8788 avoids clashing with a local dev API on 8787
+      - "${TEST_API_PORT:-8788}:8787"   # host:container — 8788 avoids clashing with a local dev API on 8787
 
   truss-dashboard:
     ports: !override
-      - "3001:80"     # 3001 avoids clashing with the self-hosted dashboard on 3000
+      - "${TEST_DASHBOARD_PORT:-3001}:8080"   # 3001 avoids clashing with the self-hosted dashboard on 3000
 
   # Expose Postgres so the fresh-DB test can assert the truss_internal schema directly.
   postgres:
     ports:
-      - "55432:5432"
+      - "${TEST_DB_PORT:-55432}:5432"
 
   # Hydra exposes 4444 in the base file; remap so the test stack does not fight a
   # running self-hosted Hydra. Nothing on the host needs it (the API reaches Hydra
   # over the internal network).
   hydra:
     ports: !override
-      - "14444:4444"
+      - "${TEST_OAUTH_PORT:-14444}:4444"
