@@ -17,7 +17,7 @@ lists [every setting](https://docs.truss.binarysquad.org/getting-started/configu
 
 ## Docker Compose
 
-You need an Intel or AMD (amd64) machine with Docker and Compose v2, about 4 GB of memory, and ports 3000 and 4444 free.
+You need an Intel or AMD (amd64) machine with Docker and Compose v2, about 4 GB of memory, and ports 3000, 4444 and 8765 free.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/binarysquadd/truss/main/install.sh | sh
@@ -32,11 +32,11 @@ if the name is already in use.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/binarysquadd/truss/main/install.sh |
-  TRUSS_DIR=truss2 COMPOSE_PROJECT_NAME=truss2 TRUSS_PORT=3001 TRUSS_OAUTH_PORT=4445 sh
+  TRUSS_DIR=truss2 COMPOSE_PROJECT_NAME=truss2 TRUSS_PORT=3001 TRUSS_OAUTH_PORT=4445 TRUSS_MCP_PORT=8766 sh
 ```
 
-Without the installer, set `COMPOSE_PROJECT_NAME`, `TRUSS_PORT`, `TRUSS_OAUTH_PORT` and
-`TRUSS_PUBLIC_URL` in the second env file. Never change the name of an install that has data: it would
+Without the installer, set `COMPOSE_PROJECT_NAME`, `TRUSS_PORT`, `TRUSS_OAUTH_PORT`,
+`TRUSS_MCP_PORT` and `TRUSS_PUBLIC_URL` in the second env file. Never change the name of an install that has data: it would
 start empty.
 
 For day-to-day commands, backups and a reverse proxy, see
