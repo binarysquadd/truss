@@ -352,7 +352,7 @@ func (r *TrussInstanceReconciler) desiredAPIDeployment(ti *appsv1alpha1.TrussIns
 	}
 	dep := &appsv1.Deployment{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
-		ObjectMeta: metav1.ObjectMeta{Name: ti.Name + "-api", Namespace: ti.Namespace, Labels: labels},
+		ObjectMeta: metav1.ObjectMeta{Name: ti.Name + "-api", Namespace: ti.Namespace, Labels: labels, Annotations: map[string]string{migratedVersionAnnotation: ti.Spec.Version}},
 		Spec: appsv1.DeploymentSpec{
 			Replicas: &replicas,
 			Selector: &metav1.LabelSelector{MatchLabels: labels},
