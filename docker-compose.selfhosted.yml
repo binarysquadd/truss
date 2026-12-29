@@ -74,12 +74,7 @@ services:
       kratos-migrate:
         condition: service_completed_successfully
     environment:
-      SMTP_HOST: "${SMTP_HOST:-}"
-      SMTP_PORT: "${SMTP_PORT:-587}"
-      SMTP_USER: "${SMTP_USER:-}"
-      SMTP_PASS: "${SMTP_PASS:-}"
-      SMTP_FROM: "${SMTP_FROM:-}"
-      SMTP_STARTTLS: "${SMTP_STARTTLS:-true}"
+      KRATOS_COOKIE_SECRET: "${KRATOS_COOKIE_SECRET:-}"
       # Kratos itself refuses sign-ups too, however they reach it.
       SELFSERVICE_FLOWS_REGISTRATION_ENABLED: "${TRUSS_ALLOW_SIGNUP:-true}"
     entrypoint: ["/bin/sh", "-ec"]
@@ -194,7 +189,7 @@ services:
             domain: ""
         courier:
           smtp:
-            # Replaced below by the SMTP_* settings from .env.selfhosted.
+            # Not used: see courier.yml below. Kratos still wants a value here.
             connection_uri: smtp://not-configured:25
             from_address: noreply@truss.local
             from_name: Truss
@@ -212,20 +207,20 @@ services:
           level: info
           format: json
         YAML
-        # Email is on when SMTP_HOST is set. Each byte is encoded, so any password fits in the address.
-        set -- serve all --config /tmp/kratos/kratos.yml
-        if [ -n "$$SMTP_HOST" ]; then
-          encode() { printf %s "$$1" | od -An -v -tx1 | tr -d ' \n' | sed 's/../%&/g'; }
-          port="$${SMTP_PORT:-587}" scheme=smtp query=
-          if [ "$$port" = 465 ]; then scheme=smtps; fi
-          if [ "$$SMTP_STARTTLS" = false ]; then query='?disable_starttls=true'; fi
-          login=
-          if [ -n "$$SMTP_USER" ]; then login="$$(encode "$$SMTP_USER"):$$(encode "$$SMTP_PASS")@"; fi
-          export COURIER_SMTP_CONNECTION_URI="$$scheme://$$login$$SMTP_HOST:$$port/$$query"
-          export COURIER_SMTP_FROM_ADDRESS="$${SMTP_FROM:-noreply@$$SMTP_HOST}"
-          set -- "$$@" --watch-courier
-        fi
-        exec kratos "$$@"
+        # Emails go through the Truss API, which knows the mail server and the wording.
+        token="$$(printf %s "courier:$$KRATOS_COOKIE_SECRET" | sha256sum | cut -d' ' -f1)"
+        cat >/tmp/kratos/courier.yml <<YAML
+        courier:
+          delivery_strategy: http
+          message_retries: 60
+          http:
+            request_config:
+              url: http://truss-api:8787/internal/courier
+              method: POST
+              body: base64://ZnVuY3Rpb24oY3R4KSBjdHg=
+              auth: { type: api_key, config: { in: header, name: x-courier-token, value: "$$token" } }
+        YAML
+        exec kratos serve all --config /tmp/kratos/kratos.yml --config /tmp/kratos/courier.yml --watch-courier
     # Kratos public API is internal — Nginx proxies auth requests.
     # Uncomment ONLY if external apps need direct Kratos access.
     # ports:
@@ -604,12 +599,15 @@ services:
       KRATOS_PUBLIC_URL: http://kratos:4433
       KRATOS_ADMIN_URL: http://kratos:4434
 
-      # Email. An empty SMTP_HOST means no email is sent.
+      # Lets Kratos send its emails through the API.
+      KRATOS_COURIER_SECRET: "${KRATOS_COOKIE_SECRET:-}"
+      # Email. With an empty SMTP_HOST an administrator can set it up in the console.
       SMTP_HOST: "${SMTP_HOST:-}"
       SMTP_PORT: "${SMTP_PORT:-587}"
       SMTP_USER: "${SMTP_USER:-}"
       SMTP_PASS: "${SMTP_PASS:-}"
       SMTP_FROM: "${SMTP_FROM:-}"
+      SMTP_STARTTLS: "${SMTP_STARTTLS:-true}"
 
       # ── Ory Keto (authz) — internal Docker DNS ──
       KETO_READ_URL: http://keto:4466
