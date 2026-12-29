@@ -205,8 +205,9 @@ router.get("/api/oathkeeper/version", async (req, res) => {
   try {
     const version = await oathkeeperAdminRequest("/version");
     return res.json(version);
-  } catch (e) {
-    return res.status(500).json({ error: e instanceof Error ? e.message : "Failed to fetch version." });
+  } catch {
+    // Most Oathkeeper versions have no /version, and the health check reports one that is down.
+    return res.json({ version: null });
   }
 });
 

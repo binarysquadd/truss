@@ -476,16 +476,15 @@ router.get("/api/performance/index-advisor", async (req, res) => {
         s.relname as table_name,
         s.indexrelname as index_name,
         s.idx_scan,
-        pg_relation_size(i.indexrelid) as index_size_bytes,
+        pg_relation_size(s.indexrelid) as index_size_bytes,
         ix.indisunique as is_unique,
         ix.indisprimary as is_primary
       from pg_stat_user_indexes s
       join pg_index ix on ix.indexrelid = s.indexrelid
-      join pg_indexes i on i.indexname = s.indexrelname and i.schemaname = s.schemaname
       where s.idx_scan = 0
         and ix.indisprimary = false
         and ix.indisunique = false
-      order by pg_relation_size(i.indexrelid) desc
+      order by pg_relation_size(s.indexrelid) desc
       limit 100
     `);
 
@@ -625,10 +624,11 @@ router.get("/api/rls/tables", async (req, res) => {
   if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
   try {
     const result = await pool.query(`
-      SELECT schemaname, tablename, rowsecurity, forcerowsecurity
-      FROM pg_tables
-      WHERE schemaname NOT IN ('pg_catalog', 'information_schema', 'truss_internal')
-      ORDER BY schemaname, tablename
+      SELECT n.nspname AS schemaname, c.relname AS tablename, c.relrowsecurity AS rowsecurity, c.relforcerowsecurity AS forcerowsecurity
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.relkind IN ('r', 'p') AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'truss_internal')
+      ORDER BY 1, 2
     `);
     return res.json({ tables: result.rows });
   } catch (error) {
@@ -748,7 +748,9 @@ router.get("/api/rls/matrix/:schema/:table", async (req, res) => {
   try {
     // Get RLS status for the table
     const rlsStatus = await pool.query(
-      `SELECT rowsecurity, forcerowsecurity FROM pg_tables WHERE schemaname = $1 AND tablename = $2`,
+      `SELECT c.relrowsecurity AS rowsecurity, c.relforcerowsecurity AS forcerowsecurity
+       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r', 'p')`,
       [schema, table]
     );
     const rlsEnabled = rlsStatus.rows[0]?.rowsecurity === true;
@@ -791,8 +793,8 @@ router.get("/api/rls/matrix/:schema/:table", async (req, res) => {
       const roleName = role.rolname;
       const access = {};
       for (const cmd of commands) {
-        // Superusers bypass RLS (unless forcerowsecurity is on)
-        if (role.rolsuper && !forceRls) {
+        // Superusers bypass RLS, also when it is forced
+        if (role.rolsuper) {
           access[cmd] = { allowed: true, reason: "superuser" };
           continue;
         }
