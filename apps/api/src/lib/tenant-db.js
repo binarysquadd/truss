@@ -135,8 +135,8 @@ async function createTenantDatabase(tenantId) {
     await pool.query(`CREATE DATABASE "${dbName}"`);
     log.info({ dbName }, "Database created");
   } catch (err) {
-    // 42P04 = database already exists — that's fine (idempotent)
-    if (err.code === "42P04") {
+    // 42P04 = database already exists, 23505 = another server made it at this moment. Both are fine.
+    if (err.code === "42P04" || err.code === "23505") {
       log.info({ dbName }, "Database already exists, continuing");
     } else {
       log.error({ err: err.message, dbName }, "Failed to create database");
@@ -165,6 +165,9 @@ async function createTenantDatabase(tenantId) {
   return dbName;
 }
 
+// Two servers can set up the same database at once, and CREATE ... IF NOT EXISTS does not cover that.
+const SETUP_LOCK = `SELECT pg_advisory_xact_lock(hashtext('truss_internal.baseline'));`;
+
 /** Run baseline SQL on a fresh tenant database (extensions, config). */
 async function runTenantBaseline(dbName) {
   const tenantPool = getPoolForDatabase(dbName);
@@ -172,6 +175,7 @@ async function runTenantBaseline(dbName) {
 
   try {
     await tenantPool.query(`
+      ${SETUP_LOCK}
       -- Enable commonly-used extensions
       CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
       CREATE EXTENSION IF NOT EXISTS "pg_trgm";
@@ -181,7 +185,7 @@ async function runTenantBaseline(dbName) {
     `);
     // pgvector may not be available on all installations — try but don't fail
     try {
-      await tenantPool.query(`CREATE EXTENSION IF NOT EXISTS "vector"`);
+      await tenantPool.query(`${SETUP_LOCK} CREATE EXTENSION IF NOT EXISTS "vector"`);
     } catch {
       log.warn({ dbName }, "pgvector extension not available — skipping");
     }
@@ -189,7 +193,7 @@ async function runTenantBaseline(dbName) {
     try {
       const { rows } = await tenantPool.query(`SHOW shared_preload_libraries`);
       if (rows[0]?.shared_preload_libraries?.includes("pg_stat_statements")) {
-        await tenantPool.query(`CREATE EXTENSION IF NOT EXISTS pg_stat_statements`);
+        await tenantPool.query(`${SETUP_LOCK} CREATE EXTENSION IF NOT EXISTS pg_stat_statements`);
       }
     } catch (err) {
       log.warn({ dbName, err: err.message }, "pg_stat_statements not enabled, slow-query stats unavailable");
@@ -227,6 +231,7 @@ export async function setupTenantRls(pool, dbName) {
     // Let the login (owner) role switch into them, and give them schema access.
     // Table privileges are granted so that RLS — not a missing GRANT — is the gate.
     await pool.query(`
+      ${SETUP_LOCK}
       GRANT anon, authenticated TO CURRENT_USER;
       GRANT USAGE ON SCHEMA public TO anon, authenticated;
       GRANT SELECT ON ALL TABLES IN SCHEMA public TO anon;

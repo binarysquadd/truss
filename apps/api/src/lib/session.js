@@ -86,10 +86,11 @@ export async function verifySession(req) {
     const pool = getPool();
     if (!pool) return null;
 
-    let result = await pool.query(
+    const findTenant = () => pool.query(
       `SELECT id, identity_id, email, display_name, plan, is_admin, status FROM truss_internal.tenants WHERE identity_id = $1`,
       [identityId]
     );
+    let result = await findTenant();
 
     if (result.rows.length === 0) {
       // Auto-provision tenant on first login. Single-instance core has no plans/trials.
@@ -97,20 +98,25 @@ export async function verifySession(req) {
       const initialPlan = "business";
       result = await pool.query(
         `INSERT INTO truss_internal.tenants (identity_id, email, display_name, is_admin, plan)
-         VALUES ($1, $2, $3, $4, $5) RETURNING id, identity_id, email, display_name, plan, is_admin`,
+         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (identity_id) DO NOTHING RETURNING id, identity_id, email, display_name, plan, is_admin`,
         [identityId, email, email.split("@")[0], isAdmin, initialPlan]
       );
-      // Insert default billing config for new tenant
-      const tenantId = result.rows[0].id;
-      await pool.query(
-        `INSERT INTO truss_internal.billing_config (key, value, tenant_id) VALUES ('plan', $2, $1) ON CONFLICT DO NOTHING`,
-        [tenantId, initialPlan]
-      );
+      if (result.rows.length === 0) {
+        // Another of this person's first requests made the account, and sets up its defaults.
+        result = await findTenant();
+      } else {
+        // Insert default billing config for new tenant
+        const tenantId = result.rows[0].id;
+        await pool.query(
+          `INSERT INTO truss_internal.billing_config (key, value, tenant_id) VALUES ('plan', $2, $1) ON CONFLICT DO NOTHING`,
+          [tenantId, initialPlan]
+        );
 
-      // Auto-provision default org + project (fire-and-forget, don't block login)
-      autoProvisionDefaults(tenantId, email, pool).catch(err => {
-        log.warn({ err: err.message, tenantId }, "failed to auto-provision defaults for new tenant");
-      });
+        // Auto-provision default org + project (fire-and-forget, don't block login)
+        autoProvisionDefaults(tenantId, email, pool).catch(err => {
+          log.warn({ err: err.message, tenantId }, "failed to auto-provision defaults for new tenant");
+        });
+      }
     }
 
     // Update last_login_at
