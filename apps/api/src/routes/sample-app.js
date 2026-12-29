@@ -33,7 +33,7 @@ router.use("/api/sample-app", (req, res, next) => {
   if (!req.tenant?.id) return res.status(401).json({ error: "Authentication required" });
   const isDev = req.tenant?.id?.startsWith("dev-") || req.tenant?.id === "local";
   if (!req.tenant?.isDemo && !req.tenant?.isAdmin && !isDev) {
-    return res.status(403).json({ error: "Sample app is only available in demo mode" });
+    return res.status(403).json({ error: "Only an administrator can load the sample app, because it is shared by the whole server." });
   }
   next();
 });
@@ -582,7 +582,8 @@ router.post("/api/sample-app/load", async (req, res) => {
     for (const sq of savedQueries) {
       await getPool().query(
         `INSERT INTO truss_internal.saved_queries (id, name, sql_text, schema_name, tags, tenant_id)
-         VALUES ($1, $2, $3, 'sample_app', $4, $5)`,
+         VALUES ($1, $2, $3, 'sample_app', $4, $5)
+         ON CONFLICT (id) DO UPDATE SET sql_text = excluded.sql_text, tags = excluded.tags, tenant_id = excluded.tenant_id`,
         [`sample-${sq.name.toLowerCase().replace(/\s+/g, "-")}`, sq.name, sq.sql, sq.tags, tenantId]
       );
     }

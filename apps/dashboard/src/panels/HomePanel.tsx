@@ -600,8 +600,8 @@ export function renderHomeMain(_s: any): React.ReactNode {
           </button>
         </div>
 
-        {/* ── Sample App Hero Card ── */}
-        <div className={`sample-app-card rounded-xl border p-5 transition-all ${sampleAppStatus?.loaded ? "border-emerald-500/20 bg-emerald-500/[0.03]" : "border-accent-500/20 bg-gradient-to-r from-accent-500/[0.06] to-slate-900/40"}`}>
+        {/* ── Sample App Hero Card, for those whom the server allows to load it ── */}
+        {sampleAppStatus && <div className={`sample-app-card rounded-xl border p-5 transition-all ${sampleAppStatus?.loaded ? "border-emerald-500/20 bg-emerald-500/[0.03]" : "border-accent-500/20 bg-gradient-to-r from-accent-500/[0.06] to-slate-900/40"}`}>
           {/* Terminal log view during loading/unloading */}
           {sampleAppTermLine ? (
             <div>
@@ -749,7 +749,7 @@ export function renderHomeMain(_s: any): React.ReactNode {
               </button>
             </div>
           )}
-        </div>
+        </div>}
 
         {/* ── Onboarding welcome card ── */}
         {projectsLoaded && projects.length === 0 && !localStorage.getItem("truss.onboarding.seen") && (
