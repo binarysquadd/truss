@@ -10,7 +10,7 @@ here="$(cd "$(dirname "$0")/.." && pwd)"; cd "$here"
 
 CLUSTER="${CLUSTER:-truss-helm-e2e}" TAG="${TAG:-latest}"   # SKIP_BUILD=1: the images with TAG already exist
 NS=truss
-export KUBECONFIG="$(mktemp)"
+export KUBECONFIG="${E2E_KUBECONFIG:-$(mktemp)}"
 
 cleanup() { kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true; rm -f "$KUBECONFIG"; }
 trap cleanup EXIT

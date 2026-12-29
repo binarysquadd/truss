@@ -12,7 +12,7 @@ VERSION="${TAG:-e2e}"   # SKIP_BUILD=1: the api image with that tag already exis
 here="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$here"
 
-KUBECONFIG_FILE="$(mktemp)"
+KUBECONFIG_FILE="${E2E_KUBECONFIG:-$(mktemp)}"
 export KUBECONFIG="$KUBECONFIG_FILE"
 MGR_PID=""
 
