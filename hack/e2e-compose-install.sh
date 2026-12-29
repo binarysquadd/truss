@@ -142,7 +142,7 @@ ENV
   dc "$u" up -d >"$work/$u.up.log" 2>&1 || { tail -20 "$work/$u.up.log"; exit 1; }
   password=""
   for _ in $(seq 60); do
-    password="$(dc "$u" logs --no-log-prefix truss-api 2>/dev/null | grep "Default admin" | sed -n 's/.*"password":"\([^"]*\)".*/\1/p' | tail -1)"
+    password="$(dc "$u" logs --no-log-prefix truss-api 2>/dev/null | grep "Default admin" | sed -n 's/.*"password":"\([^"]*\)".*/\1/p' | tail -1 || true)"
     [ -n "$password" ] && break; sleep 3
   done
   [ -n "$password" ] || { echo "no admin password in the $FROM log"; dc "$u" logs --tail 40 truss-api; exit 1; }
