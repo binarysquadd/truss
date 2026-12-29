@@ -8,7 +8,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"; cd "$here"
 
-CLUSTER="${CLUSTER:-truss-helm-e2e}"
+CLUSTER="${CLUSTER:-truss-helm-e2e}" TAG="${TAG:-latest}"   # SKIP_BUILD=1: the images with TAG already exist
 NS=truss
 export KUBECONFIG="$(mktemp)"
 
@@ -17,17 +17,19 @@ trap cleanup EXIT
 say() { printf '\n== %s ==\n' "$1"; }
 kexec() { kubectl -n "$NS" exec -i deploy/truss-api -- node -e "$1"; }
 
-say "build the three truss images (cached; :latest is what we load into kind)"
-docker build -q -t ghcr.io/binarysquadd/truss-api:latest -f apps/api/Dockerfile apps/api >/dev/null
-docker build -q -t ghcr.io/binarysquadd/truss-dashboard:latest -f selfhosted/Dockerfile.dashboard . >/dev/null
-docker build -q -t ghcr.io/binarysquadd/truss-mcp:latest -f apps/mcp/Dockerfile apps/mcp >/dev/null
+if [[ -z "${SKIP_BUILD:-}" ]]; then
+say "build the three truss images"
+docker build -q -t ghcr.io/binarysquadd/truss-api:$TAG -f apps/api/Dockerfile apps/api >/dev/null
+docker build -q -t ghcr.io/binarysquadd/truss-dashboard:$TAG -f selfhosted/Dockerfile.dashboard . >/dev/null
+docker build -q -t ghcr.io/binarysquadd/truss-mcp:$TAG -f apps/mcp/Dockerfile apps/mcp >/dev/null
+fi
 
 say "create fresh kind cluster ($CLUSTER)"
 kind create cluster --name "$CLUSTER" --wait 120s
 
 say "load the local truss images into the cluster"
 for img in truss-api truss-dashboard truss-mcp; do
-  kind load docker-image "ghcr.io/binarysquadd/$img:latest" --name "$CLUSTER"
+  kind load docker-image "ghcr.io/binarysquadd/$img:$TAG" --name "$CLUSTER"
 done
 
 say "pre-load all non-truss images into the cluster (so kind never re-pulls — fast + no rate limits)"
@@ -55,7 +57,7 @@ rm -f "$arch_tar"
 say "helm install (backends ON, local image tags)"
 kubectl create namespace "$NS" >/dev/null
 helm install truss charts/truss -n "$NS" \
-  --set images.api.tag=latest --set images.dashboard.tag=latest --set images.mcp.tag=latest \
+  --set images.api.tag=$TAG --set images.dashboard.tag=$TAG --set images.mcp.tag=$TAG \
   --set observability.backends.enabled=true \
   --set publicUrl=http://localhost \
   --set secrets.encryptionKey=e2e-encryption-key-0123456789-abcdefghij   # non-placeholder; the API refuses a "change-me" key in prod

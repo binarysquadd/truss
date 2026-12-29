@@ -5,6 +5,10 @@
 # pipeline by querying the collector's own telemetry + the app metric in Prometheus.
 #
 # Runs locally and in CI (a fresh runner is the clean room).
+#
+# TAG         image tag for this checkout                     e2e
+# SKIP_BUILD  1 = the images with that tag already exist
+# TRUSS_PORT, TRUSS_OAUTH_PORT, TRUSS_MCP_PORT, TRUSS_PROMETHEUS_PORT and TRUSS_GRAFANA_PORT move the published ports.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"; cd "$here"
 
@@ -19,13 +23,16 @@ cleanup() { docker compose "${FILES[@]}" down -v --remove-orphans >/dev/null 2>&
 trap cleanup EXIT
 say() { printf '\n== %s ==\n' "$1"; }
 
-export TRUSS_VERSION=e2e
+export TRUSS_VERSION="${TAG:-e2e}"
+prometheus="http://localhost:${TRUSS_PROMETHEUS_PORT:-9090}" grafana="http://localhost:${TRUSS_GRAFANA_PORT:-3001}"
+if [[ -z "${SKIP_BUILD:-}" ]]; then
 say "build the truss images from source (into the tags compose references)"
 # Build all three locally: the published images are amd64-only, and this must test
 # the source in this checkout.
-docker build -t ghcr.io/binarysquadd/truss-api:e2e -f apps/api/Dockerfile apps/api
-docker build -t ghcr.io/binarysquadd/truss-dashboard:e2e -f selfhosted/Dockerfile.dashboard .
-docker build -t ghcr.io/binarysquadd/truss-mcp:e2e -f apps/mcp/Dockerfile apps/mcp
+docker build -t ghcr.io/binarysquadd/truss-api:$TRUSS_VERSION -f apps/api/Dockerfile apps/api
+docker build -t ghcr.io/binarysquadd/truss-dashboard:$TRUSS_VERSION -f selfhosted/Dockerfile.dashboard .
+docker build -t ghcr.io/binarysquadd/truss-mcp:$TRUSS_VERSION -f apps/mcp/Dockerfile apps/mcp
+fi
 
 say "bring up the self-hosted + observability stacks"
 docker compose "${FILES[@]}" up -d || { docker compose "${FILES[@]}" ps -a; docker compose "${FILES[@]}" logs --tail=30; exit 1; }
@@ -53,7 +60,7 @@ pass=1
 
 # METRICS → Prometheus (published on :9090). The app RED metric arrives via the OTLP →
 # collector → remote-write path (no direct scrape), so its presence proves that whole chain.
-q() { curl -sf "http://localhost:9090/api/v1/query?query=$1" 2>/dev/null; }
+q() { curl -sf "$prometheus/api/v1/query?query=$1" 2>/dev/null; }
 metric_ok=""
 # OTLP metrics push on a ~60s periodic reader, then collector batch + remote-write — allow slack.
 for _ in $(seq 1 50); do
@@ -81,7 +88,7 @@ for _ in $(seq 1 30); do
 done
 [[ -n "$log_ok" ]] && echo "OK: logs → Loki (service_name=truss-api present)" || { echo "FAIL: no truss-api logs in Loki"; pass=0; }
 
-node hack/check-observability.mjs http://localhost:9090 http://localhost:3001 < charts/truss/dashboards/truss-api.json || pass=0
+node hack/check-observability.mjs "$prometheus" "$grafana" < charts/truss/dashboards/truss-api.json || pass=0
 
 say "stack status"
 docker compose "${FILES[@]}" ps --format 'table {{.Service}}\t{{.Status}}'
