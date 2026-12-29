@@ -27,6 +27,18 @@ This creates a `truss` folder, generates strong secrets in `truss/.env.selfhoste
 everything at `http://localhost:3000`. It installs the latest release. Running it again moves you to
 the newest one and keeps your secrets.
 
+For a second install on the same machine, give it its own folder, name and ports. The installer stops
+if the name is already in use.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/binarysquadd/truss/main/install.sh |
+  TRUSS_DIR=truss2 COMPOSE_PROJECT_NAME=truss2 TRUSS_PORT=3001 TRUSS_OAUTH_PORT=4445 sh
+```
+
+Without the installer, set `COMPOSE_PROJECT_NAME`, `TRUSS_PORT`, `TRUSS_OAUTH_PORT` and
+`TRUSS_PUBLIC_URL` in the second env file. Never change the name of an install that has data: it would
+start empty.
+
 For day-to-day commands, backups and a reverse proxy, see
 [selfhosted/README.md](../selfhosted/README.md).
 

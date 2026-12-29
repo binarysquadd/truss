@@ -43,6 +43,10 @@ docker compose -f docker-compose.selfhosted.yml --env-file .env.selfhosted up -d
 The dashboard is served at `http://localhost:3000`. (Prefer one command? The
 [Quickstart](../quickstart/) installer does the download + secret generation for you.)
 
+For a second install on the same machine, set `COMPOSE_PROJECT_NAME`, `TRUSS_PORT`, `TRUSS_OAUTH_PORT`
+and `TRUSS_PUBLIC_URL` in its env file. Two installs with the same name share containers and data
+volumes. Never change the name of an install that has data: it would start empty.
+
 The MCP server is an optional add-on, off by default. Turn it on with
 `docker compose -f docker-compose.selfhosted.yml --profile mcp up -d`; it listens at
 `http://localhost:8765/mcp`.

@@ -18,6 +18,9 @@
 #   All other services are internal to the Docker network.
 #   See comments in each service section to expose additional ports if needed.
 
+# Names the containers and the volumes that hold your data. Do not change it on an existing install:
+# it would start with empty volumes. A second install on this machine needs its own name, set as
+# COMPOSE_PROJECT_NAME in its env file, and its own ports.
 name: truss
 
 services:
@@ -124,18 +127,18 @@ services:
         dsn: postgres://truss:${DB_PASSWORD:-truss}@postgres:5432/truss?sslmode=disable
         serve:
           public:
-            base_url: ${TRUSS_PUBLIC_URL:-http://localhost:3000}/.ory/kratos/public/
+            base_url: ${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}/.ory/kratos/public/
             cors:
               enabled: true
               allowed_origins:
-                - "${TRUSS_PUBLIC_URL:-http://localhost:3000}"
+                - "${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}"
               allowed_methods: ["POST","GET","PUT","PATCH","DELETE"]
               allowed_headers: ["Authorization","Cookie","Content-Type","X-CSRF-Token"]
               exposed_headers: ["Content-Type","Set-Cookie"]
           admin:
             base_url: http://kratos:4434/
         selfservice:
-          default_browser_return_url: ${TRUSS_PUBLIC_URL:-http://localhost:3000}/
+          default_browser_return_url: ${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}/
           methods:
             password:
               enabled: true
@@ -158,15 +161,15 @@ services:
                   display_name: Truss
                   id: localhost
                   origins:
-                    - "${TRUSS_PUBLIC_URL:-http://localhost:3000}"
+                    - "${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}"
             lookup_secret:
               enabled: true
           flows:
             login:
-              ui_url: ${TRUSS_PUBLIC_URL:-http://localhost:3000}/login
+              ui_url: ${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}/login
               lifespan: 10m
             registration:
-              ui_url: ${TRUSS_PUBLIC_URL:-http://localhost:3000}/register
+              ui_url: ${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}/register
               lifespan: 10m
               after:
                 password:
@@ -174,14 +177,14 @@ services:
                     - hook: session
             verification:
               enabled: true
-              ui_url: ${TRUSS_PUBLIC_URL:-http://localhost:3000}/verification
+              ui_url: ${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}/verification
               use: code
             recovery:
               enabled: true
-              ui_url: ${TRUSS_PUBLIC_URL:-http://localhost:3000}/recovery
+              ui_url: ${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}/recovery
               use: code
             settings:
-              ui_url: ${TRUSS_PUBLIC_URL:-http://localhost:3000}/settings
+              ui_url: ${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}/settings
               required_aal: highest_available
         session:
           lifespan: 24h
@@ -327,15 +330,15 @@ services:
       DSN: "postgres://truss:${DB_PASSWORD:-truss}@postgres:5432/truss?sslmode=disable&search_path=hydra"
       # Generate with: openssl rand -hex 16
       SECRETS_SYSTEM: "${HYDRA_SECRETS_SYSTEM:?HYDRA_SECRETS_SYSTEM is required - generate with openssl rand -hex 16}"
-      URLS_SELF_ISSUER: "${HYDRA_ISSUER_URL:-http://localhost:4444}"
-      URLS_LOGIN: "${TRUSS_PUBLIC_URL:-http://localhost:3000}/api/hydra/bridge/login"
-      URLS_CONSENT: "${TRUSS_PUBLIC_URL:-http://localhost:3000}/api/hydra/bridge/consent"
+      URLS_SELF_ISSUER: "${HYDRA_ISSUER_URL:-http://localhost:${TRUSS_OAUTH_PORT:-4444}}"
+      URLS_LOGIN: "${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}/api/hydra/bridge/login"
+      URLS_CONSENT: "${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}/api/hydra/bridge/consent"
     # --dev allows the http issuer used by default; front Hydra with TLS and set
     # HYDRA_ISSUER_URL to a public https URL in production.
     command: serve all --dev
     # OAuth2 public endpoints (token, auth, discovery, jwks) — apps reach Hydra here.
     ports:
-      - "4444:4444"
+      - "${TRUSS_OAUTH_PORT:-4444}:4444"
     # Admin API is internal-only — used by the Truss API, never exposed.
     expose:
       - "4445"
@@ -559,7 +562,7 @@ services:
       # Public URL users hit in the browser. Drives the session-cookie Secure flag:
       # http:// (e.g. localhost) → no Secure (so the cookie isn't dropped over plain
       # HTTP); https:// → Secure. Override with COOKIE_SECURE=true/false if needed.
-      TRUSS_PUBLIC_URL: "${TRUSS_PUBLIC_URL:-http://localhost:3000}"
+      TRUSS_PUBLIC_URL: "${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}"
       # Proxies in front of the API. 1 = the bundled dashboard. Use 2 when your own proxy is in front of it.
       TRUST_PROXY_HOPS: "${TRUST_PROXY_HOPS:-1}"
       # Requests per minute, empty = default: signed-in user, API key per address, everyone else per address.
@@ -662,7 +665,7 @@ services:
       - truss-api
     ports:
       # Main entry point — users access the dashboard here. (unprivileged nginx on :8080)
-      - "3000:8080"
+      - "${TRUSS_PORT:-3000}:8080"
 
   # MCP server — lets an AI agent operate this instance over the Model Context Protocol
   # at http://localhost:8765/mcp. Callers authenticate with a service_role key
@@ -685,7 +688,7 @@ services:
       # Comma-separated: database, diagnostics, auth, platform. Empty = all.
       TRUSS_MCP_TOOLSETS: ${TRUSS_MCP_TOOLSETS:-}
     ports:
-      - "8765:8765"
+      - "${TRUSS_MCP_PORT:-8765}:8765"
 
 volumes:
   truss_backups:
