@@ -85,7 +85,8 @@ drive() {
 # failures of this checkout, so only their names are kept, for the comparison after going back.
 old_release() {
   env BASE="http://localhost:$2" OAUTH="http://localhost:$(($2 + 1))" STATE="$work/$1.state.json" ADMIN_PASSWORD="$4" SIGNUP=open MCP="" AGENTS=old REALTIME="$FROM" USE_INVITE=no \
-    node hack/e2e/truss.mjs check | sed "s/^FAIL /known bug or regression in $FROM: /" | tee "$work/$3.out"
+    node hack/e2e/truss.mjs check | sed "s/^FAIL /known bug or regression in $FROM: /" | tee "$work/$3.out" || true
+  grep -qE "^All steps passed|step\(s\) failed" "$work/$3.out" || bad "the check of $FROM did not finish"
   sed -n "s/^known bug or regression in $FROM: *\([^:]*\):.*/\1/p" "$work/$3.out" | sort >"$work/$3.bugs"
 }
 

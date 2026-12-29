@@ -109,7 +109,8 @@ inspect() {
 # old_release <name>: every check on the published release. Its own bugs are not failures of this checkout.
 old_release() {
   env BASE="http://localhost:$PORT" OAUTH="http://localhost:$((PORT + 1))" STATE="$work/state.json" SIGNUP=open MCP="" AGENTS=old REALTIME="$FROM" USE_INVITE=no \
-    node hack/e2e/truss.mjs check | sed "s/^FAIL /known bug or regression in $FROM: /" | tee "$work/$1.out"
+    node hack/e2e/truss.mjs check | sed "s/^FAIL /known bug or regression in $FROM: /" | tee "$work/$1.out" || true
+  grep -qE "^All steps passed|step\(s\) failed" "$work/$1.out" || bad "the check of $FROM did not finish"
   sed -n "s/^known bug or regression in $FROM: *\([^:]*\):.*/\1/p" "$work/$1.out" | sort >"$work/$1.bugs"
 }
 new_namespace() {
