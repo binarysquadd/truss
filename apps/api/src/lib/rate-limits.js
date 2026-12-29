@@ -67,7 +67,10 @@ export function createRateLimits(env = process.env) {
   const perUser = (req) => (signedInAs(req) ? `user:${signedInAs(req)}` : address(req));
 
   return {
-    console: limiter((req) => (signedInAs(req) ? consoleMax : anonymous), perUser),
+    // Kubernetes checks health from an address that visitors can share, and restarts an API that answers 429.
+    console: limiter((req) => (signedInAs(req) ? consoleMax : anonymous), perUser, {
+      skip: (req) => disabled || req.originalUrl.split("?")[0] === "/api/health" || (signedInAs(req) ? consoleMax : anonymous) === 0,
+    }),
     // Keyed on the address too, because a public key is used by every visitor of an app.
     data: limiter(
       (req) => (verifiedKeyId(req) ? dataMax : anonymous),

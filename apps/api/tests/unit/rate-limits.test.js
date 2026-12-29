@@ -89,3 +89,9 @@ test("the client address skips only trusted proxies", () => {
   assert.equal(clientIp(req, 0), "172.18.0.5");
   assert.equal(clientIp({ socket: { remoteAddress: "10.0.0.1" }, headers: {} }, 1), "10.0.0.1");
 });
+
+test("the health check always answers, because Kubernetes restarts an API that does not", async (t) => {
+  const get = await serve(t);
+  assert.ok(blocked(await times(10, () => get("/api/x"))) > 0);
+  assert.equal(await get("/api/health"), 200);
+});
