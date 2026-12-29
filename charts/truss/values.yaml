@@ -68,7 +68,7 @@ smtp:
 
 postgres:
   storage: 5Gi
-# Database backups taken from the dashboard. The volume is kept on uninstall.
+# Database backups taken from the dashboard. Like the database, the files and the secrets, they are kept on uninstall.
 # When enabled, the API restarts briefly on upgrade because the volume attaches to one pod.
 backups:
   persistence:
