@@ -31,7 +31,18 @@ truss up -d
 
 Each release's Compose file names the matching images, so the two always go together.
 
-Database migrations run on start. Take a backup first.
+Database migrations run on start. Take a backup first. If you installed with `install.sh`, you can also
+run it again from the folder that holds `truss`. Your env file stays as it is, so sign-up and the MCP
+server are on or off as before.
+
+**From 0.5.0 or older:** signing out did not end the session on the server. End all of them once after
+updating, and everybody signs in again:
+
+```bash
+truss exec postgres psql -U truss -c 'UPDATE sessions SET active = false'
+```
+
+To go back, download the Compose file of the older release and run `truss up -d`. Your data still works.
 
 ## Back up and restore
 
@@ -49,6 +60,7 @@ Keep `.env.selfhosted` with them: saved connection passwords cannot be read with
 ```bash
 truss up -d postgres
 gunzip -c truss-20260101.sql.gz | truss exec -T postgres psql -U truss -d postgres
+truss create rustfs && docker cp ./files-backup/. "$(truss ps -aq rustfs)":/data
 truss up -d
 ```
 

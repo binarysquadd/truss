@@ -165,6 +165,7 @@ ENV
   say "back up as documented, then upgrade"
   dc "$u" exec -T postgres pg_dumpall -U truss | gzip >"$work/backup.sql.gz"
   gunzip -t "$work/backup.sql.gz" && ok "backup made ($(wc -c <"$work/backup.sql.gz" | tr -d ' ') bytes)"
+  docker cp "$(dc "$u" ps -q rustfs)":/data "$work/files-backup" >/dev/null 2>&1 && ok "files backed up" || bad "the documented copy of the files failed"
   upgraded="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   cp "$work/new-compose.yml" "$work/$u/docker-compose.selfhosted.yml"
   dc "$u" up -d >"$work/$u.up.log" 2>&1 || { tail -20 "$work/$u.up.log"; bad "up failed"; }
@@ -212,6 +213,13 @@ ENV
   dc "$u" up -d >/dev/null 2>&1
   drive "$u" "$port" check ADMIN_PASSWORD="$password" SIGNUP=closed AGENTS=on
 
+  say "end every session, as documented"
+  dc "$u" exec -T postgres psql -U truss -qc 'UPDATE sessions SET active = false' && sleep 31 # sessions are remembered for 30 seconds
+  node -e 'const s = JSON.parse(require("fs").readFileSync(process.argv[1])); fetch(process.argv[2] + "/api/orgs", { headers: { cookie: "truss_session=" + s.adminCookies.truss_session } }).then((r) => process.exit(r.status === 401 ? 0 : 1))' "$work/$u.state.json" "http://localhost:$port" \
+    && ok "an old session is refused" || bad "an old session still works"
+  drive "$u" "$port" sessions ADMIN_PASSWORD="$password"
+  dc "$u" exec -T postgres psql -U truss -qc 'UPDATE sessions SET active = true'
+
   say "restart the database under the new API"
   dc "$u" restart postgres >/dev/null 2>&1
   drive "$u" "$port" check ADMIN_PASSWORD="$password" SIGNUP=closed AGENTS=on
@@ -222,9 +230,10 @@ ENV
   dc "$u" up -d --wait postgres >/dev/null 2>&1
   gunzip -c "$work/backup.sql.gz" | dc "$u" exec -T postgres psql -U truss -d postgres >"$work/restore.log" 2>&1
   echo "      restore errors: $(grep -c ERROR "$work/restore.log" || true)"; grep ERROR "$work/restore.log" | sort | uniq -c | head
+  dc "$u" create rustfs >/dev/null 2>&1; docker cp "$work/files-backup/." "$(dc "$u" ps -aq rustfs)":/data >/dev/null 2>&1 || bad "the documented restore of the files failed"
   dc "$u" up -d >/dev/null 2>&1
   cp "$work/state.first.json" "$work/$u.state.json"
-  drive "$u" "$port" check ADMIN_PASSWORD="$password" SIGNUP=closed AGENTS=on SERVICES=core
+  drive "$u" "$port" check ADMIN_PASSWORD="$password" SIGNUP=closed AGENTS=on
 esac
 
 [ "$failed" = 0 ] || { printf '\nCOMPOSE INSTALL E2E FAILED\n'; exit 1; }
