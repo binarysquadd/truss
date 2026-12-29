@@ -18,7 +18,7 @@ import logger from "./lib/logger.js";
 import { API_PORT, getActiveDatabaseUrl, getPool, consumptionMetrics } from "./lib/state.js";
 import { maskConnectionString } from "./lib/helpers.js";
 import { ensureInternalSchema } from "./lib/internal.js";
-import { realtimeClients, clientChannels, subscribeClient, unsubscribeClient, closeRevokedKeyClients, closeEndedSessionClients, bootstrapRealtimeListener, presenceJoin, presenceLeave, presenceDisconnect, presenceHeartbeat } from "./lib/realtime.js";
+import { realtimeClients, clientChannels, subscribeClient, unsubscribeClient, closeRevokedKeyClients, closeEndedSessionClients, bootstrapRealtimeListener, syncRealtime, presenceJoin, presenceLeave, presenceDisconnect, presenceHeartbeat } from "./lib/realtime.js";
 import { sessionMiddleware, sessionTokenOf, verifySession, resolveOrg, resolveEnvironment, resolveTenantPool } from "./lib/session.js";
 import { bootstrapAdmin } from "./lib/bootstrap-admin.js";
 import { warnIfKratosAllowsSignup } from "./lib/signup.js";
@@ -757,6 +757,7 @@ ensureInternalSchema().then(async () => {
     setInterval(() => {
       closeRevokedKeyClients().catch((err) => logger.warn({ err: err.message }, "could not check realtime keys"));
       closeEndedSessionClients();
+      syncRealtime();
     }, 30_000).unref();
     // Clean up old logs daily (24h interval)
     const cleanup = () => {

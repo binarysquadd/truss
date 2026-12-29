@@ -121,6 +121,13 @@ export function ensureInternalSchema() {
       created_at timestamptz not null default now()
     );
 
+    -- Which API server delivers an event: the first one to write its id here.
+    create table if not exists truss_internal.webhook_events (
+      id uuid primary key,
+      webhook_id text not null,
+      created_at timestamptz not null default now()
+    );
+
     create table if not exists truss_internal.projects (
       id text primary key default gen_random_uuid()::text,
       name text not null,

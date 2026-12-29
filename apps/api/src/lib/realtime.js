@@ -209,7 +209,7 @@ const MAX_PAYLOAD_BYTES = 7900;
 
 /** The trigger function behind subscriptions and webhooks. Whatever goes wrong in it, the write goes through. */
 function notifyFunctionSql(channel, withTable) {
-  const base = `${withTable ? "'schema', TG_TABLE_SCHEMA, 'table', TG_TABLE_NAME, " : ""}'type', TG_OP, 'ts', now()`;
+  const base = `${withTable ? "'schema', TG_TABLE_SCHEMA, 'table', TG_TABLE_NAME, " : "'event_id', gen_random_uuid(), "}'type', TG_OP, 'ts', now()`;
   return `
     CREATE OR REPLACE FUNCTION truss_internal.${channel}_fn() RETURNS trigger AS $$
     DECLARE
@@ -309,10 +309,11 @@ export async function fireWebhook(webhook, eventType, payload) {
 }
 
 const WEBHOOK_EVENTS = ["INSERT", "UPDATE", "DELETE"];
+const webhookChannel = (id) => `truss_wh_${id}`.replace(/[^a-z0-9_]/gi, "_").toLowerCase();
 
 export async function createWebhookTrigger(webhook) {
   const pool = tablePool(webhook.db_name);
-  const channel = `truss_wh_${webhook.id}`.replace(/[^a-z0-9_]/gi, "_").toLowerCase();
+  const channel = webhookChannel(webhook.id);
   const fnName = `truss_internal.${channel}_fn`;
   const trigName = `${channel}_trg`;
   const names = (webhook.events || WEBHOOK_EVENTS).map((e) => String(e).toUpperCase());
@@ -331,17 +332,19 @@ export async function createWebhookTrigger(webhook) {
 
   webhookTriggers.set(webhook.id, channel);
   await listenOn(webhook.db_name, channel);
+  await tellOtherServers();
 }
 
 export async function dropWebhookTrigger({ id: webhookId, table_schema: tableSchema, table_name: tableName, db_name: dbName }) {
   const pool = tablePool(dbName);
-  const channel = `truss_wh_${webhookId}`.replace(/[^a-z0-9_]/gi, "_").toLowerCase();
+  const channel = webhookChannel(webhookId);
   const fnName = `truss_internal.${channel}_fn`;
   const trigName = `${channel}_trg`;
   try { await pool.query(`DROP TRIGGER IF EXISTS ${quoteIdent(trigName)} ON ${quoteIdent(tableSchema)}.${quoteIdent(tableName)}`); } catch {}
   try { await pool.query(`DROP FUNCTION IF EXISTS ${fnName}() CASCADE`); } catch {}
   await unlistenOn(dbName, channel);
   webhookTriggers.delete(webhookId);
+  await tellOtherServers();
 }
 
 // ─── Listeners: one connection per database that has subscriptions ───
@@ -425,7 +428,17 @@ function scheduleReconnect(key, listener, err) {
   listener.delay = Math.min(listener.delay * 2, 60_000);
 }
 
+/** Every API server hears every event, so the first one to record it delivers it. */
+async function claimEvent(webhookId, eventId) {
+  if (!eventId) return true;
+  const { rowCount } = await getPool().query(
+    `INSERT INTO truss_internal.webhook_events (id, webhook_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [eventId, webhookId]
+  );
+  return rowCount === 1;
+}
+
 export function onNotification(msg) {
+  if (msg.channel === REGISTRY_CHANNEL) return void syncRealtime();
   if (channelTenantMap.has(msg.channel)) {
     try {
       const data = JSON.parse(msg.payload);
@@ -442,12 +455,74 @@ export function onNotification(msg) {
         if (ch !== msg.channel) continue;
         const { rows } = await getPool().query(`SELECT * FROM truss_internal.webhooks WHERE id = $1 AND active = true`, [whId]);
         if (rows.length > 0) {
-          const data = JSON.parse(msg.payload);
-          await fireWebhook(rows[0], data.type, data);
+          const { event_id: eventId, ...data } = JSON.parse(msg.payload);
+          if (await claimEvent(whId, eventId)) await fireWebhook(rows[0], data.type, data);
         }
         break;
       }
     })().catch((err) => log.warn({ err: err.message }, "webhook delivery skipped"));
+  }
+}
+
+// ─── Several API servers ───
+// Each server keeps the active tables and webhooks in memory, so a change made through one is announced to the others.
+
+const REGISTRY_CHANNEL = "truss_registry";
+
+async function tellOtherServers() {
+  await getPool().query(`SELECT pg_notify($1, '')`, [REGISTRY_CHANNEL]).catch((err) => log.warn({ err: err.message }, "could not announce a realtime change"));
+}
+
+let _syncing = null;
+let _syncAgain = false;
+
+/** Listen to exactly the tables and webhooks that are active in the database. */
+export function syncRealtime() {
+  if (_syncing) { _syncAgain = true; return _syncing; }
+  _syncing = readRegistry()
+    .catch((err) => log.warn({ err: err.message }, "could not read the realtime tables"))
+    .finally(() => {
+      _syncing = null;
+      if (_syncAgain) { _syncAgain = false; return syncRealtime(); }
+    });
+  return _syncing;
+}
+
+const listenersOf = (channel) => [..._listeners].filter(([, l]) => l.channels.has(channel)).map(([key]) => key);
+
+async function moveListener(channel, dbName) {
+  for (const key of listenersOf(channel)) if (key !== (dbName || "")) await unlistenOn(key, channel);
+  if (!listenersOf(channel).length) await listenOn(dbName, channel);
+}
+
+async function readRegistry() {
+  const pool = getPool();
+  if (!pool) return;
+  // What this server knew before the read. Anything it adds meanwhile is left alone.
+  const known = [...channelTenantMap.keys()];
+  const knownWebhooks = [...webhookTriggers];
+  const { rows } = await pool.query(`SELECT schema_name, table_name, tenant_id, db_name FROM truss_internal.realtime_subscriptions WHERE active = true`);
+  const active = new Set();
+  for (const row of rows) {
+    const channel = realtimeChannelName(row.schema_name, row.table_name, row.tenant_id);
+    active.add(channel);
+    channelTenantMap.set(channel, row.tenant_id);
+    channelSource.set(channel, row.db_name);
+    await moveListener(channel, row.db_name);
+  }
+  for (const channel of known.filter((c) => !active.has(c))) {
+    channelTenantMap.delete(channel);
+    channelSource.delete(channel);
+    for (const key of listenersOf(channel)) await unlistenOn(key, channel);
+  }
+  const { rows: webhooks } = await pool.query(`SELECT id, db_name FROM truss_internal.webhooks WHERE active = true`);
+  for (const { id, db_name: dbName } of webhooks) {
+    webhookTriggers.set(id, webhookChannel(id));
+    await moveListener(webhookChannel(id), dbName);
+  }
+  for (const [id, channel] of knownWebhooks.filter(([id]) => !webhooks.some((w) => w.id === id))) {
+    webhookTriggers.delete(id);
+    for (const key of listenersOf(channel)) await unlistenOn(key, channel);
   }
 }
 
@@ -467,6 +542,7 @@ export async function subscribeTable({ schema, table, tenantId = null, dbName = 
   channelTenantMap.set(channel, tenantId);
   channelSource.set(channel, dbName);
   await listenOn(dbName, channel);
+  await tellOtherServers();
   return channel;
 }
 
@@ -482,6 +558,7 @@ export async function unsubscribeTable({ schema, table, tenantId = null }) {
   channelTenantMap.delete(channel);
   channelSource.delete(channel);
   await unlistenOn(dbName, channel);
+  await tellOtherServers();
 }
 
 /** Close every listener for good. */
@@ -562,6 +639,7 @@ export async function bootstrapRealtimeListener() {
   try {
     await ensureInternalSchema();
     await retireOldTriggers();
+    await listenOn(null, REGISTRY_CHANNEL);
     const { rows } = await pool.query(`SELECT schema_name, table_name, tenant_id, db_name FROM truss_internal.realtime_subscriptions WHERE active = true`);
     for (const row of rows) {
       const channel = realtimeChannelName(row.schema_name, row.table_name, row.tenant_id);
