@@ -15,7 +15,7 @@
  * MCP             address of the MCP server for keys     BASE/mcp. Empty = skip
  * OAUTH           address of the OAuth2 server           skip when empty
  * RESOLVE         name=address, for a test name that is in no DNS
- * SERVICES        all, or core (no storage and OAuth2)   all
+ * SERVICES        what the install has besides sign-in   storage,oauth,cache,gateway. core = none of them
  */
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
@@ -27,7 +27,8 @@ const BASE = (env.BASE || "http://localhost:3000").replace(/\/$/, "");
 const STATE = env.STATE || "truss-e2e-state.json";
 const ADMIN = env.ADMIN_EMAIL || "admin@truss.local";
 const MCP = env.MCP ?? `${BASE}/mcp`;
-const ALL = env.SERVICES !== "core";
+const SERVICES = (env.SERVICES || "storage,oauth,cache,gateway").split(",");
+const has = (service) => SERVICES.includes(service);
 const PASSWORD = "Upgrade-check-9471-pass";
 const HOOK_URL = "http://192.0.2.1/hook"; // a documentation address: nothing answers, and the attempt is logged
 
@@ -208,12 +209,14 @@ async function seed() {
   });
   await must("saved query", async () => { await admin.good("POST", "/api/sql/saved-queries", { name: `saved ${run}`, sql: "select 1" }); });
   await must("pending invitation", async () => { s.invite = (await admin.good("POST", `/api/orgs/${s.org}/invite`, { email: s.invitee, role: "member" })).token; });
-  if (ALL) {
+  if (has("storage")) {
     await must("stored file", async () => {
       await admin.good("GET", "/api/storage/buckets");
       s.file = `kept ${run} `.repeat(2000);
       await admin.good("POST", `/api/storage/buckets/${s.bucket}/objects/upload-text`, { key: "docs/kept.txt", content: s.file });
     });
+  }
+  if (has("oauth")) {
     await must("OAuth2 client", async () => {
       const c = await admin.good("POST", "/api/hydra/clients", { client_name: `client ${run}`, grant_types: ["client_credentials"], response_types: ["token"], scope: "read", token_endpoint_auth_method: "client_secret_post" });
       s.oauth = { id: c.client_id, secret: c.client_secret };
@@ -314,7 +317,7 @@ async function check() {
     assert.ok(JSON.stringify(await admin.good("GET", "/api/sql/saved-queries")).includes(`saved ${s.run}`));
     assert.ok((await admin.good("GET", "/api/backups")).backups.length >= s.backups);
   });
-  if (ALL) {
+  if (has("storage")) {
     await step("stored file downloads unchanged, and a new one uploads", async () => {
       const text = async (name) => {
         const link = await admin.good("POST", `/api/storage/buckets/${s.bucket}/objects/presign-download`, { key: name });
@@ -326,6 +329,8 @@ async function check() {
       await admin.good("POST", `/api/storage/buckets/${s.bucket}/objects/upload-text`, { key: `new-${mark}.txt`, content: "new" });
       assert.equal(await text(`new-${mark}.txt`), "new");
     });
+  }
+  if (has("oauth")) {
     await step("OAuth2 client is kept and gets a token", async () => {
       // After a database restart Hydra fails once for each old connection. Say so, and expect it to recover.
       let failures = 0;
@@ -336,10 +341,14 @@ async function check() {
       }, 20);
       return (await oauthToken(s.oauth)) || (failures ? `${failures} failed request(s) first` : undefined);
     });
+  }
+  if (has("cache")) {
     await step("cache", async () => {
       await admin.good("PUT", `/api/cache/keys/e2e-${mark}`, { value: "v", ttl: 60 });
       assert.equal((await admin.good("GET", `/api/cache/keys/e2e-${mark}`)).value, "v");
     });
+  }
+  if (has("gateway")) {
     await step("permissions and gateway services answer", async () => {
       await admin.good("GET", "/api/keto/health");
       await admin.good("GET", "/api/oathkeeper/health");
