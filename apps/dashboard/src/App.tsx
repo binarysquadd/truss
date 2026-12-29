@@ -2402,13 +2402,11 @@ function App() {
       const body = await parseApiResponse(res);
       if (res.ok && body.projects) {
         setProjects(body.projects as Record<string, any>[]);
-        if (!activeProjectId && (body.projects as any[]).length > 0) {
-          setActiveProjectId((body.projects as any[])[0].id);
-        }
+        setActiveProjectId((current) => current || (body.projects as any[])[0]?.id || null);
       }
     } catch {}
     setProjectsLoaded(true);
-  }, [apiBaseUrl, activeProjectId]);
+  }, [apiBaseUrl]);
 
   const loadOrgs = useCallback(async () => {
     try {
@@ -2420,14 +2418,11 @@ function App() {
         // Auto-select first org if none selected or current org not in user's list
         // (prevents demo org ID lingering after switching from demo to real account)
         if (orgList.length > 0) {
-          const currentValid = activeOrgId && orgList.some((o: any) => o.id === activeOrgId);
-          if (!currentValid) {
-            setActiveOrgId(orgList[0].id);
-          }
+          setActiveOrgId((current) => (current && orgList.some((o: any) => o.id === current) ? current : orgList[0].id));
         }
       }
     } catch {}
-  }, [apiBaseUrl, activeOrgId]);
+  }, [apiBaseUrl]);
 
   // Load environments when active project changes
   useEffect(() => {
@@ -2499,8 +2494,8 @@ function App() {
   }, [loadProjectDetail]);
 
   useEffect(() => {
-    loadTablesToMove();
-  }, [loadTablesToMove]);
+    if (session?.id) loadTablesToMove();
+  }, [session?.id, loadTablesToMove]);
 
   // Resolve pending project slug from URL routing (/p/:slug/...)
   useEffect(() => {
@@ -2648,7 +2643,15 @@ function App() {
     setSampleAppLoading(false);
   }, [apiBaseUrl, fetchMetadata]);
 
+  // Nothing loads before sign-in, and organizations come first because the rest belongs to the active one.
+  const [loadedOrgsFor, setLoadedOrgsFor] = useState<string | null>(null);
+  const sessionId = session?.id ?? null;
   useEffect(() => {
+    if (sessionId) loadOrgs().then(() => setLoadedOrgsFor(sessionId));
+  }, [sessionId, loadOrgs]);
+
+  useEffect(() => {
+    if (!sessionId || loadedOrgsFor !== sessionId) return;
     fetchMetadata();
     fetchCurrentConnection();
     fetchIntegrationsStatus();
@@ -2658,7 +2661,6 @@ function App() {
     loadEnvironment();
     loadProjects();
     loadKetoHealth();
-    loadOrgs();
     loadSampleAppStatus();
     // Load Hydra health on startup
     apiFetch(`${apiBaseUrl}/api/hydra/health`).then(r => r.json()).then(setHydraHealth).catch(() => {});
@@ -2670,7 +2672,7 @@ function App() {
     apiFetch(`${apiBaseUrl}/api/cache/status`).then(r => r.json()).then(setCacheHealth).catch(() => {});
     // Load latency percentiles for Home widget
     loadLatencyPercentiles();
-  }, [fetchMetadata, fetchCurrentConnection, fetchIntegrationsStatus, loadConsumption, loadSavedQueriesFromServer, loadEnvironment, loadProjects, loadKetoHealth, loadOrgs, loadLatencyPercentiles, loadSampleAppStatus, apiBaseUrl]);
+  }, [sessionId, loadedOrgsFor, activeOrgId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Cleanup terminal interval on unmount
   useEffect(() => {

@@ -555,6 +555,12 @@ services:
       # http:// (e.g. localhost) → no Secure (so the cookie isn't dropped over plain
       # HTTP); https:// → Secure. Override with COOKIE_SECURE=true/false if needed.
       TRUSS_PUBLIC_URL: "${TRUSS_PUBLIC_URL:-http://localhost:3000}"
+      # Proxies in front of the API. 1 = the bundled dashboard. Use 2 when your own proxy is in front of it.
+      TRUST_PROXY_HOPS: "${TRUST_PROXY_HOPS:-1}"
+      # Requests per minute, empty = default: signed-in user, API key per address, everyone else per address.
+      TRUSS_RATE_LIMIT_CONSOLE: "${TRUSS_RATE_LIMIT_CONSOLE:-}"
+      TRUSS_RATE_LIMIT_DATA: "${TRUSS_RATE_LIMIT_DATA:-}"
+      TRUSS_RATE_LIMIT_ANONYMOUS: "${TRUSS_RATE_LIMIT_ANONYMOUS:-}"
       # Tracing is opt-in. Empty = off. The bundled observability overlay sets this to the
       # OTel Collector; or point it at your own collector. Metrics (/metrics) + JSON logs are
       # always on regardless.

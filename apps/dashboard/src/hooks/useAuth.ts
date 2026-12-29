@@ -58,19 +58,25 @@ export function useAuth(apiBaseUrl: string) {
 
   // ─── Callbacks ─────────────────────────────────────────────────────────────
 
-  const refreshSession = useCallback(() => {
-    return apiFetch(`${apiBaseUrl}/api/auth/session`)
-      .then(r => r.ok ? r.json() : r.json().catch(() => null))
-      .then(data => {
+  // Several requests can fail together, so they share one check.
+  const sessionCheck = useRef<Promise<void> | null>(null);
+
+  const refreshSession = useCallback((): Promise<void> => {
+    const check = async (): Promise<void> => {
+      try {
+        const resp = await apiFetch(`${apiBaseUrl}/api/auth/session`);
+        // Being rate limited, or a server that is restarting, says nothing about the session: ask again.
+        if (resp.status === 429 || resp.status >= 500) {
+          const seconds = Number(resp.headers.get("retry-after")) || 3;
+          await new Promise((done) => setTimeout(done, Math.min(seconds, 60) * 1000));
+          return check();
+        }
+        const data = await resp.json().catch(() => null);
         if (data?.authRequired !== undefined) setAuthRequired(data.authRequired);
         if (data?.tenant) {
           // If the API returns a demo tenant but user didn't navigate to /demo/,
           // treat as unauthenticated — show the login screen, not the demo dashboard.
-          if (data.tenant.isDemo && !isDemoMode()) {
-            // Don't set session — user will see auth gate
-            setAuthChecked(true);
-            return;
-          }
+          if (data.tenant.isDemo && !isDemoMode()) return;
           // Real (non-demo) tenant returned — clear demo mode flag so apiFetch
           // stops sending X-Demo header. Without this, navigating away from /demo/
           // still sends X-Demo:true on every request → API returns demo data.
@@ -80,9 +86,13 @@ export function useAuth(apiBaseUrl: string) {
           setSession(data.tenant);
           if (data.tenant.isDemo) setShowDemoWelcome(true);
         }
-        setAuthChecked(true);
-      })
-      .catch(() => setAuthChecked(true));
+      } catch { /* offline: keep what we have */ }
+    };
+    sessionCheck.current ??= check().finally(() => {
+      sessionCheck.current = null;
+      setAuthChecked(true);
+    });
+    return sessionCheck.current;
   }, [apiBaseUrl]);
 
   const handleLogin = useCallback(async () => {
@@ -91,7 +101,7 @@ export function useAuth(apiBaseUrl: string) {
     try {
       const flowRes = await apiFetch(`${apiBaseUrl}/api/auth/login`);
       const flow = await flowRes.json();
-      if (!flow.id) throw new Error("Failed to initialize login");
+      if (!flow.id) throw new Error(typeof flow.error === "string" ? flow.error : "Failed to initialize login");
 
       const submitRes = await apiFetch(`${apiBaseUrl}/api/auth/login`, {
         method: "POST",
@@ -151,7 +161,7 @@ export function useAuth(apiBaseUrl: string) {
         // Step 1: Init flow + send code
         const flowRes = await apiFetch(`${apiBaseUrl}/api/auth/login`);
         const flow = await flowRes.json();
-        if (!flow.id) throw new Error("Failed to initialize login");
+        if (!flow.id) throw new Error(typeof flow.error === "string" ? flow.error : "Failed to initialize login");
 
         const submitRes = await apiFetch(`${apiBaseUrl}/api/auth/login`, {
           method: "POST",
@@ -323,7 +333,7 @@ export function useAuth(apiBaseUrl: string) {
     try {
       const flowRes = await apiFetch(`${apiBaseUrl}/api/auth/register`);
       const flow = await flowRes.json();
-      if (!flow.id) throw new Error("Failed to initialize registration");
+      if (!flow.id) throw new Error(typeof flow.error === "string" ? flow.error : "Failed to initialize registration");
 
       const submitRes = await apiFetch(`${apiBaseUrl}/api/auth/register`, {
         method: "POST",

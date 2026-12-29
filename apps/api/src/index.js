@@ -29,8 +29,7 @@ import { seedDevTenants } from "./lib/dev-tenants.js";
 import { setupTenantRls } from "./lib/tenant-db.js";
 import swaggerUi from "swagger-ui-express";
 import { openApiBase } from "./docs/openapi-base.js";
-// NOTE: `express-rate-limit` must be installed: npm i express-rate-limit
-import rateLimit from "express-rate-limit";
+import { clientIp, createRateLimits, trustedProxyHops } from "./lib/rate-limits.js";
 
 // ─── Route modules ───
 import { startBackupScheduler } from "./lib/backups.js";
@@ -79,7 +78,7 @@ const app = express();
 // the real client IP — otherwise express-rate-limit buckets every client under the
 // proxy IP (one attacker locks out all logins) and X-Forwarded-For is unverifiable.
 // Default 1 hop; set TRUST_PROXY_HOPS to match your proxy chain (0 = don't trust).
-app.set("trust proxy", Number(process.env.TRUST_PROXY_HOPS ?? 1));
+app.set("trust proxy", trustedProxyHops());
 
 // ─── Cloud overlay hook (open-core composition) ───
 // OSS builds have no ./cloud/ module, so this is a no-op and the app runs as the
@@ -507,48 +506,19 @@ app.use("/v1/docs", swaggerUi.serve, swaggerUi.setup(openApiBase, {
 app.get("/v1/openapi.json", (_req, res) => res.json(openApiBase));
 
 // ─── Rate limiting ───
-// Opt-out for test runs: a full smoke suite fires hundreds of requests from one IP
-// and would otherwise trip these limits. NEVER set this in production.
-const RATE_LIMIT_DISABLED = process.env.TRUSS_DISABLE_RATE_LIMIT === "true";
-
-const generalLimiter = rateLimit({
-  windowMs: 60 * 1000, // 1 minute
-  max: 200,            // 200 requests per minute per IP
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: "Too many requests. Please try again later." },
-  skip: () => RATE_LIMIT_DISABLED,
-});
-
-const strictLimiter = rateLimit({
-  windowMs: 60 * 1000, // 1 minute
-  max: 30,             // 30 requests per minute per IP for expensive operations
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: "Too many requests. Please try again later." },
-  skip: () => RATE_LIMIT_DISABLED,
-});
-
-const adminLimiter = rateLimit({
-  windowMs: 60 * 1000, // 1 minute
-  max: 30,             // 30 requests per minute per IP for admin endpoints
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: "Too many admin requests. Please try again later." },
-  skip: (req) => RATE_LIMIT_DISABLED || req.method === "GET", // only limit state-changing admin operations
-});
-
-app.use("/api/", generalLimiter);
-app.use("/v1/", generalLimiter);
-app.use("/api/admin/", adminLimiter);
-app.post("/api/sql/query", strictLimiter);
-app.post("/api/backups/snapshot", strictLimiter);
-app.post("/api/branches", strictLimiter);
-app.post("/api/webhooks/:id/test", strictLimiter);
-app.post("/api/webhooks/:id/replay/:logId", strictLimiter);
-app.post("/api/auth/register", strictLimiter);
-app.post("/api/auth/recovery", strictLimiter);
-app.post("/api/auth/login/magic-link", strictLimiter);
+// The console and the data API have separate budgets. See lib/rate-limits.js for who is counted how.
+const limits = createRateLimits();
+app.use("/api/", limits.console);
+app.use("/v1/", limits.data);
+app.use("/api/admin/", limits.admin);
+app.post("/api/sql/query", limits.expensive);
+app.post("/api/backups/snapshot", limits.expensive);
+app.post("/api/branches", limits.expensive);
+app.post("/api/webhooks/:id/test", limits.expensive);
+app.post("/api/webhooks/:id/replay/:logId", limits.expensive);
+app.post("/api/auth/register", limits.credentials);
+app.post("/api/auth/recovery", limits.credentials);
+app.post("/api/auth/login/magic-link", limits.credentials);
 
 // ─── Mount routes ───
 app.use(sqlRoutes);
@@ -603,7 +573,7 @@ httpServer.on("upgrade", async (req, socket, head) => {
   }
 
   // Per-IP WebSocket connection limit
-  const wsIp = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.socket.remoteAddress || "unknown";
+  const wsIp = clientIp(req);
   const wsIpCount = wsConnectionsPerIp.get(wsIp) || 0;
   if (wsIpCount >= WS_MAX_PER_IP) {
     socket.write("HTTP/1.1 429 Too Many Connections\r\n\r\n");

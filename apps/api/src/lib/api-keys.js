@@ -3,6 +3,7 @@ import { getPool, getPoolForDatabase } from "./state.js";
 import { ensureInternalSchema } from "./internal.js";
 import { logSecurityEvent } from "./observability.js";
 import { ensureTenantDatabase } from "./tenant-db.js";
+import { markKeyVerified } from "./rate-limits.js";
 
 // ─── API Key helpers ───
 
@@ -82,6 +83,7 @@ export async function apiKeyAuth(req, res, next) {
     await ensureInternalSchema();
     const key = await resolveApiKey(rawKey);
     if (!key) return res.status(403).json({ error: "Invalid or revoked API key." });
+    markKeyVerified(rawKey, key.id);
     const rate = await checkRateLimit(key.id, key.rateLimit);
     res.set("X-RateLimit-Limit", String(rate.limit));
     res.set("X-RateLimit-Remaining", String(rate.remaining));

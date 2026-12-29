@@ -201,7 +201,7 @@ All errors return a consistent JSON structure:
 
 ## Rate limiting
 
-Rate limiting is opt-in per API key. In the open-source core there is **no default limit** — keys are unlimited unless you set a per-key `rate_limit` (requests/minute). Every response still carries the limit headers; when a key is unlimited they report `-1`:
+Each valid key may make 3000 requests a minute from one address (`TRUSS_RATE_LIMIT_DATA`, see [Configuration](../../getting-started/configuration/#request-limits)). You can also set a `rate_limit` (requests a minute) on a key, which counts its requests from all addresses together. Every response has headers for the limit on the key. Without one they report `-1`:
 
 ```
 X-RateLimit-Limit: -1

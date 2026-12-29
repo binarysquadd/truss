@@ -91,7 +91,7 @@ Revoked keys immediately stop working. The key row is kept for audit purposes bu
 
 ## Rate limiting
 
-Rate limiting is opt-in per API key. In the open-source core there is **no default limit** — keys are unlimited unless you set a per-key `rate_limit` (requests/minute) on the key. The limit headers are returned on every response; when a key is unlimited they report `-1`:
+Each valid key may make 3000 requests a minute from one address (`TRUSS_RATE_LIMIT_DATA`, see [Configuration](../../getting-started/configuration/#request-limits)). You can also set a `rate_limit` (requests a minute) on a key, which counts its requests from all addresses together. Every response has headers for the limit on the key. Without one they report `-1`:
 
 ```
 X-RateLimit-Limit: -1
@@ -105,7 +105,7 @@ When a per-key limit is configured, the headers report that limit and the remain
 - Keys are stored as SHA-256 hashes — the raw key is never stored
 - Each key tracks `last_used_at` for auditing
 - Revoked keys are rejected immediately
-- Rate limiting is per-key, in-memory, with a 60-second sliding window
+- Request limits are kept in memory, in 60-second windows
 
 ## Key Rotation
 

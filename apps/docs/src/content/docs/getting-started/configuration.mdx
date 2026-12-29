@@ -21,6 +21,25 @@ That's it. Everything else is optional — Truss works with just a database.
 | `QUERY_TIMEOUT_MS` | Max query execution time (ms) | `10000` |
 | `SQL_MAX_ROWS` | Max rows returned by the SQL workbench | `200` |
 
+## Request limits
+
+Limits are per minute and kept in memory by each API process. Over the limit, the API answers `429`
+with a `Retry-After` header. The console waits and keeps you signed in.
+
+| Variable | Applies to | Default |
+|----------|------------|---------|
+| `TRUSS_RATE_LIMIT_CONSOLE` | `/api/*`, for each signed-in user | `1000` |
+| `TRUSS_RATE_LIMIT_DATA` | `/v1/*`, for each valid API key and address | `3000` |
+| `TRUSS_RATE_LIMIT_ANONYMOUS` | Both, for each address without a valid session or key. This includes sign-in attempts | `200` |
+| `TRUST_PROXY_HOPS` | How many proxies are in front of the API | `1` |
+
+`0` turns a limit off. Sign-up, password recovery, queries in the SQL workbench, snapshots, branches
+and webhook tests are also limited to 30 a minute, whatever these settings say.
+
+The dashboard container is one proxy. If you put your own in front of it, set `TRUST_PROXY_HOPS=2`,
+otherwise all visitors count as one address. Do not set it higher than the real number: visitors
+could then fake their address.
+
 ## Authentication (Ory Kratos)
 
 Required for user authentication. Without these, the dashboard runs in dev mode (no login required).

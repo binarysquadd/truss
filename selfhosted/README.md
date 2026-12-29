@@ -61,8 +61,8 @@ truss up -d
 
 ## Use your own address
 
-Set `TRUSS_PUBLIC_URL=https://truss.example.com` in `.env.selfhosted`, then send traffic to port
-3000. With Caddy, which also gets the certificate:
+Set `TRUSS_PUBLIC_URL=https://truss.example.com` and `TRUST_PROXY_HOPS=2` in `.env.selfhosted`, then
+send traffic to port 3000. The second setting makes request limits count each visitor, not your proxy. With Caddy, which also gets the certificate:
 
 ```
 truss.example.com {
