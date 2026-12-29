@@ -46,7 +46,10 @@ before(async () => {
 });
 
 beforeEach(() => { calls.length = 0; delete process.env.TRUSS_ALLOW_SIGNUP; });
-after(async () => { server.close(); kratos.close(); if (db) await db.end(); });
+after(async () => {
+  server?.close(); kratos.close();
+  if (db) { await db.query("DELETE FROM truss_internal.organizations WHERE slug = 'acme'"); await db.end(); }
+});
 
 const register = async (body) => {
   const res = await fetch(`${at(server)}/api/auth/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });

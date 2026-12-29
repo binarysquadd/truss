@@ -27,6 +27,7 @@ before(async () => {
 after(async () => {
   if (!URL_) return;
   server.close();
+  await db.query("DROP TABLE IF EXISTS truss_internal.usage_snapshots");
   await db.end();
 });
 

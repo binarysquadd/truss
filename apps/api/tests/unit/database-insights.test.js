@@ -31,7 +31,7 @@ before(async () => {
     ALTER TABLE shop.orders FORCE ROW LEVEL SECURITY;`);
 });
 
-after(async () => { server.close(); oathkeeper.close(); if (db) { await db.query("DROP SCHEMA shop CASCADE"); await db.end(); } });
+after(async () => { server.close(); oathkeeper.close(); if (db) { await db.query("DROP SCHEMA shop CASCADE; DELETE FROM truss_internal.audit_logs WHERE resource_id IN ('photos_2024', 'photosX2024', 'k')"); await db.end(); } });
 
 const get = async (path) => {
   const res = await fetch(`http://127.0.0.1:${server.address().port}${path}`);
