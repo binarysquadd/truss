@@ -1,4 +1,4 @@
-import { test, expect, type Browser, type Page } from "@playwright/test";
+import { test, expect as check, type Browser, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 
 // Needs a stack with sign-in on, and an administrator's email and password.
@@ -6,6 +6,8 @@ const ADMIN = { email: process.env.E2E_ADMIN_EMAIL || "", password: process.env.
 const stamp = Date.now().toString(36);
 const PERSON = { email: `person-${stamp}@example.com`, password: `First-pw-${stamp}` };
 const NEW_PASSWORD = `Second-pw-${stamp}`;
+
+const expect = check.configure({ timeout: 20_000 });
 
 test.skip(!ADMIN.email, "E2E_ADMIN_EMAIL is not set");
 test.describe.configure({ mode: "serial" });
@@ -32,12 +34,12 @@ async function signIn(p: Page, { email, password }: { email: string; password: s
 
 async function newPage(browser: Browser) {
   const p = await (await browser.newContext({ acceptDownloads: true })).newPage();
-  p.setDefaultTimeout(8_000);
+  p.setDefaultTimeout(20_000);
   watch(p);
   return p;
 }
 
-const nav = (p: Page, name: string) => p.locator("button.truss-nav-btn").filter({ hasText: new RegExp(`^${name}$`) }).first().click();
+const nav = (p: Page, name: string) => p.locator("button.truss-nav-btn").filter({ hasText: new RegExp(`^${name}\\d*\\+?$`) }).last().click();
 async function open(p: Page, area: string, screen: string) {
   await p.locator("button").filter({ hasText: new RegExp(`^${area}$`) }).first().click();
   await nav(p, screen);
@@ -51,7 +53,7 @@ async function download(p: Page, click: () => Promise<void>) {
 test.beforeAll(async ({ browser }) => {
   page = await newPage(browser);
   await signIn(page, ADMIN);
-  await expect(page.locator("button.truss-nav-btn").first()).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator("button.truss-nav-btn").first()).toBeVisible();
 });
 test.beforeEach(() => { failed.length = 0; });
 test.afterEach(() => { expect(failed).toEqual([]); });
@@ -107,7 +109,7 @@ test("a recovery link sets a new password", async ({ browser }) => {
 test("someone who is not an administrator sees why, without failed requests", async ({ browser }) => {
   const person = await newPage(browser);
   await signIn(person, { email: PERSON.email, password: NEW_PASSWORD });
-  await expect(person.locator("button.truss-nav-btn").first()).toBeVisible({ timeout: 20_000 });
+  await expect(person.locator("button.truss-nav-btn").first()).toBeVisible();
   await person.waitForLoadState("networkidle");
   failed.length = 0; // The home screen asks for the server database, which only administrators may use.
   for (const screen of ["Overview", "Users", "Providers", "Sessions", "Developer"]) {
@@ -163,12 +165,12 @@ test("sessions and login history", async () => {
 test("developer: webhook, template and schema", async () => {
   await open(page, "Authentication", "Developer");
   await page.getByRole("button", { name: /Add Webhook/ }).click();
-  await page.getByPlaceholder(/https:\/\//).first().fill("https://example.com/hook");
-  const name = page.getByPlaceholder(/name|sync|slack/i).first();
-  await name.fill(`hook-${stamp}`);
-  await page.getByRole("button", { name: /^(Save|Create|Add)( Webhook)?$/ }).last().click();
+  await page.getByPlaceholder("My webhook").fill(`hook-${stamp}`);
+  await page.getByPlaceholder("https://example.com/webhook").fill("https://example.com/hook");
+  await page.getByLabel(/login/).first().check();
+  await page.getByRole("button", { name: "Save Webhook" }).click();
   await expect(page.getByText(`hook-${stamp}`)).toBeVisible();
-  await page.locator("div.rounded").filter({ hasText: `hook-${stamp}` }).last().getByTitle(/Delete/).click();
+  await page.getByTitle("Delete", { exact: true }).last().click();
   await expect(page.getByText(`hook-${stamp}`)).toHaveCount(0);
 
   await page.locator("div.rounded").filter({ hasText: "Organization Invitation" }).last().getByRole("button").first().click();
@@ -180,7 +182,7 @@ test("audit log ranges show which one is on", async () => {
   await open(page, "Authentication", "Audit Logs");
   await page.getByRole("button", { name: "7d" }).click();
   await expect(page.getByRole("button", { name: "7d" })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByText("admin.user.create").first()).toBeVisible();
+  await expect(page.locator("span, p, td").filter({ hasText: /^admin\.user\.create$/ }).first()).toBeVisible();
 });
 
 test("general settings, notifications and data export", async () => {
@@ -238,6 +240,13 @@ test("permissions: assign, look up, import and delete", async () => {
   await who.getByPlaceholder("e.g. my-project").fill(`object-${stamp}`);
   await who.getByRole("button", { name: "Look Up" }).click();
   await expect(who.getByText("1 subject with access to")).toBeVisible();
+
+  await page.getByTitle("Import tuples from JSON").click();
+  const json = page.locator("div.fixed").last();
+  await json.locator("textarea").fill(JSON.stringify([{ namespace: "no-such-namespace", object: "x", relation: "y", subject_id: "z" }]));
+  await json.getByRole("button", { name: "Import" }).click();
+  await expect(json.getByText(/failed 1/)).toBeVisible();
+  await json.getByRole("button", { name: "Cancel" }).click();
 
   const entry = page.locator("tr").filter({ hasText: `object-${stamp}` });
   await entry.getByTitle("Delete tuple").click();

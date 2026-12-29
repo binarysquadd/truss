@@ -3312,8 +3312,11 @@ function App() {
     try {
       const response = await apiFetch(`${apiBaseUrl}/api/auth/security-config`);
       const body = await parseApiResponse(response);
-      if (response.ok) setAuthSecurityConfig(body);
-    } catch { /* ignore */ }
+      if (!response.ok) throw new Error(body.error || "The sign-in settings could not be loaded.");
+      setAuthSecurityConfig(body);
+    } catch (error) {
+      setAuthStatsError(error instanceof Error ? error.message : "The sign-in settings could not be loaded.");
+    }
     setHasLoadedSecurityConfig(true);
   }, [apiBaseUrl]);
 
