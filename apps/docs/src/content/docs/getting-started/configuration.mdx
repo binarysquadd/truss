@@ -10,6 +10,7 @@ All configuration is via environment variables in the repo-root `.env` (the API 
 | Variable | Description | Example |
 |----------|-------------|---------|
 | `DATABASE_URL` | PostgreSQL connection string | `postgres://postgres:postgres@localhost:5432/postgres` |
+| `DB_POOL_SIZE` | Most connections the API keeps open for each account's database | `5` |
 
 That's it. Everything else is optional — Truss works with just a database.
 

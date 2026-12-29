@@ -21,7 +21,6 @@ export const KRATOS_PUBLIC_URL = (process.env.KRATOS_PUBLIC_URL || "").trim();
 export const KRATOS_ADMIN_URL = (process.env.KRATOS_ADMIN_URL || "").trim();
 export const KRATOS_IDENTITY_SCHEMA_ID = (process.env.KRATOS_IDENTITY_SCHEMA_ID || "default").trim();
 export const KRATOS_ADMIN_TOKEN = (process.env.KRATOS_ADMIN_TOKEN || "").trim();
-export const KRATOS_OIDC_PROVIDERS = (process.env.KRATOS_OIDC_PROVIDERS || "").trim();
 export const KETO_READ_URL = (process.env.KETO_READ_URL || "").trim();
 export const KETO_WRITE_URL = (process.env.KETO_WRITE_URL || "").trim();
 export const KETO_ADMIN_TOKEN = (process.env.KETO_ADMIN_TOKEN || "").trim();
