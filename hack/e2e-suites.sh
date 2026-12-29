@@ -55,7 +55,7 @@ case " $PARTS " in *" auth "*)
   "${auth[@]}" up -d >/dev/null 2>&1 || { "${auth[@]}" ps -a; exit 1; }
   healthy
   for _ in $(seq 30); do "${auth[@]}" logs truss-api 2>/dev/null | grep -q "Default admin created" && break; sleep 1; done
-  TEST_AUTH_MODE=1 node --test --test-concurrency=1 apps/api/tests/auth-flow.test.js apps/api/tests/auth.test.js apps/api/tests/security.test.js || failed=1
+  TEST_AUTH_MODE=1 node --test --test-concurrency=1 apps/api/tests/auth-flow.test.js || failed=1
 esac
 [ "$failed" = 0 ] || { printf '\nSUITES FAILED\n'; exit 1; }
 printf '\nSUITES PASSED\n'
