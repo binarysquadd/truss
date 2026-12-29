@@ -21,6 +21,11 @@
   <a href="https://github.com/binarysquadd/truss/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/binarysquadd/truss/actions/workflows/ci.yml/badge.svg?branch=main"></a>
 </p>
 
+<p align="center">
+  <a href="apps/docs/public/demo/truss-demo.mp4"><img alt="The Truss console: schema diagram, a query, a refused delete, a file upload and a feature flag" src="apps/docs/public/demo/truss-preview.webp" width="800"></a><br>
+  <sub>Sign in, see the database as a diagram, run a query, have a delete refused, upload a file and switch on a feature flag. Sample data. <a href="apps/docs/public/demo/truss-demo.mp4">Watch the full video</a>.</sub>
+</p>
+
 Most products need the same things before the interesting work starts: a database, accounts,
 permissions, somewhere to put files, and a way to see what is going on. Truss brings proven open
 source projects together for each of those and gives you one place to run them. Your data stays in
