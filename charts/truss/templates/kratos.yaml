@@ -152,7 +152,7 @@ spec:
               valueFrom: { secretKeyRef: { name: truss-secrets, key: kratos-cookie-secret } }
             - name: SECRETS_CIPHER
               valueFrom: { secretKeyRef: { name: truss-secrets, key: kratos-cipher-secret } }
-            - { name: SELFSERVICE_FLOWS_REGISTRATION_ENABLED, value: {{ .Values.allowSignup | quote }} }
+            - { name: SELFSERVICE_FLOWS_REGISTRATION_ENABLED, value: {{ include "truss.defaultOn" .Values.allowSignup | quote }} }
             - { name: SMTP_HOST, value: {{ .Values.smtp.host | quote }} }
             - { name: SMTP_PORT, value: {{ .Values.smtp.port | quote }} }
             - { name: SMTP_USER, value: {{ .Values.smtp.user | quote }} }
