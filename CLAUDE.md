@@ -35,9 +35,14 @@ apps/
 The dashboard is a static SPA (`VITE_API_BASE_URL` points it at the API). The API serves
 JSON only. Both ship as Docker images (see `selfhosted/` + the umbrella Helm chart).
 
-Cloud-only surfaces (the admin UI, the marketing/pricing site, billing) live in the private
-**truss-cloud** repo, not here. Cloud-only dashboard features are gated behind `IS_PLATFORM`
-(`VITE_IS_PLATFORM`), default off.
+Every product feature lives here, including the Authentication, Settings and Permissions screens.
+The private **truss-cloud** repo is a thin wrapper that only adds the business side (its admin UI,
+the marketing/pricing site, billing). `IS_PLATFORM` (`VITE_IS_PLATFORM`, default off) is only for that
+business UI: never use it to hide a feature, make the feature work instead.
+
+Accounts are shared by the whole server. A route that reads or changes other people's accounts or
+sessions, providers, email templates or the mail server uses `serverAdmin` (`lib/session.js`), never an
+organization role, and writes an `admin.*` audit entry. Helpers are in `lib/accounts.js`.
 
 ## Architecture
 
