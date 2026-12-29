@@ -74,6 +74,7 @@ export function useAuth(apiBaseUrl: string) {
           await new Promise((done) => setTimeout(done, Math.min(seconds, 60) * 1000));
           return check();
         }
+        if (resp.status === 401) setSession(null);
         const data = await resp.json().catch(() => null);
         if (data?.authRequired !== undefined) setAuthRequired(data.authRequired);
         if (data?.signupEnabled !== undefined) setSignupEnabled(data.signupEnabled);
@@ -476,6 +477,9 @@ export function useAuth(apiBaseUrl: string) {
 
   // Session refresh on mount
   useEffect(() => { refreshSession(); }, []);
+
+  // Whoever signed up and is signed out later gets the sign-in form, not the sign-up form.
+  useEffect(() => { if (session) setAuthScreenView("login"); }, [session]);
 
   // Permissions fetch after session
   useEffect(() => {
