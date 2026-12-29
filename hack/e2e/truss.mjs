@@ -5,6 +5,7 @@
  *   node hack/e2e/truss.mjs seed      creates accounts, tables, keys, files and more, and writes STATE
  *   node hack/e2e/truss.mjs check     proves that everything in STATE still works, then uses each feature
  *   node hack/e2e/truss.mjs sessions  proves that sign-in and sign-out work for a new account
+ *   node hack/e2e/truss.mjs replicas  proves that two API servers, at BASE and BASE2, act as one
  *
  * BASE            public address of the console          http://localhost:3000
  * ADMIN_PASSWORD  password of ADMIN_EMAIL (admin@truss.local)
@@ -13,10 +14,12 @@
  * AGENTS          on, off or no-server: AI agent sign-in on
  * MCP             address of the MCP server for keys     BASE/mcp. Empty = skip
  * OAUTH           address of the OAuth2 server           skip when empty
+ * RESOLVE         name=address, for a test name that is in no DNS
  * SERVICES        all, or core (no storage and OAuth2)   all
  */
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import dns from "node:dns";
 import { readFileSync, writeFileSync } from "node:fs";
 
 const env = process.env;
@@ -27,6 +30,15 @@ const MCP = env.MCP ?? `${BASE}/mcp`;
 const ALL = env.SERVICES !== "core";
 const PASSWORD = "Upgrade-check-9471-pass";
 const HOOK_URL = "http://192.0.2.1/hook"; // a documentation address: nothing answers, and the attempt is logged
+
+if (env.RESOLVE) {
+  const [name, address] = env.RESOLVE.split("="), real = dns.lookup;
+  dns.lookup = (host, options, cb) => {
+    if (host !== name) return real(host, options, cb);
+    if (typeof options === "function") return options(null, address, 4);
+    return options.all ? cb(null, [{ address, family: 4 }]) : cb(null, address, 4);
+  };
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0;
@@ -104,8 +116,8 @@ const key = (secret) => ({
 });
 
 /** Opens /realtime and collects what arrives. */
-async function live({ apikey, cookies }) {
-  const url = `${BASE.replace(/^http/, "ws")}/realtime${apikey ? `?apikey=${encodeURIComponent(apikey)}` : ""}`;
+async function live({ apikey, cookies, base = BASE }) {
+  const url = `${base.replace(/^http/, "ws")}/realtime${apikey ? `?apikey=${encodeURIComponent(apikey)}` : ""}`;
   const ws = new WebSocket(url, cookies ? { headers: { cookie: `truss_session=${cookies.truss_session}` } } : {});
   const seen = [];
   let closed = null;
@@ -315,8 +327,14 @@ async function check() {
       assert.equal(await text(`new-${mark}.txt`), "new");
     });
     await step("OAuth2 client is kept and gets a token", async () => {
-      assert.equal((await admin.good("GET", `/api/hydra/clients/${s.oauth.id}`)).client_id, s.oauth.id);
-      return oauthToken(s.oauth);
+      // After a database restart Hydra fails once for each old connection. Say so, and expect it to recover.
+      let failures = 0;
+      await until("an answer from the OAuth2 server", async () => {
+        const r = await admin.call("GET", `/api/hydra/clients/${s.oauth.id}`);
+        if (r.status >= 500) failures++;
+        return r.data.client_id === s.oauth.id;
+      }, 20);
+      return (await oauthToken(s.oauth)) || (failures ? `${failures} failed request(s) first` : undefined);
     });
     await step("cache", async () => {
       await admin.good("PUT", `/api/cache/keys/e2e-${mark}`, { value: "v", ttl: 60 });
@@ -424,8 +442,80 @@ async function sessions() {
   });
 }
 
-const commands = { seed, check, sessions };
-if (!commands[process.argv[2]]) { console.log("Use: truss.mjs seed | check | sessions"); process.exit(2); }
+// ─── replicas ───
+
+/** BASE and BASE2 are two API servers of one install. What happens through one has to show on the other. */
+async function replicas() {
+  const s = JSON.parse(readFileSync(STATE, "utf8"));
+  const two = env.BASE2.replace(/\/$/, "");
+  const run = crypto.randomBytes(3).toString("hex");
+  let admin;
+  const table = `replica_${run}`;
+  const onTwo = (cookies) => browser({ ...cookies });
+  await step("admin signs in through one, and the other knows the session", async () => {
+    admin = await login(ADMIN, s.adminPassword);
+    assert.equal((await onTwo(admin.cookies).good("GET", `${two}/api/auth/session`)).tenant.isAdmin, true);
+  });
+  if (!admin) return;
+  if (env.SIGNUP !== "closed") {
+    await step("a new person's first requests reach both at once: one workspace", async () => {
+      const b = browser();
+      const flow = await b.good("GET", "/api/auth/register");
+      const made = await b.good("POST", "/api/auth/register", { flowId: flow.id, method: "password", traits: { email: `both-${run}@acme.test` }, password: PASSWORD });
+      assert.ok(made);
+      const first = await Promise.all(Array.from({ length: 12 }, (_, i) => onTwo(b.cookies).call("GET", `${i % 2 ? BASE : two}/api/${i % 3 ? "auth/session" : "orgs"}`)));
+      assert.deepEqual([...new Set(first.map((r) => r.status))], [200]);
+      const w = await workspace(b);
+      for (const base of [BASE, two]) {
+        assert.deepEqual((await onTwo(b.cookies).good("GET", `${base}/api/orgs`)).orgs.map((o) => o.id), [w.org.id]);
+        assert.deepEqual((await onTwo(b.cookies).good("GET", `${base}/api/projects`)).projects.map((o) => o.id), [w.project.id]);
+      }
+    });
+  }
+  await step("realtime turned on through one reaches people on the other, once", async () => {
+    await key(s.service).good("POST", "/v1/sql/transaction", { statements: [{ sql: `create table ${table} (id int primary key)` }] });
+    const [a, b] = [await live({ cookies: admin.cookies }), await live({ cookies: admin.cookies, base: two })];
+    await admin.good("POST", "/api/realtime/subscribe", { schema: "public", table });
+    await sleep(1000);
+    await key(s.service).good("POST", `/v1/db/${table}`, { id: 1 });
+    for (const c of [a, b]) await until("the event", () => c.seen.some((m) => m.table === table && m.new?.id === 1), 10);
+    await sleep(1000);
+    for (const c of [a, b]) assert.equal(c.seen.filter((m) => m.table === table && m.new?.id === 1).length, 1);
+    a.ws.close(); b.ws.close();
+  });
+  await step("a webhook made through one is delivered once", async () => {
+    const { webhook } = await admin.good("POST", "/api/webhooks", { name: "replicas", table_name: table, url: HOOK_URL, events: ["INSERT"] });
+    await sleep(1000);
+    await key(s.service).good("POST", `${two}/v1/db/${table}`, { id: 2 });
+    const logs = async () => (await onTwo(admin.cookies).good("GET", `${two}/api/webhooks/${webhook.id}/logs`)).logs;
+    await until("a delivery attempt", async () => (await logs()).length, 45);
+    await sleep(12_000); // a second server would need the same time to give up on the address
+    assert.equal((await logs()).length, 1);
+    await admin.good("DELETE", `/api/webhooks/${webhook.id}`);
+  });
+  await step("a key removed through one stops working on the other", async () => {
+    const made = await admin.good("POST", "/api/keys", { keyType: "service_role", label: "replicas" });
+    const use = () => key(made.secret).call("POST", `${two}/v1/sql`, { sql: "select 1" });
+    assert.equal((await use()).status, 200);
+    await admin.good("DELETE", `/api/keys/${made.key.id}`);
+    const from = Date.now();
+    await until("the removed key to be refused", async () => (await use()).status === 403, 60);
+    return `after ${Date.now() - from}ms`;
+  });
+  await step("sign-out through one ends the session and live connection on the other", async () => {
+    const old = { ...admin.cookies };
+    const c = await live({ cookies: old, base: two });
+    assert.ok((await admin.call("POST", "/api/auth/logout")).status < 300);
+    const from = Date.now();
+    await until("the other server to refuse the session", async () => (await onTwo(old).call("GET", `${two}/api/orgs`)).status === 401, 45);
+    const http = Date.now() - from;
+    await until("the live connection to close", () => c.closed(), 45);
+    return `requests refused after ${http}ms, live connection closed after ${Date.now() - from}ms`;
+  });
+}
+
+const commands = { seed, check, sessions, replicas };
+if (!commands[process.argv[2]]) { console.log("Use: truss.mjs seed | check | sessions | replicas"); process.exit(2); }
 await commands[process.argv[2]]();
 console.log(failed ? `\n${failed} step(s) failed` : "\nAll steps passed");
 process.exit(failed ? 1 : 0);

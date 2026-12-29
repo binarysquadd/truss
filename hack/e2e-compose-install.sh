@@ -81,6 +81,14 @@ drive() {
   if [ "$what" = seed ]; then exit 1; fi
 }
 
+# old_release <project> <port> <name> <password>: runs every check on the published release. Its own bugs are not
+# failures of this checkout, so only their names are kept, for the comparison after going back.
+old_release() {
+  env BASE="http://localhost:$2" OAUTH="http://localhost:$(($2 + 1))" STATE="$work/$1.state.json" ADMIN_PASSWORD="$4" SIGNUP=open MCP="" AGENTS=old REALTIME="$FROM" USE_INVITE=no \
+    node hack/e2e/truss.mjs check | sed "s/^FAIL /known bug or regression in $FROM: /" | tee "$work/$3.out"
+  sed -n "s/^known bug or regression in $FROM: *\([^:]*\):.*/\1/p" "$work/$3.out" | sort >"$work/$3.bugs"
+}
+
 case " $PARTS " in *" fresh "* | *" second "*)
   a=truss-e2e-a; port=13300
   say "fresh install"
@@ -149,6 +157,8 @@ ENV
   export ADMIN_PASSWORD_OLD="$password"
   drive "$u" "$port" seed ADMIN_PASSWORD="$password" SIGNUP=open
   cp "$work/$u.state.json" "$work/state.first.json"
+  say "what already does not work in $FROM"
+  old_release "$u" "$port" before "$password"
 
   # The documented steps: back up, fetch the new Compose file, run up.
   say "back up as documented, then upgrade"
@@ -175,7 +185,9 @@ ENV
   back="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   cp "$work/old-compose.yml" "$work/$u/docker-compose.selfhosted.yml"
   dc "$u" up -d >/dev/null 2>&1
-  drive "$u" "$port" check ADMIN_PASSWORD="$password" SIGNUP=open MCP="" AGENTS=old REALTIME=0.5.0
+  old_release "$u" "$port" after "$password"
+  worse="$(comm -13 "$work/before.bugs" "$work/after.bugs")"
+  [ -z "$worse" ] && ok "everything that worked in $FROM works again" || bad "worked in $FROM before the upgrade, and not after going back: $worse"
   inspect "$u" "$back"
 
   say "upgrade again, and stop the API halfway"
