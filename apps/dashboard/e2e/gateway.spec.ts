@@ -15,7 +15,7 @@ test.describe.serial("API Gateway", () => {
 
   test("Gateway page loads without crash", async ({ page }) => {
     await loadDashboard(page);
-    await navigateTo(page, "Routes");
+    await navigateTo(page, "API Gateway");
     await page.waitForTimeout(1000);
 
     const body = await page.textContent("body");
@@ -75,7 +75,7 @@ test.describe.serial("API Gateway", () => {
 
   test("Gateway sub-tabs don't crash", async ({ page }) => {
     await loadDashboard(page);
-    await navigateTo(page, "Routes");
+    await navigateTo(page, "API Gateway");
     await page.waitForTimeout(1000);
 
     // The gateway has Pane B sub-tab buttons for its views.
