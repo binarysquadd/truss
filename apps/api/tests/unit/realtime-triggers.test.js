@@ -7,6 +7,7 @@ const URL_ = process.env.TEST_DATABASE_URL;
 const opts = { skip: URL_ ? false : "TEST_DATABASE_URL is not set" };
 const ORG_A = "11111111-1111-4111-8111-111111111111";
 const LONG = "customer_invoices_archive_with_a_rather_long_name_2026";
+const OTHER = "relcheck_other";
 let rt, state, db, listener, notes;
 
 // The trigger function as v0.4.0 wrote it.
@@ -56,6 +57,11 @@ after(async () => {
   if (!URL_) return;
   await rt.closeRealtimeListeners();
   await listener.end();
+  state.evictPool(OTHER);
+  await db.query(`DROP DATABASE IF EXISTS ${OTHER} WITH (FORCE)`);
+  await db.query(`DROP TABLE IF EXISTS ${LONG}, no_key, order_items_history CASCADE`);
+  await db.query(`DELETE FROM truss_internal.branches WHERE branch_db = $1`, [OTHER]);
+  await db.query(`DELETE FROM truss_internal.realtime_subscriptions WHERE tenant_id = $1`, [ORG_A]);
   await db.end();
 });
 
@@ -100,10 +106,9 @@ test("a failing notification does not fail the write", opts, async () => {
 });
 
 test("starting up replaces the triggers of an older version, in every database", opts, async () => {
-  const other = "relcheck_other";
-  await db.query(`CREATE DATABASE ${other}`);
-  await db.query(`INSERT INTO truss_internal.branches (parent_db, branch_db, label) VALUES ('x', '${other}', 'b')`);
-  const second = state.getPoolForDatabase(other);
+  await db.query(`CREATE DATABASE ${OTHER}`);
+  await db.query(`INSERT INTO truss_internal.branches (parent_db, branch_db, label) VALUES ('x', '${OTHER}', 'b')`);
+  const second = state.getPoolForDatabase(OTHER);
   const oldName = `truss_rt_${ORG_A}_public_order_items_history`.replaceAll("-", "_");
   const oldHook = "truss_wh_44444444_4444_4444_8444_444444444444";
   for (const p of [db, second]) {

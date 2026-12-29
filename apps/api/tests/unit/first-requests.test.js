@@ -60,6 +60,6 @@ test("two servers can make the same account's database at the same moment", opts
     console.log("RESULT" + JSON.stringify(out)); process.exit(0);`;
   const server = () => promisify(execFile)(process.execPath, ["--input-type=module", "-e", code], { env: process.env });
   for (const { stdout } of await Promise.all([server(), server(), server()])) {
-    assert.deepEqual(JSON.parse(stdout.split("RESULT")[1]), made.slice(-ids.length));
+    assert.deepEqual(JSON.parse(stdout.match(/RESULT(.*)/)[1]), made.slice(-ids.length));
   }
 });
