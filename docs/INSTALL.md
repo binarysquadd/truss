@@ -55,7 +55,22 @@ kubectl -n truss port-forward svc/truss-dashboard 3000:8080   # http://localhost
 
 Secrets you leave empty are generated on the first install and kept across upgrades. For a real
 address, set `publicUrl` and `corsAllowedOrigins`, and put TLS in front. All options are in
-[charts/truss/values.yaml](../charts/truss/values.yaml).
+[charts/truss/values.yaml](../charts/truss/values.yaml). The chart always runs its own Postgres. To use
+one you already have, install with the operator.
+
+**Upgrade.** Take a backup, then repeat your install command with `helm upgrade` in place of
+`helm install`, the new `--version` and the same `--set` options (or `--reuse-values`). To go back, use
+`helm rollback truss -n truss`. From 0.5.0 or older, end the old sessions once, because signing out did
+not end them on the server:
+
+```bash
+kubectl -n truss exec truss-postgres-0 -- psql -U truss -c 'UPDATE sessions SET active = false'
+```
+
+**Uninstall.** `helm uninstall truss -n truss` keeps the database, files, backups and secrets, and
+installing again with the same name and namespace picks them up. The secrets and files are only kept
+once you run a version after 0.5.0, so upgrade before you uninstall. To delete everything, delete the
+namespace.
 
 ## Kubernetes with the operator
 
@@ -80,6 +95,13 @@ spec:
 EOF
 ```
 <!-- x-release-please-end -->
+
+For sign-in, add the address of your Kratos under `dependencies.ory.endpoints.kratos`, and
+`KRATOS_ADMIN_URL` and `TRUSS_BOOTSTRAP_ADMIN_PASSWORD` under
+`components.api.podTemplate.spec.containers[].env`, for the container `api`.
+
+**Upgrade.** Apply the `install.yaml` of the new release, then set `spec.version` of each instance. The
+operator migrates the database first, and changes the running version only if that worked.
 
 ## Your first sign-in
 
