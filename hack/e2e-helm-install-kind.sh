@@ -221,6 +221,11 @@ if part upgrade; then
   h upgrade truss charts/truss --reuse-values "${new[@]}" >/dev/null; ready
   drive check SIGNUP=open AGENTS=on
   inspect
+
+  say "end every session, as documented"
+  k exec truss-postgres-0 -- psql -U truss -qc 'UPDATE sessions SET active = false' && sleep 31 # sessions are remembered for 30 seconds
+  node -e 'const s = JSON.parse(require("fs").readFileSync(process.argv[1])); fetch(process.argv[2] + "/api/orgs", { headers: { cookie: "truss_session=" + s.adminCookies.truss_session } }).then((r) => process.exit(r.status === 401 ? 0 : 1))' "$work/state.json" "http://localhost:$PORT" \
+    && ok "an old session is refused" || bad "an old session still works"
 fi
 
 [ "$failed" = 0 ] || { printf '\nHELM INSTALL TESTS FAILED\n'; exit 1; }
