@@ -450,7 +450,7 @@ services:
           mkdir -p /etc/flagd
           cat >/etc/flagd/flags.flagd.json <<'JSON'
         {
-          "$schema": "https://flagd.dev/schema/v0/flags.json",
+          "$$schema": "https://flagd.dev/schema/v0/flags.json",
           "flags": {
             "truss-healthcheck": {
               "state": "ENABLED",
