@@ -90,6 +90,8 @@ export function buildPool(connectionString) {
 // Database connection pools — tenant DBs + branch DBs (LRU-bounded)
 export const dbPools = new Map();
 export const branchPools = dbPools; // backwards compat alias
+// Each account's database has its own pool, and Postgres allows 100 connections in total by default.
+const DB_POOL_SIZE = Math.max(1, Number(process.env.DB_POOL_SIZE) || 5);
 const MAX_DB_POOLS = Number(process.env.MAX_DB_POOLS || 50);
 const VALID_DB_NAME = /^[a-zA-Z0-9_-]+$/;
 
@@ -105,7 +107,7 @@ export function getPoolForDatabase(dbName) {
   try {
     const url = new URL(_activeDatabaseUrl);
     url.pathname = `/${dbName}`;
-    const p = buildPool(url.toString());
+    const p = withPoolErrorHandler(new Pool({ connectionString: url.toString(), ...POOL_OPTIONS, max: DB_POOL_SIZE }));
 
     // Evict least recently used pool if at capacity
     if (dbPools.size >= MAX_DB_POOLS) {
