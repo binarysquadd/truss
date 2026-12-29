@@ -72,7 +72,7 @@ The backend API runs on port 8787. Vite proxies `/api` requests to the backend d
 
 ## Internal Schema
 
-Truss auto-provisions a `truss_internal` schema with tables: `saved_queries`, `audit_logs`, `billing_config` (key-value settings store), `usage_snapshots`, `api_keys`, `branches`, `backups`, `realtime_subscriptions`, `webhooks`, `webhook_logs`. Settings are stored as key-value pairs in `billing_config` via `getSettingsConfig()` / `upsertSettingsKey(key, value)` helpers.
+Truss auto-provisions a `truss_internal` schema with tables: `saved_queries`, `audit_logs`, `billing_config` (key-value settings store), `api_keys`, `branches`, `backups`, `realtime_subscriptions`, `webhooks`, `webhook_logs`. Settings are stored as key-value pairs in `billing_config` via `getSettingsConfig()` / `upsertSettingsKey(key, value)` helpers. Usage and billing tables such as `usage_snapshots` exist only in truss-cloud.
 
 ## CSS Architecture
 

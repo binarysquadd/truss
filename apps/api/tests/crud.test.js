@@ -306,8 +306,10 @@ describe("Consumption & Metrics", () => {
     assert(res.status !== 500, `Should not 500`);
   });
 
-  // /api/consumption/history reads truss_internal.usage_snapshots, a billing-only
-  // (truss-cloud) table not present in OSS core, so it is not tested here.
+  it("GET /api/consumption/history", async () => {
+    const res = await demoApi("/api/consumption/history?days=7");
+    assert(res.status !== 500, `Should not 500`);
+  });
 
   it("GET /api/metrics/services", async () => {
     const res = await demoApi("/api/metrics/services");

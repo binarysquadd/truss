@@ -71,7 +71,7 @@ setInterval(() => {
   for (const [k, v] of rateBuckets) {
     if (v.windowStart < cutoff) rateBuckets.delete(k);
   }
-}, 300_000);
+}, 300_000).unref();
 
 // ─── API Key middleware for /v1/ routes ───
 
