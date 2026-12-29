@@ -330,6 +330,7 @@ body {
   background-color: #fef3c7 !important;
 }
 
+:root[data-theme="light"] .bg-red-950\/50,
 :root[data-theme="light"] .bg-red-950\/30,
 :root[data-theme="light"] .bg-red-950\/20,
 :root[data-theme="light"] .bg-red-950\/10 {
@@ -600,8 +601,14 @@ body {
   color: #dc2626 !important;
 }
 
-:root[data-theme="light"] .text-red-300 {
-  color: #dc2626 !important;
+:root[data-theme="light"] .text-red-300,
+:root[data-theme="light"] .text-red-200\/80,
+:root[data-theme="light"] .text-red-200\/70 {
+  color: #b91c1c !important;
+}
+
+:root[data-theme="light"] .text-amber-200 {
+  color: #92400e !important;
 }
 
 :root[data-theme="light"] .text-cyan-400\/80 {
@@ -613,7 +620,7 @@ body {
 }
 
 :root[data-theme="light"] .text-red-200 {
-  color: #dc2626 !important;
+  color: #b91c1c !important;
   font-weight: 600;
 }
 
