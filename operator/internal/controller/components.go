@@ -273,6 +273,8 @@ func applyPodTemplateOverride(base corev1.PodTemplateSpec, override *runtime.Raw
 		if err != nil {
 			return base, err
 		}
+		// A fresh value: decoding over the old one mixes the fields of list entries that moved.
+		out = corev1.PodTemplateSpec{}
 		if err := json.Unmarshal(merged, &out); err != nil {
 			return base, err
 		}
