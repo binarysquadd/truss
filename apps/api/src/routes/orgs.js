@@ -497,6 +497,10 @@ router.post("/api/orgs/:id/invite", async (req, res) => {
   }
 });
 
+// A link can be forwarded or leak, so holding it is not enough.
+const isInvitee = (req, invite) => Boolean(req.tenant?.email) && req.tenant.email.toLowerCase() === invite.email.toLowerCase();
+const NOT_INVITEE = { error: "This invitation is for another email address. Sign in with the address it was sent to." };
+
 // ─── GET /api/invites/:token — get invite details (for accept page) ───
 
 router.get("/api/invites/:token", async (req, res) => {
@@ -515,6 +519,7 @@ router.get("/api/invites/:token", async (req, res) => {
     if (result.rowCount === 0) return res.status(404).json({ error: "Invitation not found." });
 
     const invite = result.rows[0];
+    if (!isInvitee(req, invite)) return res.status(403).json(NOT_INVITEE);
     if (invite.accepted_at) return res.status(410).json({ error: "Invitation has already been accepted." });
     if (new Date(invite.expires_at) < new Date()) return res.status(410).json({ error: "Invitation has expired." });
 
@@ -544,6 +549,7 @@ router.post("/api/invites/:token/accept", async (req, res) => {
     if (invResult.rowCount === 0) return res.status(404).json({ error: "Invitation not found." });
 
     const invite = invResult.rows[0];
+    if (!isInvitee(req, invite)) return res.status(403).json(NOT_INVITEE);
     if (invite.accepted_at) return res.status(410).json({ error: "Invitation has already been accepted." });
     if (new Date(invite.expires_at) < new Date()) return res.status(410).json({ error: "Invitation has expired." });
 

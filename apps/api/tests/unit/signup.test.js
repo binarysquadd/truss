@@ -39,6 +39,9 @@ before(async () => {
   signup = await import("../../src/lib/signup.js");
   const app = express();
   app.use(express.json(), (await import("../../src/routes/auth.js")).router);
+  // Whoever the x-test-email header names is signed in.
+  app.use((req, _res, next) => { const email = req.get("x-test-email"); if (email) req.tenant = { id: email, email }; next(); });
+  app.use((await import("../../src/routes/orgs.js")).router);
   server = await listen(app);
 });
 
@@ -100,4 +103,25 @@ test("an invitation works only while valid, and only for its own address", opts,
   }
   assert.equal((await register(person("new@acme.test", { invite: "good", password: "short" }))).status, 400);
   assert.deepEqual(calls, []);
+});
+
+test("only the invited address can open or accept an invitation", opts, async () => {
+  await db.query(`INSERT INTO truss_internal.invitations (org_id, email, role, token, expires_at) SELECT id, 'Ann@Acme.test', 'admin', 'for-ann', now() + interval '1 day' FROM truss_internal.organizations WHERE slug = 'acme'`);
+  const ask = async (email, method, end = "") => {
+    const res = await fetch(`${at(server)}/api/invites/for-ann${end}`, { method, headers: { "x-test-email": email } });
+    return { status: res.status, body: await res.json() };
+  };
+  const members = async () => (await db.query(`SELECT m.tenant_id, m.role FROM truss_internal.org_members m JOIN truss_internal.organizations o ON o.id = m.org_id WHERE o.slug = 'acme'`)).rows;
+  for (const other of ["bob@acme.test", "ann@acme.test.evil.test"]) {
+    for (const [method, end] of [["GET"], ["POST", "/accept"]]) {
+      const { status, body } = await ask(other, method, end);
+      assert.equal(status, 403, `${method} as ${other}`);
+      assert.match(body.error, /another email address/);
+      assert.doesNotMatch(JSON.stringify(body), /ann@/i, "does not say whose it is");
+    }
+  }
+  assert.deepEqual(await members(), []);
+  assert.equal((await ask("ann@acme.test", "GET")).body.org_name, "Acme");
+  assert.equal((await ask("ann@acme.test", "POST", "/accept")).status, 200);
+  assert.deepEqual(await members(), [{ tenant_id: "ann@acme.test", role: "admin" }]);
 });
