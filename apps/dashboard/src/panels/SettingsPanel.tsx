@@ -34,6 +34,8 @@ import {
   deleteAllConnectionProfilesFromApi,
   downloadFile,
   apiFetch,
+  hasView,
+  IS_PLATFORM,
 } from "../types";
 
 // ---------------------------------------------------------------------------
@@ -1344,9 +1346,9 @@ function AccountView({ session, themeMode, setThemeMode, profileNewPassword, set
                 ) : (
                   <>
                     <p className="text-sm font-semibold text-slate-100">{displayName}</p>
-                    <button onClick={() => { setNameValue(displayName); setEditingName(true); setNameMsg(""); }} className="text-slate-500 hover:text-slate-300" title="Edit display name">
+                    {IS_PLATFORM && <button onClick={() => { setNameValue(displayName); setEditingName(true); setNameMsg(""); }} className="text-slate-500 hover:text-slate-300" title="Edit display name">
                       <PencilSimple size={13} weight="regular" />
-                    </button>
+                    </button>}
                   </>
                 )}
               </div>
@@ -1449,7 +1451,7 @@ function AccountView({ session, themeMode, setThemeMode, profileNewPassword, set
       </div>
 
       {/* Delete Account */}
-      <div className="rounded-xl border border-red-900/30 bg-red-950/10 p-5 space-y-3">
+      {IS_PLATFORM && <div className="rounded-xl border border-red-900/30 bg-red-950/10 p-5 space-y-3">
         <div className="flex items-center gap-2">
           <Warning size={15} weight="regular" className="text-red-400" />
           <p className="text-xs font-semibold text-red-300">Delete Account</p>
@@ -1490,7 +1492,7 @@ function AccountView({ session, themeMode, setThemeMode, profileNewPassword, set
             </div>
           </div>
         )}
-      </div>
+      </div>}
     </div>
   );
 }
@@ -1741,6 +1743,8 @@ function DangerZoneView({ apiBaseUrl, connectionProfiles, setConnectionProfiles,
         />
       </div>
 
+      {/* The API for the rest exists only in Truss Cloud. */}
+      {IS_PLATFORM && <>
       {/* 2. Clear Audit Logs */}
       <div className="rounded-xl border border-red-900/30 bg-red-950/10 p-5 space-y-2">
         <p className="text-xs font-medium text-slate-200">Clear Audit Logs</p>
@@ -1817,6 +1821,7 @@ function DangerZoneView({ apiBaseUrl, connectionProfiles, setConnectionProfiles,
           </div>
         )}
       </div>
+      </>}
     </div>
   );
 }
@@ -1860,7 +1865,7 @@ export function renderSettingsPaneB(s: any): React.JSX.Element | null {
         <div key={group.label}>
           <p className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5 px-2.5">{group.label}</p>
           <div className="space-y-1">
-            {group.items.map(item => (
+            {group.items.filter(item => hasView(item.id)).map(item => (
               <button
                 key={item.id}
                 onClick={() => {

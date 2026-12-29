@@ -21,7 +21,7 @@ import {
   UploadSimple,
   Users,
 } from "@phosphor-icons/react";
-import { type AuthzView, apiFetch, downloadFile } from "../types";
+import { type AuthzView, apiFetch, downloadFile, IS_PLATFORM } from "../types";
 import { DeveloperSDK } from "./DeveloperSDK";
 import { LazyReactFlowWrapper as ReactFlow, LazyBackground as Background, LazyControls as Controls, MarkerType, type Node, type Edge } from "../LazyReactFlow";
 
@@ -500,7 +500,7 @@ export function renderAuthZMain(s: any): React.JSX.Element | null {
             <div className="space-y-2">
               <div>
                 <label className="mb-1 block text-[10px] uppercase tracking-widest text-slate-500">Subject (Kratos User)</label>
-                <input value={assignSearch} onChange={e => setAssignSearch(e.target.value)} placeholder="Search by email..." className="mb-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-200 placeholder:text-slate-600" />
+                <input value={assignSearch} onChange={e => { setAssignSearch(e.target.value); if (!IS_PLATFORM) setAssignSubjectId(e.target.value.trim()); }} placeholder={IS_PLATFORM ? "Search by email..." : "Identity ID"} className="mb-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-200 placeholder:text-slate-600" />
                 <div className="max-h-32 overflow-auto rounded border border-slate-800 bg-slate-950">
                   {authIdentities.filter((i: any) => {
                     const email = String(i.traits?.email || i.traits?.username || "");
@@ -515,7 +515,7 @@ export function renderAuthZMain(s: any): React.JSX.Element | null {
                       <span className="block truncate text-[10px] text-slate-500">{i.id}</span>
                     </button>
                   ))}
-                  {authIdentities.length === 0 && <p className="p-2 text-[10px] text-slate-500">No users loaded. Open Authentication → Users first.</p>}
+                  {authIdentities.length === 0 && <p className="p-2 text-[10px] text-slate-500">{IS_PLATFORM ? "No users loaded. Open Authentication → Users first." : "Enter the user's identity ID. GET /v1/auth/identities lists them."}</p>}
                 </div>
               </div>
               <div className="grid grid-cols-3 gap-2">

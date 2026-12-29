@@ -61,6 +61,14 @@ test("the index advisor finds unused, missing and duplicate indexes", opts, asyn
   assert.deepEqual(body.duplicates.filter((d) => d.schema_name === "shop").map((d) => [d.index_a, d.index_b]), [["orders_ab", "orders_ab_again"]]);
 });
 
+test("audit logs can be searched by who and what", opts, async () => {
+  await (await import("../../src/lib/internal.js")).ensureInternalSchema();
+  await db.query(`INSERT INTO truss_internal.audit_logs (action, actor, resource_type, resource_id, tenant_id) VALUES
+    ('a', 'ann@acme.test', 'bucket', 'photos_2024', 'local'), ('b', 'bob@acme.test', 'webhook', 'photosX2024', 'local'), ('c', 'ann@acme.test', 'key', 'k', 'someone-else')`);
+  const find = async (q) => (await get(`/api/auth/audit-logs?search=${encodeURIComponent(q)}`)).body.logs.map((l) => l.action).sort();
+  assert.deepEqual([await find("ANN@"), await find("photos_2024"), await find("webhook"), await find("%")], [["a"], ["a"], ["b"], []]);
+});
+
 test("a gateway that does not report its version is not an error", async () => {
   assert.deepEqual(await get("/api/oathkeeper/version"), { status: 200, body: { version: null } });
 });

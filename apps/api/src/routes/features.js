@@ -60,6 +60,7 @@ router.get("/api/auth/audit-logs", async (req, res) => {
   const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 200);
   const offset = Math.max(Number(req.query.offset) || 0, 0);
   const action = req.query.action ? String(req.query.action).trim() : null;
+  const search = req.query.search ? String(req.query.search).trim() : null;
   const since = req.query.since ? String(req.query.since).trim() : null;
   const range = req.query.range ? String(req.query.range).trim() : null;
   try {
@@ -70,6 +71,7 @@ router.get("/api/auth/audit-logs", async (req, res) => {
     const params = [];
     params.push(tenantId); where += ` AND tenant_id = $${params.length}`;
     if (action) { params.push(action); where += ` AND action = $${params.length}`; }
+    if (search) { params.push(`%${search.replace(/[\\%_]/g, "\\$&")}%`); where += ` AND concat_ws(' ', actor, resource_type, resource_id) ILIKE $${params.length}`; }
     if (since) { params.push(since); where += ` AND created_at >= $${params.length}::timestamptz`; }
     if (range) {
       const rangeMap = { "24h": "1 day", "7d": "7 days", "30d": "30 days" };

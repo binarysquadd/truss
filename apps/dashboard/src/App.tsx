@@ -68,7 +68,7 @@ import {
   DEFAULT_SQL,
   SNIPPETS,
   DATABASE_NAV_SECTIONS,
-  databaseIcon, resolveApiBaseUrl, parseApiResponse, makeId, toCsv, apiFetch, storageLink, setApiBaseUrl, setActiveEnvironmentIdGlobal,
+  databaseIcon, resolveApiBaseUrl, parseApiResponse, makeId, toCsv, apiFetch, hasView, IS_PLATFORM, storageLink, setApiBaseUrl, setActiveEnvironmentIdGlobal,
   downloadFile, loadConnectionProfilesFromApi, saveConnectionProfileToApi,
   ERD_NODE_TYPES, InteractiveErd, buildErdGraph,
 } from "./types";
@@ -839,7 +839,7 @@ function App() {
       if (opts?.since) params.set("since", opts.since);
       if (opts?.range) params.set("range", opts.range);
       if (opts?.offset) params.set("offset", String(opts.offset));
-      const response = await apiFetch(`${apiBaseUrl}/api/audit-logs?${params.toString()}`);
+      const response = await apiFetch(`${apiBaseUrl}/api/auth/audit-logs?${params.toString()}`);
       const body = await parseApiResponse(response);
       if (!response.ok) throw new Error(body.error || "Failed to load audit logs.");
       setAuditLogs(body.logs || []);
@@ -2171,7 +2171,7 @@ function App() {
         if (mainView === "tables") setTableInspectorTab(subTab as any);
       }
     } else if (nav === "authn") {
-      setAuthView((mainView || "overview") as AuthView);
+      setAuthView((mainView && hasView(mainView) ? mainView : "overview") as AuthView);
       if (subTab && mainView === "sessions") setSessionsSubTab(subTab as any);
     } else if (nav === "authz") {
       setAuthzView((mainView || "overview") as AuthzView);
@@ -2191,7 +2191,7 @@ function App() {
     } else if (nav === "flags") {
       setFlagsView((mainView || "list") as FlagsView);
     } else if (nav === "settings") {
-      setSettingsView((mainView || "account") as SettingsView);
+      setSettingsView((mainView && hasView(mainView) ? mainView : "account") as SettingsView);
     }
   }, []);
 
@@ -2662,7 +2662,7 @@ function App() {
     loadConsumption();
     loadConnectionProfilesFromApi(apiBaseUrl).then(setConnectionProfiles);
     loadSavedQueriesFromServer();
-    loadEnvironment();
+    if (IS_PLATFORM) loadEnvironment();
     loadProjects();
     loadKetoHealth();
     loadSampleAppStatus();
@@ -3933,7 +3933,7 @@ function App() {
   // Load auth stats when overview is shown
   const [hasLoadedAuthStats, setHasLoadedAuthStats] = useState(false);
   useEffect(() => {
-    if (primaryNav === "authn" && authView === "overview" && !hasLoadedAuthStats) {
+    if (IS_PLATFORM && primaryNav === "authn" && authView === "overview" && !hasLoadedAuthStats) {
       setHasLoadedAuthStats(true);
       loadAuthStats();
     }
@@ -3941,7 +3941,7 @@ function App() {
 
   // Load security config when auth overview is shown
   useEffect(() => {
-    if (primaryNav === "authn" && authView === "overview" && !hasLoadedSecurityConfig) {
+    if (IS_PLATFORM && primaryNav === "authn" && authView === "overview" && !hasLoadedSecurityConfig) {
       loadAuthSecurityConfig();
     }
   }, [primaryNav, authView, hasLoadedSecurityConfig, loadAuthSecurityConfig]);

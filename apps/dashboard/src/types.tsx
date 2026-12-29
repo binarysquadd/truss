@@ -662,6 +662,10 @@ export function apiFetch(url: string, opts: RequestInit = {}): Promise<Response>
 // VITE_IS_PLATFORM=true. (Mirrors Supabase's IS_PLATFORM / Appwrite's isCloud.)
 export const IS_PLATFORM = import.meta.env.VITE_IS_PLATFORM === "true";
 
+// Authentication and Settings screens whose API exists only in Truss Cloud.
+const CLOUD_VIEWS = ["users", "providers", "sessions", "general", "notifications", "data-export"];
+export const hasView = (view: string) => IS_PLATFORM || !CLOUD_VIEWS.includes(view);
+
 export function resolveApiBaseUrl() {
   const configured = import.meta.env.VITE_API_BASE_URL;
   if (configured) {

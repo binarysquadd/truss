@@ -34,7 +34,7 @@ import {
   XCircle,
 } from "@phosphor-icons/react";
 import {
-  parseUserAgent, base64urlToBuffer, bufferToBase64url, apiFetch, downloadFile,
+  parseUserAgent, base64urlToBuffer, bufferToBase64url, apiFetch, downloadFile, hasView, IS_PLATFORM,
 } from "../types";
 import { DeveloperSDK } from "./DeveloperSDK";
 
@@ -1271,8 +1271,20 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
             </button>
           </div>
 
+          {!IS_PLATFORM && (
+            <div className="rounded border border-slate-700 bg-slate-900/40 p-4">
+              <p className="flex items-center gap-1.5 text-xs text-slate-200">
+                <span className={`inline-block h-1.5 w-1.5 rounded-full ${authHealthy ? "bg-emerald-400" : "bg-red-400"}`} />
+                {authHealthy ? "Sign-in service connected" : "Sign-in service not reachable"}
+              </p>
+              <p className="mt-2 text-[11px] text-slate-400">
+                List users with <code className="font-mono text-slate-300">GET /v1/auth/identities</code> and a service_role key. Create, change and remove them through the Ory Kratos Admin API.
+              </p>
+            </div>
+          )}
+
           {/* Stat cards */}
-          <div className="grid gap-3 sm:grid-cols-3">
+          {IS_PLATFORM && <div className="grid gap-3 sm:grid-cols-3">
             <div className="rounded border border-slate-700 bg-slate-900/40 p-3">
               <div className="flex items-center gap-1.5 text-[11px] text-slate-400"><Users size={13} weight="regular" /> Identities</div>
               <p className="mt-1 text-xl font-semibold text-slate-100">{totalIdentities}</p>
@@ -1288,7 +1300,7 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
               <p className={`mt-1 text-xl font-semibold ${(authStats?.failed_logins_24h ?? 0) > 0 ? "text-red-400" : "text-slate-100"}`}>{authStats?.failed_logins_24h ?? "—"}</p>
               <p className="mt-0.5 text-[10px] text-slate-500">Last 24 hours</p>
             </div>
-          </div>
+          </div>}
 
           {/* Recent Activity */}
           {authStats?.recent_logins && authStats.recent_logins.length > 0 && (
@@ -2233,8 +2245,8 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
             placeholders={{ kratosUrl: s.integrationsStatus?.auth?.publicUrl || `${apiBaseUrl}/api/auth` }}
           />
           <AuthWebhooks apiBaseUrl={apiBaseUrl} />
-          <AuthTemplates apiBaseUrl={apiBaseUrl} />
-          <AuthSchemas apiBaseUrl={apiBaseUrl} />
+          {IS_PLATFORM && <AuthTemplates apiBaseUrl={apiBaseUrl} />}
+          {IS_PLATFORM && <AuthSchemas apiBaseUrl={apiBaseUrl} />}
         </div>
       )}
 
@@ -2262,7 +2274,7 @@ export function renderAuthPaneB(s: any): React.JSX.Element | null {
 
   return (
     <div className="space-y-2">
-      {authNavItems.map(item => (
+      {authNavItems.filter(item => hasView(item.id)).map(item => (
         <button
           key={item.id}
           onClick={item.onClick || (() => setAuthView(item.id))}
