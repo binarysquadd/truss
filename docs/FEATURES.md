@@ -13,9 +13,9 @@
 | Authorization | 20 | 6 | 26 | 77% |
 | OAuth2 / OIDC | 38 | 10 | 48 | 79% |
 | API Gateway | 27 | 10 | 37 | 73% |
-| Platform | 23 | 0 | 24 | 96% |
+| Platform | 24 | 0 | 25 | 96% |
 | Feature Flags | 14 | 0 | 14 | 100% |
-| **Total** | **140** | **28** | **195** | **72%** |
+| **Total** | **141** | **28** | **196** | **72%** |
 
 The unfinished features are listed at the end of the Authentication section. SMS OTP needs a paid SMS gateway (Twilio). The 28 N/A features are hard limits of the Ory open-source stack.
 
@@ -291,12 +291,13 @@ Powered by Ory Oathkeeper. Competes with: Kong, Traefik, NGINX, Cloudflare Acces
 | Object browser | Upload, download, delete files with metadata |
 | Bucket policies | Access control policies per bucket |
 
-### Infrastructure (7)
+### Infrastructure (8)
 
 | Feature | Details |
 |---------|---------|
 | Tenant isolation | Database-per-tenant architecture |
 | API keys management | Create, revoke, scope API keys |
+| Connected AI agents | Approve MCP agents in the browser with Off, Read or Write for four areas, see last use, remove at once |
 | Billing / usage metering | Lemon Squeezy integration with plan enforcement |
 | Prometheus metrics | Scrape metrics from all Ory services |
 | Realtime subscriptions | WebSocket-based change notifications |

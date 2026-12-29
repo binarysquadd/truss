@@ -47,9 +47,10 @@ For a second install on the same machine, set `COMPOSE_PROJECT_NAME`, `TRUSS_POR
 and `TRUSS_PUBLIC_URL` in its env file. Two installs with the same name share containers and data
 volumes. Never change the name of an install that has data: it would start empty.
 
-The MCP server is an optional add-on, off by default. Turn it on with
-`docker compose -f docker-compose.selfhosted.yml --profile mcp up -d`; it listens at
-`http://localhost:8765/mcp`.
+New installs also start the MCP server, so an AI agent can connect at `/mcp` on your dashboard's
+address and you approve it in the browser. See the [MCP guide](../../guides/mcp/). To leave it out,
+remove `COMPOSE_PROFILES=mcp` from `.env.selfhosted`. Installs made before this version do not have that line: add it to turn the
+server on.
 
 By default the Compose file uses the published `ghcr.io/binarysquadd/truss-*` images. To build
 from source instead, clone the repo and uncomment the `build:` blocks in the file.

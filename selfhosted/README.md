@@ -54,8 +54,9 @@ truss up -d
 
 ## Optional parts
 
-- **MCP server for AI agents:** `truss --profile mcp up -d`, then connect to
-  `http://localhost:8765/mcp`.
+- **MCP server for AI agents:** on in new installs through `COMPOSE_PROFILES=mcp` in `.env.selfhosted`.
+  In an older install, add that line and run `truss up -d`. Agents connect at `/mcp` on your public URL
+  and you approve them in the browser. `TRUSS_MCP_OAUTH=false` accepts only API keys.
 - **Monitoring:** see the
   [observability guide](https://docs.truss.binarysquad.org/guides/observability/).
 

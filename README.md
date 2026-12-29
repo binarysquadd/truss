@@ -41,7 +41,7 @@ plain Postgres, on your own machines.
 | **Storage** | S3-compatible buckets, with links that expire |
 | **Realtime and webhooks** | Row changes sent to browsers and to your own services |
 | **Everyday extras** | Cache, feature flags, an API gateway, API keys and audit logs |
-| **AI agents** | An MCP server with 40 tools, so Claude or Cursor can work with your backend within limits you set |
+| **AI agents** | An MCP server with 40 tools, so Claude or Cursor can work with your backend. You approve each agent in the browser and choose what it may do |
 
 ## Why teams pick it
 
