@@ -769,3 +769,7 @@ curl -X POST http://localhost:8787/api/auth/register \
     "password": "securePass123"
   }'
 ```
+
+With `TRUSS_ALLOW_SIGNUP=false` both answer `403` with the code `SIGNUP_DISABLED`, except for a `POST`
+with a valid `invite` token for that email address. See
+[Sign-up](../../getting-started/configuration/#sign-up).

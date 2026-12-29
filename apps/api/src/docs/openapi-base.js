@@ -2167,6 +2167,7 @@ export const openApiBase = {
         },
         responses: {
           200: ok("Registration successful"),
+          403: err("Sign-up is turned off (SIGNUP_DISABLED)"),
           400: err("Validation errors"),
           500: noService("Kratos"),
         },

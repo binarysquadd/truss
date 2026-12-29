@@ -35,7 +35,7 @@ For day-to-day commands, backups and a reverse proxy, see
 <!-- x-release-please-start-version -->
 ```bash
 helm install truss oci://ghcr.io/binarysquadd/charts/truss --version 0.5.0 \
-  -n truss --create-namespace
+  -n truss --create-namespace --set allowSignup=false
 
 kubectl -n truss port-forward svc/truss-dashboard 3000:8080   # http://localhost:3000
 ```
@@ -91,6 +91,10 @@ has steps for Grafana Cloud, VictoriaMetrics, Datadog and Prometheus.
 
 ## Before you go live
 
+- **Decide who may sign up.** Each account gets its own database. The installer, the env template and the
+  Helm command above turn sign-up off, so you invite people under **Settings → Organizations**. It
+  stays on for installs made before this setting existed: set `TRUSS_ALLOW_SIGNUP=false`
+  (`allowSignup: false` in Helm) to close it.
 - **Back up `ENCRYPTION_KEY`.** It protects saved connection passwords. If it is lost, they cannot
   be recovered.
 - **Set `CORS_ALLOWED_ORIGINS`** if the console and API have different addresses. Other origins are

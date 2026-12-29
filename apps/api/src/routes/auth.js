@@ -11,6 +11,7 @@ import { sendWelcomeEmail } from "../lib/email.js";
 import { EMAIL_OFF_ERROR, emailOff, recoveryResult } from "../lib/recovery.js";
 import { invalidateSessionCache } from "../lib/session.js";
 import { clearCsrfCookie } from "../lib/csrf.js";
+import { createInvitedIdentity, hasOpenInvite, SIGNUP_DISABLED, signupAllowed } from "../lib/signup.js";
 import { validate } from "../lib/validate.js";
 import { decideCookieSecure } from "../lib/config-helpers.js";
 import logger from "../lib/logger.js";
@@ -246,9 +247,9 @@ router.get("/api/auth/permissions", async (req, res) => {
 // Check current session
 router.get("/api/auth/session", async (req, res) => {
   if (req.tenant) {
-    return res.json({ tenant: req.tenant, authRequired: AUTH_REQUIRED });
+    return res.json({ tenant: req.tenant, authRequired: AUTH_REQUIRED, signupEnabled: signupAllowed() });
   }
-  return res.status(401).json({ error: "Not authenticated", authRequired: AUTH_REQUIRED });
+  return res.status(401).json({ error: "Not authenticated", authRequired: AUTH_REQUIRED, signupEnabled: signupAllowed() });
 });
 
 // Initialize login flow (API flow — no CSRF)
@@ -438,6 +439,7 @@ router.post("/api/auth/login/passkey", async (req, res) => {
 router.get("/api/auth/register", async (req, res) => {
   // Dev mode: return a fake flow ID
   if (!AUTH_REQUIRED) return res.json({ id: "dev-flow" });
+  if (!signupAllowed()) return res.status(403).json(SIGNUP_DISABLED);
   try {
     const resp = await fetch(`${KRATOS_PUBLIC_URL}/self-service/registration/api`, {
       headers: { accept: "application/json" },
@@ -449,14 +451,15 @@ router.get("/api/auth/register", async (req, res) => {
   }
 });
 
-// Submit registration. Single-instance core: registration is open — the first
-// person to sign up is the de-facto owner. (Invite-only gating is a cloud concern.)
+// Submit registration. With TRUSS_ALLOW_SIGNUP=false only invited people can register.
 router.post("/api/auth/register", validate(registerSchema), async (req, res) => {
   // Dev mode: skip Kratos, return success with dev session
   if (!AUTH_REQUIRED) {
     setSessionCookie(res, "dev-session-token");
     return res.json({ authenticated: true, session: { identity: { traits: { email: "dev@localhost" } } } });
   }
+
+  if (!signupAllowed()) return registerInvited(req, res);
 
   // ─── Disposable email gate ───
   const regEmail = req.body.traits?.email || "";
@@ -508,6 +511,31 @@ router.post("/api/auth/register", validate(registerSchema), async (req, res) => 
     res.status(500).json({ error: "Registration failed" });
   }
 });
+
+async function registerInvited(req, res) {
+  const { invite, password } = req.body;
+  const email = (req.body.traits?.email || "").trim().toLowerCase();
+  try {
+    if (!(await hasOpenInvite(invite, email))) return res.status(403).json(SIGNUP_DISABLED);
+    if (typeof password !== "string" || password.length < 8) return res.status(400).json({ error: "The password must have at least 8 characters." });
+    await createInvitedIdentity(email, password);
+    log.info({ email }, "invited user registered");
+    const flow = await (await fetch(`${KRATOS_PUBLIC_URL}/self-service/login/api`, { headers: { accept: "application/json" } })).json();
+    const login = await (await fetch(`${KRATOS_PUBLIC_URL}/self-service/login?flow=${flow.id}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ method: "password", identifier: email, password }),
+    })).json();
+    if (login.session_token) {
+      clearCsrfCookie(req, res);
+      setSessionCookie(res, login.session_token);
+    }
+    return res.json({ authenticated: Boolean(login.session_token), session: login.session });
+  } catch (err) {
+    log.error({ err: err.message }, "invited registration error");
+    return res.status(400).json({ error: `Registration failed: ${err.message}` });
+  }
+}
 
 // Logout — revoke session token + clear cookie
 router.post("/api/auth/logout", async (req, res) => {

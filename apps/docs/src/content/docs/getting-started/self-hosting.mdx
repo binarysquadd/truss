@@ -59,7 +59,7 @@ and reused across upgrades**, so a bare install just works:
 {/* x-release-please-start-version */}
 ```bash
 helm install truss oci://ghcr.io/binarysquadd/charts/truss --version 0.5.0 \
-  -n truss --create-namespace
+  -n truss --create-namespace --set allowSignup=false
 
 kubectl -n truss port-forward svc/truss-dashboard 3000:8080   # → http://localhost:3000
 ```
@@ -160,6 +160,9 @@ See [Configuration](../configuration/) for the full list of environment variable
 
 ## Hardening (read before exposing to the internet)
 
+- **`TRUSS_ALLOW_SIGNUP`**: `false` (`allowSignup: false` in Helm) stops strangers from creating
+  accounts. New installs made with the steps above have it off. Older installs keep sign-up on
+  until you change it. See [Sign-up](../configuration/#sign-up).
 - **`CORS_ALLOWED_ORIGINS`** — set to your dashboard origin(s). CORS fails closed; if unset,
   the browser app cannot reach the API (intentional).
 - **`ENCRYPTION_KEY`** — a random 32+ char string used to encrypt saved connection passwords.

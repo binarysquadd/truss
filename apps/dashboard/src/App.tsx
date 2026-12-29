@@ -816,7 +816,7 @@ function App() {
     profileNewPassword, setProfileNewPassword, profileConfirmPassword, setProfileConfirmPassword,
     profilePasswordError, setProfilePasswordError, profilePasswordSuccess, setProfilePasswordSuccess,
     refreshSession, handleLogin, handleCodeLogin, handleMagicLink, handlePasskeyLogin,
-    handleRegister, handleLogout, handleDevTenantSwitch, changePassword,
+    handleRegister, handleLogout, handleDevTenantSwitch, changePassword, signupEnabled, inviteToken,
   } = useAuth(apiBaseUrl);
 
   // ─── Billing hook (resource-limit usage for write-gating + home widget) ────
@@ -5289,7 +5289,7 @@ function App() {
               </>
             )}
 
-            {authScreenView !== "recovery" && (
+            {authScreenView !== "recovery" && (signupEnabled || inviteToken || authScreenView === "register") && (
               <div className="mt-4 text-center">
                 <button
                   onClick={() => { setAuthScreenView(authScreenView === "login" ? "register" : "login"); setAuthGateError(""); setAuthCodeSent(false); setAuthLoginMethod("password"); }}

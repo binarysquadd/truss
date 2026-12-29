@@ -59,6 +59,8 @@ KRATOS_CIPHER_SECRET=$(gen 16)
 HYDRA_SECRETS_SYSTEM=$(gen 16)
 TRUSS_BOOTSTRAP_ADMIN_EMAIL=admin@truss.local
 TRUSS_PUBLIC_URL=http://localhost:3000
+# true lets anyone who can reach the console create an account. false: invited people only.
+TRUSS_ALLOW_SIGNUP=false
 EOF
 fi
 

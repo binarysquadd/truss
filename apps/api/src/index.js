@@ -21,6 +21,7 @@ import { ensureInternalSchema } from "./lib/internal.js";
 import { realtimeClients, clientChannels, subscribeClient, unsubscribeClient, closeRevokedKeyClients, bootstrapRealtimeListener, presenceJoin, presenceLeave, presenceDisconnect, presenceHeartbeat } from "./lib/realtime.js";
 import { sessionMiddleware, verifySession, resolveOrg, resolveEnvironment, resolveTenantPool } from "./lib/session.js";
 import { bootstrapAdmin } from "./lib/bootstrap-admin.js";
+import { warnIfKratosAllowsSignup } from "./lib/signup.js";
 import { csrfMiddleware } from "./lib/csrf.js";
 import { resolveApiKey } from "./lib/api-keys.js";
 import { requestLogger, globalErrorHandler, cleanupOldLogs } from "./lib/observability.js";
@@ -737,7 +738,7 @@ ensureInternalSchema().then(async () => {
     logger.info(`Realtime WebSocket at ws://localhost:${API_PORT}/realtime`);
     bootstrapRealtimeListener();
     // First-boot default admin (no-op if any identity already exists)
-    bootstrapAdmin();
+    bootstrapAdmin().then(warnIfKratosAllowsSignup).catch(() => {});
     startBackupScheduler();
     setInterval(() => closeRevokedKeyClients().catch((err) => logger.warn({ err: err.message }, "could not check realtime keys")), 30_000).unref();
     // Clean up old logs daily (24h interval)

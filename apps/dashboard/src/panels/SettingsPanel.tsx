@@ -216,7 +216,8 @@ function TeamPanel({ apiBaseUrl, session }: { apiBaseUrl: string; session: any }
         body: JSON.stringify({ email: inviteEmail.trim(), role: inviteRole }),
       });
       if (!res.ok) { const b = await res.json(); setErr(b.error || "Failed to send invite."); return; }
-      setMsg(`Invitation sent to ${inviteEmail.trim()}.`);
+      const { token } = await res.json();
+      setMsg(`Invitation created for ${inviteEmail.trim()}. If email is not set up, send them this link: ${window.location.origin}/register?invite=${token}`);
       setInviteEmail("");
       setShowInvite(false);
       loadOrgDetail(selectedOrg.id);

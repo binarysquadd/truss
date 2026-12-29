@@ -77,6 +77,8 @@ services:
       SMTP_PASS: "${SMTP_PASS:-}"
       SMTP_FROM: "${SMTP_FROM:-}"
       SMTP_STARTTLS: "${SMTP_STARTTLS:-true}"
+      # Kratos itself refuses sign-ups too, however they reach it.
+      SELFSERVICE_FLOWS_REGISTRATION_ENABLED: "${TRUSS_ALLOW_SIGNUP:-true}"
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
@@ -547,8 +549,11 @@ services:
       TRUSS_ADMIN_IDENTITY_IDS: "${TRUSS_ADMIN_IDENTITY_IDS:-}"
       # First-boot default admin (seeded only if no identity exists yet). If the
       # password is left empty a random one is generated + printed to the API logs.
+      TRUSS_BOOTSTRAP_ADMIN: "${TRUSS_BOOTSTRAP_ADMIN:-true}"
       TRUSS_BOOTSTRAP_ADMIN_EMAIL: "${TRUSS_BOOTSTRAP_ADMIN_EMAIL:-admin@truss.local}"
       TRUSS_BOOTSTRAP_ADMIN_PASSWORD: "${TRUSS_BOOTSTRAP_ADMIN_PASSWORD:-}"
+      # Whether anyone who can reach the console may create an account. Empty = true.
+      TRUSS_ALLOW_SIGNUP: "${TRUSS_ALLOW_SIGNUP:-true}"
       NODE_ENV: production
       API_PORT: "8787"
       # Public URL users hit in the browser. Drives the session-cookie Secure flag:

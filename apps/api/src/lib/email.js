@@ -247,14 +247,13 @@ export async function sendWelcomeEmail({ to, displayName }) {
 export async function sendInviteEmail({ to, orgName, inviterName, inviteToken }) {
   const inviter = inviterName || "Someone";
   const subject = `${inviter} invited you to ${orgName}`;
+  const link = `${process.env.TRUSS_PUBLIC_URL || DASHBOARD_URL}/register?invite=${inviteToken}`;
   const text = [
     "Hey,",
     "",
     `${inviter} wants you on ${orgName} in Truss.`,
     "",
-    `Your invite token: ${inviteToken}`,
-    "",
-    "Log in and accept to join the team.",
+    `Create your account, or sign in, to join: ${link}`,
     "",
     `You can reply to this email \u2014 I read every one.`,
     "",
@@ -264,9 +263,7 @@ export async function sendInviteEmail({ to, orgName, inviterName, inviteToken })
   const markup = htmlWrap(html`
     <p>Hey,</p>
     <p>${inviter} wants you on <strong>${orgName}</strong> in Truss.</p>
-    <p>Your invite token:</p>
-    <p style="font-family: monospace; background: #f1f5f9; padding: 12px 16px; border-radius: 6px;">${inviteToken}</p>
-    <p>Log in and accept to join the team.</p>
+    <p><a href="${link}">Create your account, or sign in, to join</a></p>
   `);
 
   return sendEmail({ to, subject, text, html: markup });

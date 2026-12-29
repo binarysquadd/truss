@@ -98,6 +98,11 @@ adminIdentityIds: ""
 # boot (`kubectl -n truss logs deploy/truss-api`) — change it after first login.
 bootstrapAdminEmail: "admin@truss.local"
 
+# Whether anyone who can reach the console may create an account, with their own database.
+# false = only the first admin and invited people. Recommended for new installs. It is true by
+# default so that an upgrade does not close sign-up on an install that relies on it.
+allowSignup: true
+
 # MCP server (lets an AI agent operate this instance over the Model Context Protocol).
 # Exposed in-cluster as Service truss-mcp:8765 at /mcp; front it with your ingress to
 # expose it externally. Callers authenticate with a service_role key.

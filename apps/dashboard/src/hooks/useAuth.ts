@@ -19,7 +19,10 @@ export function useAuth(apiBaseUrl: string) {
   const [authRequired, setAuthRequired] = useState(true);
   const [session, setSession] = useState<TenantSession | null>(null);
   const [permissions, setPermissions] = useState<UserPermissions | null>(null);
-  const [authScreenView, setAuthScreenView] = useState<AuthScreenView>("login");
+  // Links in invitations look like /register?invite=<token>
+  const [inviteToken, setInviteToken] = useState(() => new URLSearchParams(window.location.search).get("invite"));
+  const [signupEnabled, setSignupEnabled] = useState(true);
+  const [authScreenView, setAuthScreenView] = useState<AuthScreenView>(inviteToken ? "register" : "login");
   // import.meta.env.DEV is statically false in `vite build`, so these dev-only
   // prefills are dead-code-eliminated from production bundles.
   const [authGateEmail, setAuthGateEmail] = useState(import.meta.env.DEV ? "admin@truss.dev" : "");
@@ -73,6 +76,7 @@ export function useAuth(apiBaseUrl: string) {
         }
         const data = await resp.json().catch(() => null);
         if (data?.authRequired !== undefined) setAuthRequired(data.authRequired);
+        if (data?.signupEnabled !== undefined) setSignupEnabled(data.signupEnabled);
         if (data?.tenant) {
           // If the API returns a demo tenant but user didn't navigate to /demo/,
           // treat as unauthenticated — show the login screen, not the demo dashboard.
@@ -331,8 +335,9 @@ export function useAuth(apiBaseUrl: string) {
     setAuthGateError("");
     setAuthGateLoading(true);
     try {
-      const flowRes = await apiFetch(`${apiBaseUrl}/api/auth/register`);
-      const flow = await flowRes.json();
+      // With sign-up off there is no flow to start: the invitation is enough.
+      const flowRes = signupEnabled ? await apiFetch(`${apiBaseUrl}/api/auth/register`) : null;
+      const flow = flowRes ? await flowRes.json() : { id: "invite" };
       if (!flow.id) throw new Error(typeof flow.error === "string" ? flow.error : "Failed to initialize registration");
 
       const submitRes = await apiFetch(`${apiBaseUrl}/api/auth/register`, {
@@ -343,6 +348,7 @@ export function useAuth(apiBaseUrl: string) {
           method: "password",
           traits: { email: authGateEmail },
           password: authGatePassword,
+          ...(inviteToken ? { invite: inviteToken } : {}),
         }),
       });
       const data = await submitRes.json();
@@ -381,7 +387,22 @@ export function useAuth(apiBaseUrl: string) {
     } finally {
       setAuthGateLoading(false);
     }
-  }, [authGateEmail, authGatePassword, apiBaseUrl]);
+  }, [authGateEmail, authGatePassword, apiBaseUrl, inviteToken, signupEnabled]);
+
+  // An invitation link also works for someone who already has an account.
+  useEffect(() => {
+    if (!inviteToken || !session || session.isDemo) return;
+    setInviteToken(null);
+    const invite = `${apiBaseUrl}/api/invites/${encodeURIComponent(inviteToken)}`;
+    (async () => {
+      const details = await (await apiFetch(invite)).json();
+      if (!details.org_name) return window.alert(details.error || "This invitation could not be opened.");
+      if (!window.confirm(`Join ${details.org_name}?`)) return;
+      const res = await apiFetch(`${invite}/accept`, { method: "POST" });
+      if (!res.ok) return window.alert((await res.json()).error || "The invitation could not be accepted.");
+      window.location.assign("/");
+    })().catch(() => window.alert("The invitation could not be opened."));
+  }, [inviteToken, session, apiBaseUrl]);
 
   const handleLogout = useCallback(async () => {
     try {
@@ -506,6 +527,7 @@ export function useAuth(apiBaseUrl: string) {
   }, [apiBaseUrl, devTenantsLoaded]);
 
   return {
+    signupEnabled, inviteToken,
     // Auth gate state
     authChecked, setAuthChecked,
     authRequired, setAuthRequired,

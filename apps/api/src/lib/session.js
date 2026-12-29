@@ -1,3 +1,4 @@
+import { signupAllowed } from "./signup.js";
 import crypto from "node:crypto";
 import { getPool, getPoolForDatabase } from "./state.js";
 import { getTenantDbName, provisionTenantDatabase, dataTenantId, ensureTenantDatabase } from "./tenant-db.js";
@@ -306,13 +307,13 @@ export function sessionMiddleware(req, res, next) {
   verifySession(req).then(tenant => {
     if (!tenant) {
       // /api/auth/session should return 401 gracefully, not block
-      if (req.path === "/api/auth/session") return res.status(401).json({ error: "Not authenticated" });
+      if (req.path === "/api/auth/session") return res.status(401).json({ error: "Not authenticated", signupEnabled: signupAllowed() });
       return res.status(401).json({ error: "Authentication required. Please log in." });
     }
     req.tenant = tenant;
     next();
   }).catch(() => {
-    if (req.path === "/api/auth/session") return res.status(401).json({ error: "Not authenticated" });
+    if (req.path === "/api/auth/session") return res.status(401).json({ error: "Not authenticated", signupEnabled: signupAllowed() });
     res.status(401).json({ error: "Authentication required." });
   });
 }
@@ -430,7 +431,7 @@ function requirePermission(...abilities) {
 // Resolves the tenant's dedicated database pool and attaches it to req.tenantPool.
 
 const SKIP_TENANT_POOL_PREFIXES = [
-  "/api/auth/", "/api/billing/", "/api/admin/", "/api/orgs/",
+  "/api/auth/", "/api/billing/", "/api/admin/", "/api/orgs/", "/api/invites/",
   "/api/settings/", "/api/dev/", "/api/health",
 ];
 
