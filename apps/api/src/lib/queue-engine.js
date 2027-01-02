@@ -9,6 +9,8 @@ import logger from "./logger.js";
 const log = logger.child({ module: "queues" });
 const CHECK_SECONDS = 5;
 const SWEEP_BATCH = 1000;
+// Set by the operator. A point-in-time copy of a whole server cannot be told apart from inside.
+const RESTORED_FROM = process.env.TRUSS_RESTORED_FROM || null;
 const _engines = new Map(); // database name, "" for the main one -> Promise<engine>
 
 const E = ENGINE_SCHEMA;
@@ -54,7 +56,8 @@ async function startEngine(dbName) {
     let held = false;
     if (installed.rows[0].yes) {
       const { rows } = await pool.query(
-        `update ${Q}.meta set held_since = coalesce(held_since, case when identity <> ${IDENTITY_SQL} then now() end), identity = ${IDENTITY_SQL} returning held_since`
+        `update ${Q}.meta set held_since = coalesce(held_since, case when identity <> ${IDENTITY_SQL} or restored_from is distinct from coalesce($1::text, restored_from) then now() end),
+           identity = ${IDENTITY_SQL}, restored_from = coalesce($1::text, restored_from) returning held_since`, [RESTORED_FROM]
       );
       held = Boolean(rows[0]?.held_since);
     }
@@ -80,6 +83,7 @@ async function startEngine(dbName) {
     const engine = { dbName: dbName || null, boss, pool, held, timer: null, sweeping: null, lastSweepAt: Date.now() };
     if (held) log.warn(where, "queues are on hold: this database was restored or copied");
     else scheduleSweep(engine);
+    _ready.add(engine);
     return engine;
   } catch (err) {
     await boss?.stop({ graceful: false, close: false }).catch(() => {});
@@ -90,15 +94,20 @@ async function startEngine(dbName) {
 
 async function stopEngine(engine) {
   engine.stopped = true;
+  _ready.delete(engine);
   clearTimeout(engine.timer);
   await engine.sweeping?.catch(() => {});
   await engine.boss.stop({ graceful: false, close: false }).catch(() => {});
   await engine.pool.end().catch(() => {});
 }
 
-/** The running engine of a database that has queues, or null. */
+/** The running engine of a database that has queues, or null. Another API server may have made the first queue. */
 export async function engineFor(dbName) {
-  return (await _engines.get(dbKey(dbName))) ?? null;
+  const key = dbKey(dbName);
+  if (_engines.has(key)) return _engines.get(key);
+  await ensureInternalSchema();
+  const { rows } = await getPool().query(`select 1 from truss_internal.queue_databases where db_name = $1`, [key]);
+  return rows.length ? ensureEngine(dbName) : null;
 }
 
 /** Starts the engine, and remembers the database so it starts again with the API. */
@@ -132,11 +141,22 @@ export async function syncEngines() {
     await ensureEngine(key || null).catch((err) => log.error({ database: key || "main", err: err.message }, "queues could not start, trying again soon"));
   }
   for (const [key, starting] of [..._engines]) {
-    if (wanted.has(key)) continue;
+    const engine = await starting.catch(() => null);
+    if (wanted.has(key) && !(engine?.held && await releasedElsewhere(engine))) continue;
     _engines.delete(key);
     await starting.then(stopEngine, () => {});
   }
 }
+
+/** Someone resumed this database through another API server. */
+async function releasedElsewhere(engine) {
+  const { rows } = await engine.pool.query(`select held_since is null as yes from ${Q}.meta`).catch(() => ({ rows: [] }));
+  return Boolean(rows[0]?.yes);
+}
+
+/** Engines that are ready now, without waiting for the others. */
+const _ready = new Set();
+export const readyEngines = () => [..._ready];
 
 export const runningEngines = async () => (await Promise.allSettled([..._engines.values()])).filter((r) => r.status === "fulfilled").map((r) => r.value);
 
@@ -186,6 +206,12 @@ function scheduleSweep(engine) {
   engine.timer.unref();
 }
 
+const STATS_SQL = `
+  select q.name, e.ready_count as waiting, e.deferred_count as scheduled, e.active_count as in_progress, e.failed_count as dead,
+    case when e.paused_on is null then coalesce(e.ready_oldest_seconds, 0) else 0 end as oldest, q.expired_total::float8 as expired,
+    case when q.push is null then null when q.push_disabled_reason is not null then 2 when q.push_resume_at > now() then 1 else 0 end as push
+  from ${Q}.queues q join ${E}.queue e on e.name = q.name`;
+
 /** Messages nobody took in time become dead, with the reason. Finished ones are removed after their retention. */
 export async function sweep(engine) {
   const { rows: queues } = await engine.pool.query(`update ${Q}.meta set last_alive_at = now() where held_since is null returning (select jsonb_agg(q) from ${Q}.queues q) as list`);
@@ -197,6 +223,8 @@ export async function sweep(engine) {
       [q.name, q.done_retention_seconds]
     );
   }
+  const { rows: stats } = await engine.pool.query(STATS_SQL);
+  engine.stats = stats;
   await engine.pool.query(`delete from ${Q}.attempts where created_at < now() - interval '30 days'`);
 }
 

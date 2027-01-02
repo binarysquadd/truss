@@ -9,6 +9,7 @@ import { dbKey, engineFor, ensureEngine, inTransaction, queuePool, wrap } from "
 const DAY = 86_400;
 const MAX_CALL_BYTES = 256 * 1024;
 const MAX_ERROR_LENGTH = 2000;
+const MAX_QUEUES = 500;
 // Retention in the engine only removes what our own check missed, so nothing expires unseen.
 const ENGINE_GRACE_SECONDS = 7 * DAY;
 
@@ -152,6 +153,8 @@ export async function makeQueue(dbName, queue, type, s, { internal = false, push
     await client.query(`select pg_advisory_xact_lock(hashtext($1))`, [`${Q}:${queue}`]);
     const { rows } = await client.query(`select 1 from ${Q}.queues where name = $1`, [queue]);
     if (rows.length) return false;
+    const { rows: [{ n }] } = await client.query(`select count(*)::int as n from ${Q}.queues where not internal`);
+    if (!internal && n >= MAX_QUEUES) throw new QueueError(409, "too_many_queues", `One database can have at most ${MAX_QUEUES} queues.`);
     await engine.boss.createQueue(queue, { policy: type === "ordered" ? "key_strict_fifo" : "standard", ...engineOptions(s, type) });
     await client.query(
       `insert into ${Q}.queues (name, kind, description, internal, max_waiting, message_ttl_seconds, done_retention_seconds, push) values ($1, $2, $3, $4, $5, $6, $7, $8)`,
@@ -227,6 +230,20 @@ export async function sendMessages(dbName, queue, input) {
   };
 }
 
+/** Ends every waiting pull at once, when this server stops. */
+let _draining = false;
+export function endPulls() {
+  _draining = true;
+  for (const set of _waiting.values()) for (const run of set) run();
+}
+
+/** For messages that were taken, but never reached the worker. The attempt does not count. */
+export async function giveBack(dbName, queue, messages) {
+  const engine = await engineFor(dbName);
+  for (const m of messages) await settleOne(engine, queue, m.lease_id, (client, row) => retryLater(engine, client, queue, row, { delay_seconds: 0, free: true, error: "The worker closed the connection before it got this message." }));
+  wake(dbName, queue);
+}
+
 async function retryDeadlock(fn, tries = 3) {
   for (let i = 1; ; i++) {
     try { return await fn(); } catch (err) { if (err.code !== "40P01" || i === tries) throw err; }
@@ -241,10 +258,10 @@ export async function takeMessages(engine, queue, count) {
   const jobs = await engine.boss.fetch(queue, { batchSize: count, includeMetadata: true, db: wrap(queuePool(engine.dbName)) });
   if (!jobs.length) return [];
   // The exact start time makes a lease unique, also when a message is deleted and sent again with the same key.
-  const { rows } = await queuePool(engine.dbName).query(`select id, ${MICROS}::text as started from ${E}.job where name = $1 and id = any($2)`, [queue, jobs.map((j) => j.id)]);
-  const started = new Map(rows.map((r) => [r.id, r.started]));
-  return jobs.filter((j) => started.has(j.id)).map((j) => ({
-    id: j.id, lease_id: `${j.id}.${j.retryCount}.${started.get(j.id)}`, body: j.data?.body ?? null, attempt: j.retryCount + 1, max_attempts: j.retryLimit + 1,
+  const { rows } = await queuePool(engine.dbName).query(`select id, ${MICROS}::text as started from ${E}.job where name = $1 and id = any($2) order by priority desc, created_on, id`, [queue, jobs.map((j) => j.id)]);
+  const byId = new Map(jobs.map((j) => [j.id, j]));
+  return rows.map(({ id, started }) => [byId.get(id), started]).map(([j, started]) => ({
+    id: j.id, lease_id: `${j.id}.${j.retryCount}.${started}`, body: j.data?.body ?? null, attempt: j.retryCount + 1, max_attempts: j.retryLimit + 1,
     sent_at: j.createdOn, ...(j.singletonKey ? { ordering_key: j.singletonKey } : {}),
     lease_expires_at: new Date(Date.now() + j.heartbeatSeconds * 1000).toISOString(),
     attempt_deadline: new Date(new Date(j.startedOn).getTime() + j.expireInSeconds * 1000).toISOString(),
@@ -260,7 +277,7 @@ export async function pullMessages(dbName, queue, input, signal) {
   for (let pause = 200; ; pause = Math.min(pause * 2, 1000)) {
     const messages = await takeMessages(engine, queue, max);
     const left = until - Date.now();
-    if (messages.length || left <= 0 || signal?.aborted || engine.stopped) return { messages };
+    if (messages.length || left <= 0 || signal?.aborted || engine.stopped || _draining) return { messages };
     await sleepUntilSent(dbName, queue, Math.min(pause, left), signal);
   }
 }

@@ -17,7 +17,8 @@ export const INSTALL_SQL = `
     id boolean primary key default true check (id),
     identity text not null,
     held_since timestamptz,
-    last_alive_at timestamptz not null default now()
+    last_alive_at timestamptz not null default now(),
+    restored_from text
   );
   create table if not exists ${Q}.queues (
     name text primary key,
@@ -102,7 +103,7 @@ export const INSTALL_SQL = `
       insert into ${E}.job (id, name, data, priority, start_after, created_on, singleton_key, expire_seconds, deletion_seconds, keep_until,
         retry_limit, retry_delay, retry_backoff, retry_delay_max, policy, dead_letter, heartbeat_seconds)
       select i.mid, queue, i.payload, i.prio, ${E}.job_now() + i.delay * interval '1s',
-        case when e.policy = 'key_strict_fifo' then ${E}.job_now() + (statement_timestamp() - transaction_timestamp()) + i.n * interval '1 microsecond' else ${E}.job_now() end,
+        ${E}.job_now() + (statement_timestamp() - transaction_timestamp()) + i.n * interval '1 microsecond',
         i.okey, e.expire_seconds, e.deletion_seconds, ${E}.job_now() + (i.delay + e.retention_seconds) * interval '1s',
         e.retry_limit, e.retry_delay, e.retry_backoff, e.retry_delay_max, e.policy, e.dead_letter, e.heartbeat_seconds
       from input i order by i.okey, i.mid

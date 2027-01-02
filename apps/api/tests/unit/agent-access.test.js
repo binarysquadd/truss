@@ -6,11 +6,12 @@ import { shouldRecordRefusal } from "../../src/lib/agent-access.js";
 import { OAuthError, checkRequest, cleanName, isAllowedRedirect, isMetadataUrl, matchesRedirect, readClientMetadata, redirectWith, splitToken } from "../../src/lib/agent-oauth.js";
 import { router as clientApi } from "../../src/routes/client-api.js";
 import { router as diagnosticsApi } from "../../src/routes/v1-diagnostics.js";
+import { router as queuesApi } from "../../src/routes/queues.js";
 
-const OFF = { database: "off", diagnostics: "off", auth: "off", platform: "off" };
-const ALL = { database: "write", diagnostics: "write", auth: "write", platform: "write" };
+const OFF = { database: "off", diagnostics: "off", queues: "off", auth: "off", platform: "off" };
+const ALL = { database: "write", diagnostics: "write", queues: "write", auth: "write", platform: "write" };
 const owner = (permissions, over = {}) => ({ permissions, isAdmin: true, ownsAccount: true, sharedDatabase: false, projectId: "p1", ...over });
-const v1Routes = [...clientApi.stack, ...diagnosticsApi.stack].filter((l) => l.route?.path.startsWith("/v1/")).flatMap((l) => Object.keys(l.route.methods).map((m) => `${m.toUpperCase()} ${l.route.path}`));
+const v1Routes = [...clientApi.stack, ...diagnosticsApi.stack, ...queuesApi.stack].filter((l) => l.route?.path.startsWith("/v1/")).flatMap((l) => Object.keys(l.route.methods).map((m) => `${m.toUpperCase()} ${l.route.path}`));
 
 test("sign-in is offered only on https or this computer, with Hydra, and can be switched off", () => {
   const env = { TRUSS_PUBLIC_URL: "https://truss.example.com", HYDRA_PUBLIC_URL: "http://hydra:4444", HYDRA_ADMIN_URL: "http://hydra:4445" };
@@ -26,7 +27,11 @@ test("a route that is not in the map is refused, whatever the permissions", () =
   const allowed = new Set(allowedRoutes(owner(ALL)));
   const refused = v1Routes.filter((r) => !allowed.has(r));
   // A new /v1 route shows up here. Decide which area it belongs to, or that agents never get it.
-  assert.deepEqual(refused.sort(), ["POST /v1/keys", "POST /v1/keys/:id/rotate", "POST /v1/oauth2/clients"]);
+  assert.deepEqual(refused.sort(), [
+    "DELETE /v1/queues/:queue", "DELETE /v1/queues/:queue/push",
+    "POST /v1/keys", "POST /v1/keys/:id/rotate", "POST /v1/oauth2/clients",
+    "POST /v1/queues/:queue/purge", "POST /v1/queues/:queue/push/rotate-secret", "POST /v1/queues/resume", "PUT /v1/queues/:queue/push",
+  ]);
   for (const route of allowed) assert.ok(v1Routes.includes(route), `${route} is in the map but does not exist`);
   assert.ok(decide("GET /v1/something-new", owner(ALL), null).refused);
   assert.ok(decide("GET constructor", owner(ALL), null).refused);
@@ -62,7 +67,7 @@ test("permissions are read strictly and only ever get smaller", () => {
   assert.deepEqual(fromScopes("openid database:admin databasewrite"), OFF);
   assert.deepEqual(intersect(ALL, roleCeiling("viewer"), { ...OFF, database: "write" }), { ...OFF, database: "read" });
   assert.deepEqual(roleCeiling("stranger"), OFF);
-  assert.equal(SCOPES.length, 8);
+  assert.equal(SCOPES.length, 10);
 });
 
 test("only https or this computer can receive a code", () => {

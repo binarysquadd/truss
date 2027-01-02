@@ -6,7 +6,7 @@ import { ensureInternalSchema, measureStorageSizeBytes, measureAuthMau, writeAud
 import { generateApiKey } from "../lib/api-keys.js";
 import { getS3Client } from "../lib/s3.js";
 import { maskConnectionString } from "../lib/helpers.js";
-import { adminMiddleware, getProjectRole } from "../lib/session.js";
+import { getProjectRole, serverAdmin } from "../lib/session.js";
 import { encryptValue, decryptValue } from "./connections.js";
 import logger from "../lib/logger.js";
 
@@ -261,7 +261,7 @@ router.get("/api/projects", async (req, res) => {
 });
 
 // GET /api/admin/stats — platform owner admin dashboard (tenants, per-tenant usage, infra)
-router.get("/api/admin/stats", adminMiddleware, async (req, res) => {
+router.get("/api/admin/stats", serverAdmin, async (req, res) => {
   const pool = getPool();
   if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
   try {

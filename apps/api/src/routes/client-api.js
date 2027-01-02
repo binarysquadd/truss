@@ -1,6 +1,6 @@
 import express from "express";
 import { getPool, getCustomerPool, getActiveDatabaseUrl, QUERY_TIMEOUT_MS, API_PORT, consumptionMetrics } from "../lib/state.js";
-import { generateApiKey, apiKeyAuth, requireServiceRole } from "../lib/api-keys.js";
+import { generateApiKey, apiKeyAuth, requireServiceRole, requireServerKey } from "../lib/api-keys.js";
 import { runReadOnlySql, isTransactionControl } from "../lib/readonly-sql.js";
 import { changesSession, runCapped } from "../lib/capped-query.js";
 import { ensureInternalSchema, getSettingsConfig, writeAuditLog } from "../lib/internal.js";
@@ -107,6 +107,17 @@ const keyCreated = (tenantId, label, prefix) => notify(tenantId, "security", {
   subject: "A new API key was created", lines: [`An API key was created on your account: ${label || "unnamed"} (${prefix}...).`, "If this was not you, revoke it and change your password."],
 });
 
+const QUEUE_PERMISSIONS = ["send", "consume", "manage"];
+
+/** What a queue key may do, or an error text. */
+function queueAccess(body) {
+  const { queues = null, permissions } = body ?? {};
+  if (!Array.isArray(permissions) || !permissions.length || permissions.some((p) => !QUEUE_PERMISSIONS.includes(p))) return { error: "permissions must be a list with send, consume or manage." };
+  if (queues !== null && (!Array.isArray(queues) || !queues.length || queues.length > 100 || queues.some((n) => typeof n !== "string" || !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(n)))) return { error: "queues must be a list of queue names, or null for every queue." };
+  return { value: { queues: queues && [...new Set(queues)], permissions: [...new Set(permissions)] } };
+}
+const keyTypeOf = (given) => (given === "service_role" || given === "queue" ? given : "anon");
+
 // ─── API Key management endpoints (dashboard) ───
 
 router.get("/api/keys", async (req, res) => {
@@ -115,7 +126,7 @@ router.get("/api/keys", async (req, res) => {
     await ensureInternalSchema();
     const tenantId = req.tenant?.id || null;
     const result = await getPool().query(
-      `select id, key_type, key_prefix, label, created_at, last_used_at, revoked, rate_limit
+      `select id, key_type, key_prefix, label, created_at, last_used_at, revoked, rate_limit, queue_access
        from truss_internal.api_keys
        where tenant_id = $1
        order by created_at desc`,
@@ -129,7 +140,9 @@ router.get("/api/keys", async (req, res) => {
 
 router.post("/api/keys", async (req, res) => {
   if (!getPool()) return res.status(500).json({ error: "DATABASE_URL is not set." });
-  const keyType = req.body?.keyType === "service_role" ? "service_role" : "anon";
+  const keyType = keyTypeOf(req.body?.keyType);
+  const access = keyType === "queue" ? queueAccess(req.body) : { value: null };
+  if (access.error) return res.status(400).json({ error: access.error });
   const label = typeof req.body?.label === "string" ? req.body.label.trim().slice(0, 100) : "";
   const rateLimit = req.body?.rate_limit != null ? Math.max(1, Math.min(100000, parseInt(req.body.rate_limit, 10) || 0)) || null : null;
   try {
@@ -150,10 +163,10 @@ router.post("/api/keys", async (req, res) => {
 
     const { fullKey, prefix, hash } = generateApiKey(keyType);
     const result = await getPool().query(
-      `insert into truss_internal.api_keys (key_type, key_prefix, key_hash, label, tenant_id, rate_limit, data_tenant_id)
-       values ($1, $2, $3, $4, $5, $6, $7)
-       returning id, key_type, key_prefix, label, created_at, rate_limit`,
-      [keyType, prefix, hash, label, tenantId, rateLimit, await dataTenantId(tenantId, req.org?.id)]
+      `insert into truss_internal.api_keys (key_type, key_prefix, key_hash, label, tenant_id, rate_limit, data_tenant_id, queue_access)
+       values ($1, $2, $3, $4, $5, $6, $7, $8)
+       returning id, key_type, key_prefix, label, created_at, rate_limit, queue_access`,
+      [keyType, prefix, hash, label, tenantId, rateLimit, await dataTenantId(tenantId, req.org?.id), access.value && JSON.stringify(access.value)]
     );
     writeAuditLog('dashboard', 'create', 'api_key', result.rows[0].id, { key_type: keyType, label, rate_limit: rateLimit }, tenantId);
     const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.ip || null;
@@ -717,7 +730,7 @@ router.get("/v1/keys", apiKeyAuth, requireServiceRole, async (req, res) => {
     await ensureInternalSchema();
     const projectId = req.query.project_id || null;
     const tenantId = req.tenant?.id || req.apiKey?.tenantId || null;
-    let sql = `SELECT id, key_type, key_prefix, label, project_id, created_at, last_used_at, revoked FROM truss_internal.api_keys WHERE tenant_id = $1`;
+    let sql = `SELECT id, key_type, key_prefix, label, project_id, created_at, last_used_at, revoked, queue_access FROM truss_internal.api_keys WHERE tenant_id = $1`;
     const params = [tenantId];
     if (projectId) { sql += ` AND project_id = $${params.length + 1}`; params.push(projectId); }
     sql += ` ORDER BY created_at DESC`;
@@ -738,7 +751,9 @@ router.get("/v1/keys", apiKeyAuth, requireServiceRole, async (req, res) => {
 router.post("/v1/keys", apiKeyAuth, requireServiceRole, async (req, res) => {
   const pool = getPool();
   if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
-  const keyType = req.body?.key_type === "service_role" ? "service_role" : "anon";
+  const keyType = keyTypeOf(req.body?.key_type);
+  const access = keyType === "queue" ? queueAccess(req.body) : { value: null };
+  if (access.error) return res.status(400).json({ error: access.error });
   const label = typeof req.body?.label === "string" ? req.body.label.trim().slice(0, 100) : "";
   const projectId = typeof req.body?.project_id === "string" ? req.body.project_id : null;
   try {
@@ -758,8 +773,8 @@ router.post("/v1/keys", apiKeyAuth, requireServiceRole, async (req, res) => {
 
     const { fullKey, prefix, hash } = generateApiKey(keyType);
     const result = await pool.query(
-      `INSERT INTO truss_internal.api_keys (key_type, key_prefix, key_hash, label, project_id, tenant_id, data_tenant_id) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, key_type, key_prefix, label, project_id, created_at`,
-      [keyType, prefix, hash, label, projectId, tenantId, req.apiKey.dataTenantId]
+      `INSERT INTO truss_internal.api_keys (key_type, key_prefix, key_hash, label, project_id, tenant_id, data_tenant_id, queue_access) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, key_type, key_prefix, label, project_id, created_at, queue_access`,
+      [keyType, prefix, hash, label, projectId, tenantId, req.apiKey.dataTenantId, access.value && JSON.stringify(access.value)]
     );
     writeAuditLog(req.apiKey?.id || 'api', 'create', 'api_key', result.rows[0].id, { key_type: keyType, label, project_id: projectId }, req.apiKey?.tenantId || null);
     const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.ip || null;
@@ -801,15 +816,15 @@ router.post("/v1/keys/:id/rotate", apiKeyAuth, requireServiceRole, async (req, r
     // Scope to the caller's tenant to prevent cross-tenant key takeover.
     const tenantId = req.apiKey?.tenantId || null;
     if (!tenantId) return res.status(401).json({ error: "Unauthorized." });
-    const old = await pool.query(`SELECT id, key_type, label, project_id, data_tenant_id FROM truss_internal.api_keys WHERE id = $1 AND tenant_id = $2 AND revoked = false`, [req.params.id, tenantId]);
+    const old = await pool.query(`SELECT id, key_type, label, project_id, data_tenant_id, queue_access FROM truss_internal.api_keys WHERE id = $1 AND tenant_id = $2 AND revoked = false`, [req.params.id, tenantId]);
     if (old.rows.length === 0) return res.status(404).json({ error: "Key not found or already revoked." });
-    const { key_type, label, project_id, data_tenant_id } = old.rows[0];
+    const { key_type, label, project_id, data_tenant_id, queue_access } = old.rows[0];
     await pool.query(`UPDATE truss_internal.api_keys SET revoked = true WHERE id = $1 AND tenant_id = $2`, [req.params.id, tenantId]);
     const { fullKey, prefix, hash } = generateApiKey(key_type);
     closeRevokedKeyClients().catch(() => {});
     const result = await pool.query(
-      `INSERT INTO truss_internal.api_keys (key_type, key_prefix, key_hash, label, project_id, tenant_id, data_tenant_id) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, key_type, key_prefix, label, project_id, created_at`,
-      [key_type, prefix, hash, label, project_id, tenantId, data_tenant_id]
+      `INSERT INTO truss_internal.api_keys (key_type, key_prefix, key_hash, label, project_id, tenant_id, data_tenant_id, queue_access) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, key_type, key_prefix, label, project_id, created_at, queue_access`,
+      [key_type, prefix, hash, label, project_id, tenantId, data_tenant_id, queue_access && JSON.stringify(queue_access)]
     );
     writeAuditLog(req.apiKey?.id || 'api', 'rotate', 'api_key', result.rows[0].id, { old_key_id: req.params.id, key_type: key_type }, tenantId);
     return res.status(201).json({ old_key_id: req.params.id, old_key_revoked: true, new_key: result.rows[0], secret: fullKey });
@@ -1011,7 +1026,7 @@ router.get("/v1/realtime", apiKeyAuth, requireServiceRole, async (req, res) => {
 
 // ─── GET /v1/storage/buckets — List buckets with stats ───
 
-router.get("/v1/storage/buckets", apiKeyAuth, requireServiceRole, async (_req, res) => {
+router.get("/v1/storage/buckets", apiKeyAuth, requireServerKey, async (_req, res) => {
   try {
     const s3 = getS3Client();
     const bucketsResp = await s3.send(new ListBucketsCommand({}));
@@ -1033,7 +1048,7 @@ router.get("/v1/storage/buckets", apiKeyAuth, requireServiceRole, async (_req, r
 
 // ─── GET /v1/auth/identities — List identities ───
 
-router.get("/v1/auth/identities", apiKeyAuth, requireServiceRole, async (req, res) => {
+router.get("/v1/auth/identities", apiKeyAuth, requireServerKey, async (req, res) => {
   try {
     const pageSize = Math.min(Number(req.query.page_size) || 50, 250);
     const pageToken = req.query.page_token || "";
@@ -1048,7 +1063,7 @@ router.get("/v1/auth/identities", apiKeyAuth, requireServiceRole, async (req, re
 
 // ─── GET /v1/auth/identities/:id — Single identity ───
 
-router.get("/v1/auth/identities/:id", apiKeyAuth, requireServiceRole, async (req, res) => {
+router.get("/v1/auth/identities/:id", apiKeyAuth, requireServerKey, async (req, res) => {
   try {
     const identity = await kratosAdminRequest(`/admin/identities/${req.params.id}?include_credential=oidc`);
     return res.json(identity);
@@ -1067,7 +1082,7 @@ router.get("/v1/modules", apiKeyAuth, requireServiceRole, async (_req, res) => {
 
 // ─── GET /v1/metrics — Live consumption metrics ───
 
-router.get("/v1/metrics", apiKeyAuth, requireServiceRole, (_req, res) => {
+router.get("/v1/metrics", apiKeyAuth, requireServerKey, (_req, res) => {
   const perKey = [];
   for (const [keyId, data] of consumptionMetrics.perKey) perKey.push({ key_id: keyId, ...data });
   const perEndpoint = [];
@@ -1106,7 +1121,7 @@ router.get("/v1/audit-logs", apiKeyAuth, requireServiceRole, async (req, res) =>
 
 // ─── OAuth2 (Hydra) Management API ───
 
-router.get("/v1/oauth2/clients", apiKeyAuth, requireServiceRole, async (_req, res) => {
+router.get("/v1/oauth2/clients", apiKeyAuth, requireServerKey, async (_req, res) => {
   if (!HYDRA_ADMIN_URL) return res.status(503).json({ error: "Hydra is not configured." });
   try {
     const clients = await hydraAdminRequest("/admin/clients");
@@ -1129,7 +1144,7 @@ router.get("/v1/oauth2/clients", apiKeyAuth, requireServiceRole, async (_req, re
   }
 });
 
-router.post("/v1/oauth2/clients", apiKeyAuth, requireServiceRole, async (req, res) => {
+router.post("/v1/oauth2/clients", apiKeyAuth, requireServerKey, async (req, res) => {
   if (!HYDRA_ADMIN_URL) return res.status(503).json({ error: "Hydra is not configured." });
   try {
     const client = await hydraAdminRequest("/admin/clients", { method: "POST", body: req.body });
@@ -1139,7 +1154,7 @@ router.post("/v1/oauth2/clients", apiKeyAuth, requireServiceRole, async (req, re
   }
 });
 
-router.delete("/v1/oauth2/clients/:id", apiKeyAuth, requireServiceRole, async (req, res) => {
+router.delete("/v1/oauth2/clients/:id", apiKeyAuth, requireServerKey, async (req, res) => {
   if (!HYDRA_ADMIN_URL) return res.status(503).json({ error: "Hydra is not configured." });
   try {
     await hydraAdminRequest(`/admin/clients/${encodeURIComponent(req.params.id)}`, { method: "DELETE" });

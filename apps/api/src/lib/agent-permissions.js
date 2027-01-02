@@ -1,9 +1,9 @@
-// What a connected AI agent may do: four areas, each off, read or write.
+// What a connected AI agent may do: five areas, each off, read or write.
 // Every /v1 route an agent can use is listed here. A route that is missing is refused.
 
-export const AREAS = ["database", "diagnostics", "auth", "platform"];
+export const AREAS = ["database", "diagnostics", "queues", "auth", "platform"];
 export const LEVELS = ["off", "read", "write"];
-export const DEFAULT_PERMISSIONS = { database: "read", diagnostics: "read", auth: "off", platform: "off" };
+export const DEFAULT_PERMISSIONS = { database: "read", diagnostics: "read", queues: "off", auth: "off", platform: "off" };
 export const SCOPES = AREAS.flatMap((area) => [`${area}:read`, `${area}:write`]);
 
 const rank = (level) => Math.max(LEVELS.indexOf(level), 0);
@@ -34,10 +34,10 @@ export const intersect = (...all) => Object.fromEntries(AREAS.map((a) => [a, all
 
 /** The most a person with this role in the organization can hand to an agent. */
 export function roleCeiling(role) {
-  if (role === "owner" || role === "admin") return { database: "write", diagnostics: "write", auth: "write", platform: "write" };
-  if (role === "member") return { database: "write", diagnostics: "write", auth: "read", platform: "write" };
-  if (role === "viewer") return { database: "read", diagnostics: "read", auth: "read", platform: "read" };
-  return { database: "off", diagnostics: "off", auth: "off", platform: "off" };
+  if (role === "owner" || role === "admin") return { database: "write", diagnostics: "write", queues: "write", auth: "write", platform: "write" };
+  if (role === "member") return { database: "write", diagnostics: "write", queues: "write", auth: "read", platform: "write" };
+  if (role === "viewer") return { database: "read", diagnostics: "read", queues: "read", auth: "read", platform: "read" };
+  return { database: "off", diagnostics: "off", queues: "off", auth: "off", platform: "off" };
 }
 
 // sql: the agent's own words reach Postgres, so it runs under a restricted database role.
@@ -45,6 +45,7 @@ export function roleCeiling(role) {
 // ownProject: only the approved project's id. hide: fields removed from the answer.
 const SECRETS = ["secret", "headers", "service_role_key", "anon_key", "db_connection_string", "connection_string"];
 const db = (level) => ({ area: "database", level, sql: true });
+const queue = (level) => ({ area: "queues", level, data: true });
 
 const ROUTES = {
   "POST /v1/sql": { area: "database", level: (req) => (req?.body && req.body.read_only !== true ? "write" : "read"), sql: true },
@@ -65,6 +66,19 @@ const ROUTES = {
   "GET /v1/advisors/security": { area: "diagnostics", level: "read", data: true },
   "GET /v1/advisors/performance": { area: "diagnostics", level: "read", data: true },
   "GET /v1/advisors/rls": { area: "diagnostics", level: "read", data: true },
+
+  "GET /v1/queues": queue("read"),
+  "POST /v1/queues": queue("write"),
+  "GET /v1/queues/:queue": queue("read"),
+  "PATCH /v1/queues/:queue": queue("write"),
+  "GET /v1/queues/:queue/messages": queue("read"),
+  "GET /v1/queues/:queue/messages/:id": queue("read"),
+  "POST /v1/queues/:queue/messages": queue("write"),
+  "DELETE /v1/queues/:queue/messages/:id": queue("write"),
+  "POST /v1/queues/:queue/pull": queue("write"),
+  "POST /v1/queues/:queue/ack": queue("write"),
+  "POST /v1/queues/:queue/extend": queue("write"),
+  "POST /v1/queues/:queue/redrive": queue("write"),
 
   "GET /v1/keys": { area: "auth", level: "read", account: true },
   "DELETE /v1/keys/:id": { area: "auth", level: "write", account: true },
@@ -94,7 +108,14 @@ const ROUTES = {
 };
 Object.freeze(ROUTES);
 
+const QUEUE_URL = "Agents cannot change where a queue sends its messages. Do this in the console.";
+const QUEUE_LOSS = "Agents cannot remove a queue or all its messages. Do this in the console.";
 const NEVER = {
+  "PUT /v1/queues/:queue/push": QUEUE_URL,
+  "DELETE /v1/queues/:queue/push": QUEUE_URL,
+  "POST /v1/queues/:queue/push/rotate-secret": QUEUE_URL,
+  "DELETE /v1/queues/:queue": QUEUE_LOSS,
+  "POST /v1/queues/:queue/purge": QUEUE_LOSS,
   "POST /v1/keys": "Agents cannot create API keys, because a key would keep working after the agent is removed.",
   "POST /v1/keys/:id/rotate": "Agents cannot create API keys, because a key would keep working after the agent is removed.",
   "POST /v1/oauth2/clients": "Agents cannot create OAuth2 clients, because a client would keep working after the agent is removed.",

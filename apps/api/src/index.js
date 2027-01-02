@@ -35,6 +35,9 @@ import { clientIp, createRateLimits, trustedProxyHops } from "./lib/rate-limits.
 import { cleanupAgents } from "./lib/agent-oauth.js";
 import { dropStaleAgentLogins } from "./lib/agent-db.js";
 import { removeGrant } from "./lib/agent-access.js";
+import { stopEngines, syncEngines } from "./lib/queue-engine.js";
+import { startPush, stopPush } from "./lib/queue-push.js";
+import { endPulls } from "./lib/queues.js";
 
 // ─── Route modules ───
 import { startBackupScheduler } from "./lib/backups.js";
@@ -68,6 +71,7 @@ import { router as flagsRoutes, refreshFlagd } from "./routes/flags.js";
 import { router as cacheRoutes } from "./routes/cache.js";
 import { router as integrationsRoutes } from "./routes/integrations.js";
 import { router as extensionsRoutes } from "./routes/extensions.js";
+import { router as queuesRoutes } from "./routes/queues.js";
 import { router as environmentsRoutes } from "./routes/environments.js";
 
 // ─── Startup security validation ───
@@ -561,6 +565,7 @@ app.use(searchRoutes);
 app.use(advisorRoutes);
 app.use(v1DiagnosticsRoutes);
 app.use(webhooksRoutes);
+app.use(queuesRoutes);
 app.use(projectsRoutes);
 app.use(environmentsRoutes);
 app.use(hydraRoutes);
@@ -766,7 +771,11 @@ ensureInternalSchema().then(async () => {
     startBackupScheduler();
     refreshFlagd();
     refreshGatewayRules();
+    const startQueues = () => syncEngines().catch((err) => logger.warn({ err: err.message }, "could not start queues, trying again"));
+    startQueues();
+    startPush();
     setInterval(() => {
+      startQueues();
       refreshFlagd();
       refreshGatewayRules();
       closeRevokedKeyClients().catch((err) => logger.warn({ err: err.message }, "could not check realtime keys"));
@@ -785,7 +794,7 @@ ensureInternalSchema().then(async () => {
   // ─── Graceful shutdown ───
   // On SIGTERM (Docker stop / Coolify redeploy):
   // 1. Stop accepting new connections
-  // 2. Let in-flight requests finish (up to 10s)
+  // 2. Let in-flight requests finish (up to 15s)
   // 3. Close DB pool + WebSocket connections
   // 4. Exit cleanly
   let shuttingDown = false;
@@ -800,9 +809,13 @@ ensureInternalSchema().then(async () => {
   const shutdown = (signal) => {
     shuttingDown = true;
     logger.info({ signal }, "Graceful shutdown initiated — draining connections...");
+    endPulls();
+    const queuesStopped = stopPush().catch((err) => logger.warn({ err: err.message }, "queue deliveries did not stop cleanly"));
     // Stop accepting new connections
-    httpServer.close(() => {
+    httpServer.close(async () => {
       logger.info("HTTP server closed — all connections drained");
+      await queuesStopped;
+      await stopEngines();
       // Close DB pool
       const pool = getPool();
       if (pool) pool.end().catch(() => {});
@@ -812,11 +825,11 @@ ensureInternalSchema().then(async () => {
     for (const ws of realtimeClients) {
       try { ws.close(1001, "Server shutting down"); } catch {}
     }
-    // Force exit after 10s if connections don't drain
+    // Force exit if connections don't drain. Push delivery alone may take 8 seconds.
     setTimeout(() => {
-      logger.warn("Forced shutdown after 10s timeout");
+      logger.warn("Forced shutdown after 15s timeout");
       process.exit(1);
-    }, 10_000).unref();
+    }, 15_000).unref();
   };
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));

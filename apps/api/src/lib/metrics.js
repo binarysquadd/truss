@@ -15,6 +15,7 @@
  */
 import { metrics } from "@opentelemetry/api";
 import { getPool } from "./state.js";
+import { readyEngines } from "./queue-engine.js";
 
 const meter = metrics.getMeter("truss-api");
 
@@ -38,6 +39,27 @@ meter
     result.observe(pool.idleCount ?? 0, { state: "idle" });
     result.observe(pool.waitingCount ?? 0, { state: "waiting" });
   });
+
+// Queues: read from the numbers each engine refreshes every few seconds. Every API server reports the same ones.
+const queueGauge = (name, description, read) => meter.createObservableGauge(name, { description }).addCallback((result) => {
+  for (const engine of readyEngines()) read(engine, { database: engine.dbName || "main" }, result);
+});
+queueGauge("truss_queue_messages", "Messages in a queue, by state.", (engine, labels, result) => {
+  for (const q of engine.stats ?? []) for (const state of ["waiting", "scheduled", "in_progress", "dead"]) result.observe(q[state] ?? 0, { ...labels, queue: q.name, state });
+});
+queueGauge("truss_queue_oldest_waiting_seconds", "How long the oldest message that could run has been waiting.", (engine, labels, result) => {
+  for (const q of engine.stats ?? []) result.observe(q.oldest, { ...labels, queue: q.name });
+});
+queueGauge("truss_queue_expired_messages", "Messages that nobody took in time, since the queue was created.", (engine, labels, result) => {
+  for (const q of engine.stats ?? []) result.observe(q.expired, { ...labels, queue: q.name });
+});
+queueGauge("truss_queue_push_state", "Delivery to a URL: 0 works, 1 waiting before the next try, 2 turned off.", (engine, labels, result) => {
+  for (const q of engine.stats ?? []) if (q.push !== null) result.observe(q.push, { ...labels, queue: q.name });
+});
+queueGauge("truss_queue_last_check_age_seconds", "Time since the queues of a database were last checked.", (engine, labels, result) => {
+  if (!engine.held) result.observe((Date.now() - engine.lastSweepAt) / 1000, labels);
+});
+queueGauge("truss_queue_on_hold", "1 while the queues of a restored database wait for a decision.", (engine, labels, result) => result.observe(engine.held ? 1 : 0, labels));
 
 // Starting each series at zero lets alerts see the very first failure.
 function outcomeCounter(name, description) {

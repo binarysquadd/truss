@@ -97,6 +97,55 @@ const accountPaths = {
   "/api/settings/danger/reset-server-settings": { post: consoleRoute("Settings", "Reset the settings of this server") },
   "/api/settings/danger/delete-account": { post: consoleRoute("Settings", "Delete your account", { admin: false, body: { "confirm_email*": str } }) },
 };
+// ─── Queues ───
+const queueKey = { type: "string", pattern: "^[a-z0-9][a-z0-9_-]{0,62}$" };
+const int = (description, extra = {}) => ({ type: "integer", description, ...extra });
+const queueSettings = {
+  description: str, lease_seconds: int("How long a worker may be silent", { default: 30, minimum: 10, maximum: 3600 }), attempt_limit_seconds: int("The longest one attempt may take", { default: 900 }),
+  max_attempts: int("After this many failures a message is dead", { default: 5, minimum: 1, maximum: 100 }), retry_delay_seconds: int("Wait before the first retry. It doubles each time", { default: 5 }),
+  retry_delay_max_seconds: int("The longest wait between retries", { default: 3600 }), message_ttl_seconds: int("Messages nobody takes in this time become dead", { default: 1209600 }),
+  done_retention_seconds: int("How long finished messages are kept", { default: 259200 }), dead_retention_seconds: int("How long dead messages are kept. Ordered queues keep them until you decide", { default: 2592000 }),
+  max_waiting: int("Sending is refused above this", { default: 1000000 }),
+};
+const leaseList = (extra) => list({ type: "object", required: ["lease_id"], properties: { lease_id: str, ...extra } });
+const queueRoute = (summary, { description = summary, body, required = [], query = {}, id = false, top = false, status = 200 } = {}) => ({
+  tags: ["Queues"], summary, description, security: svcRole,
+  parameters: [
+    ...(top ? [] : [{ name: "queue", in: "path", required: true, schema: queueKey }]), ...(id ? [{ name: "id", in: "path", required: true, schema: str }] : []),
+    ...Object.entries(query).map(([name, schema]) => ({ name, in: "query", schema })),
+  ],
+  ...(body ? { requestBody: { required: true, content: { "application/json": { schema: { type: "object", required, properties: body } } } } } : {}),
+  responses: { [status]: ok(summary), 400: err("The input is not valid"), 403: err("The key may not do this"), ...(top ? {} : { 404: err("There is no such queue or message") }), 429: rateLimit },
+});
+const queuePaths = {
+  "/queues": {
+    get: queueRoute("List queues", { top: true, description: "Every queue with its settings and message counts" }),
+    post: queueRoute("Create a queue", { top: true, status: 201, required: ["name"], body: { name: queueKey, type: { type: "string", enum: ["standard", "ordered"], default: "standard" }, ...queueSettings } }),
+  },
+  "/queues/resume": { post: queueRoute("Resume queues after a restore", { top: true, description: "A restored database holds its queues until you decide. clear: true removes waiting messages first", body: { clear: { type: "boolean", default: false } } }) },
+  "/queues/{queue}": {
+    get: queueRoute("Get a queue"),
+    patch: queueRoute("Change a queue", { description: "New limits apply to messages sent from now on", body: { ...queueSettings, delivery_paused: { type: "boolean" }, sending_paused: { type: "boolean" } } }),
+    delete: queueRoute("Delete a queue and its messages"),
+  },
+  "/queues/{queue}/messages": {
+    get: queueRoute("List messages", { query: { state: { type: "string", enum: ["waiting", "scheduled", "in_progress", "done", "dead"], default: "waiting" }, ordering_key: str, limit: { type: "integer", default: 50, maximum: 100 }, cursor: str } }),
+    post: queueRoute("Send messages", { status: 202, description: "Up to 100 messages and 256 KB in one call, 128 KB for one body. Delivery is at least once", required: ["messages"], body: { messages: list({
+      type: "object", required: ["body"], properties: { body: { description: "Any JSON value" }, idempotency_key: str, ordering_key: str, delay_seconds: int("Up to 14 days"), priority: int("-100 to 100, higher first") },
+    }) } }),
+  },
+  "/queues/{queue}/messages/{id}": { get: queueRoute("Get a message", { id: true, description: "With its body and the history of its attempts" }), delete: queueRoute("Delete a message", { id: true, description: "Also skips a dead message that holds back its ordering key" }) },
+  "/queues/{queue}/pull": { post: queueRoute("Take messages", { description: "Each message comes with a lease_id. Finish it with ack before the lease ends, or it comes back", body: { max_messages: int("1 to 100", { default: 1 }), wait_seconds: int("Wait for a message, up to 20 seconds", { default: 0 }) } }) },
+  "/queues/{queue}/ack": { post: queueRoute("Finish, retry or reject messages", { description: "Each lease gets its own answer: ok or lease_lost", body: { acks: leaseList({}), retries: leaseList({ delay_seconds: int("Wait before the next attempt"), error: str }), rejects: leaseList({ error: str }) } }) },
+  "/queues/{queue}/extend": { post: queueRoute("Extend leases", { required: ["lease_ids"], body: { lease_ids: list(str) } }) },
+  "/queues/{queue}/redrive": { post: queueRoute("Send dead messages again", { description: "They keep their ids and get a full set of attempts. Up to 1000 in one call", body: { ids: list(str), reason: { type: "string", enum: ["attempts_exhausted", "rejected", "expired", "timed_out"] }, limit: int("1 to 1000", { default: 1000 }), dry_run: { type: "boolean", default: false } } }) },
+  "/queues/{queue}/purge": { post: queueRoute("Remove every waiting message") },
+  "/queues/{queue}/push": {
+    put: queueRoute("Send messages to a URL", { description: "The signing secret is only shown when it is new", required: ["url"], body: { url: str, timeout_seconds: int("1 to 30", { default: 15 }), max_in_flight: int("Open requests at once, 1 to 50", { default: 5 }) } }),
+    delete: queueRoute("Stop sending to a URL"),
+  },
+  "/queues/{queue}/push/rotate-secret": { post: queueRoute("Make a new signing secret", { description: "The old one keeps working for 24 hours" }) },
+};
 const noService = (name) => ({ description: `${name} is not configured` });
 
 export const openApiBase = {
@@ -122,8 +171,8 @@ export const openApiBase = {
       "Example: `/acme/my-app/database/tables` navigates to the tables sub-view of the database panel for project `my-app` in org `acme`.\n\n" +
       "---\n" +
       "*Backend platform built on open-source infrastructure — Postgres, Auth, Permissions, Storage, and more.*",
-    contact: { name: "Truss", url: "https://truss.dev" },
-    license: { name: "MIT", url: "https://opensource.org/licenses/MIT" },
+    contact: { name: "Truss", url: "https://truss.binarysquad.org" },
+    license: { name: "AGPL-3.0", url: "https://www.gnu.org/licenses/agpl-3.0.html" },
   },
   servers: [
     { url: "/v1", description: "Client API (API key auth)" },
@@ -137,6 +186,7 @@ export const openApiBase = {
     { name: "Database", description: "Schema introspection, branches, and backups" },
     { name: "Storage", description: "S3-compatible object storage buckets" },
     { name: "Auth", description: "Identity management via Ory Kratos" },
+    { name: "Queues", description: "Send, pull and manage messages, or have them sent to a URL. Needs a service_role key or a queue key" },
     { name: "Webhooks", description: "Webhook configuration and delivery logs" },
     { name: "Realtime", description: "WebSocket realtime engine status" },
     { name: "OAuth2", description: "OAuth2/OIDC client management via Ory Hydra" },
@@ -167,6 +217,7 @@ export const openApiBase = {
   // PATH DEFINITIONS
   // ═══════════════════════════════════════════════════════════════════════════
   paths: {
+    ...queuePaths,
     ...accountPaths,
 
     // ─── SQL ───────────────────────────────────────────────────────────────
@@ -524,7 +575,9 @@ export const openApiBase = {
               schema: {
                 type: "object",
                 properties: {
-                  key_type: { type: "string", enum: ["anon", "service_role"], default: "anon" },
+                  key_type: { type: "string", enum: ["anon", "service_role", "queue"], default: "anon" },
+                  queues: { type: "array", nullable: true, items: { type: "string" }, description: "Queue keys only: which queues, or null for every queue" },
+                  permissions: { type: "array", items: { type: "string", enum: ["send", "consume", "manage"] }, description: "Queue keys only" },
                   label: { type: "string", maxLength: 100 },
                   project_id: { type: "string", nullable: true },
                 },

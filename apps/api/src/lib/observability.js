@@ -199,7 +199,6 @@ const RETENTION = {
   feature_usage: 90,   // Analytics
   security_events: 365, // Incident investigation — keep 1 year
   webhook_logs: 30,    // Delivery debugging
-  webhook_events: 1,   // Which server delivered an event
   audit_logs: 365,     // Compliance — keep 1 year
 };
 

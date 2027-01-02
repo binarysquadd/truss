@@ -121,13 +121,6 @@ export function ensureInternalSchema() {
       created_at timestamptz not null default now()
     );
 
-    -- Which API server delivers an event: the first one to write its id here.
-    create table if not exists truss_internal.webhook_events (
-      id uuid primary key,
-      webhook_id text not null,
-      created_at timestamptz not null default now()
-    );
-
     -- Databases that have queues. An empty name is the main one.
     create table if not exists truss_internal.queue_databases (
       db_name text primary key,
@@ -161,6 +154,14 @@ export function ensureInternalSchema() {
 
     alter table truss_internal.api_keys add column if not exists project_id text;
     alter table truss_internal.api_keys add column if not exists rate_limit integer;
+    -- Queue keys: which queues, and send, consume or manage.
+    alter table truss_internal.api_keys add column if not exists queue_access jsonb;
+    do $$ begin
+      if not exists (select 1 from pg_constraint where conrelid = 'truss_internal.api_keys'::regclass and conname = 'api_keys_key_type_check' and pg_get_constraintdef(oid) like '%queue%') then
+        alter table truss_internal.api_keys drop constraint if exists api_keys_key_type_check;
+        alter table truss_internal.api_keys add constraint api_keys_key_type_check check (key_type in ('anon', 'service_role', 'queue'));
+      end if;
+    end $$;
 
     create table if not exists truss_internal.tenants (
       id text primary key default gen_random_uuid()::text,

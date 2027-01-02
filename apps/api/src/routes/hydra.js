@@ -41,6 +41,17 @@ function injectTenantMetadata(body, tenantId) {
   return { ...body, metadata: { ...existing, tenant_id: tenantId } };
 }
 
+/** An app that skips the consent page signs in everyone on this server without asking them. */
+const skipsConsent = (client) => {
+  const meta = typeof client?.metadata === "string" ? (() => { try { return JSON.parse(client.metadata); } catch { return {}; } })() : client?.metadata;
+  return Boolean(client?.skip_consent || client?.skip_logout_consent || meta?.skip_consent);
+};
+function mayChangeClient(req, res, existing) {
+  if (!skipsConsent(req.body) || skipsConsent(existing) || (req.tenant.isAdmin && !req.tenant.isDemo)) return true;
+  res.status(403).json({ error: "Only a server administrator can let an app skip the consent page." });
+  return false;
+}
+
 // ─── Health (cached 30s) — no tenant scoping needed ───
 
 let _hydraHealthCache = null;
@@ -124,7 +135,7 @@ router.get("/api/hydra/clients/:id", async (req, res) => {
 });
 
 router.post("/api/hydra/clients", async (req, res) => {
-  if (!requireTenant(req, res)) return;
+  if (!requireTenant(req, res) || !mayChangeClient(req, res)) return;
   try {
     const tenantId = getTenantId(req);
     const body = injectTenantMetadata(req.body, tenantId);
@@ -151,6 +162,7 @@ router.put("/api/hydra/clients/:id", async (req, res) => {
     if (!clientBelongsToTenant(existing, tenantId)) {
       return res.status(404).json({ error: "Client not found." });
     }
+    if (!mayChangeClient(req, res, existing)) return;
     // Ensure tenant_id stays in metadata even if caller omits it
     const body = injectTenantMetadata(req.body, tenantId);
     const client = await hydraAdminRequest(`/admin/clients/${encodeURIComponent(req.params.id)}`, {

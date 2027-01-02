@@ -8,6 +8,14 @@ const dir = new URL("../../src/routes/", import.meta.url);
 const shape = (path) => path.replace(/:\w+|\{\w+\}/g, "{}");
 const area = /^\/api\/(auth|settings|keto)\//;
 
+test("the API reference and the queue routes match", async () => {
+  const { router } = await import("../../src/routes/queues.js");
+  const spec = Object.values(docs).find((v) => v?.paths);
+  const served = router.stack.map(({ route }) => `${Object.keys(route.methods)[0]} ${shape(route.path)}`).filter((r) => r.includes(" /v1/")).sort();
+  const listed = Object.entries(spec.paths).filter(([path]) => path.startsWith("/queues")).flatMap(([path, methods]) => Object.keys(methods).map((m) => `${m} /v1${shape(path)}`)).sort();
+  assert.deepEqual(listed, served);
+});
+
 test("the API reference and the account routes match", () => {
   const spec = Object.values(docs).find((v) => v?.paths);
   const served = new Set();
