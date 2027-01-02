@@ -41,11 +41,11 @@ released="$(sed -n 's/^VERSION="${TRUSS_VERSION:-\(.*\)}".*/\1/p' install.sh)"
 sed "s/TRUSS_VERSION:-$released}/TRUSS_VERSION:-$TAG}/" docker-compose.selfhosted.yml >"$work/new-compose.yml"
 [ "$(grep -c "TRUSS_VERSION:-$TAG}" "$work/new-compose.yml")" = 3 ] || { echo "the Compose file has no version to replace"; exit 1; }
 sed "s/TRUSS_VERSION:-$released}/TRUSS_VERSION:-$TAG}/" install.sh >"$work/install.sh"
-# install.sh downloads the Compose file of its release. Answer that one request from this checkout.
+# install.sh downloads the Compose file and the truss command of its release. Answer both from this checkout.
 real_curl="$(command -v curl)"
 cat >"$work/bin/curl" <<SH
 #!/bin/sh
-case "\$*" in *"/v$TAG/docker-compose.selfhosted.yml"*) cp "$work/new-compose.yml" docker-compose.selfhosted.yml.new ;; *) exec "$real_curl" "\$@" ;; esac
+case "\$*" in *"/v$TAG/docker-compose.selfhosted.yml"*) cp "$work/new-compose.yml" docker-compose.selfhosted.yml.new ;; *"/v$TAG/selfhosted/truss"*) cp "$here/selfhosted/truss" truss.new ;; *) exec "$real_curl" "\$@" ;; esac
 SH
 chmod +x "$work/bin/curl"
 
@@ -100,10 +100,16 @@ case " $PARTS " in *" fresh "* | *" second "*)
   drive "$a" "$port" check SIGNUP=closed AGENTS=on
   drive "$a" "$port" check SIGNUP=closed AGENTS=on MCP="http://localhost:$((port + 2))/mcp"
   dc "$a" logs truss-api 2>&1 | grep -q "$(setting "$a" TRUSS_BOOTSTRAP_ADMIN_PASSWORD)" && bad "the admin password is in the log" || ok "the admin password is not in the log"
+  flags="$(curl -fsS -H 'Content-Type: application/json' -d '{"context":{}}' "http://$(dc "$a" port flagd 8013)/flagd.evaluation.v1.Service/ResolveAll" || true)"
+  echo "$flags" | grep -q ':flag-' && ok "flagd answers with the flag that was created" || bad "flagd does not have the new flag: $flags"
+  [ "$(dc "$a" exec -T postgres psql -U truss -Atc "SELECT count(*) FROM pg_available_extensions WHERE name = 'vector'")" = 1 ] && ok "pgvector is available" || bad "no pgvector"
   say "run the installer again: same data, same secrets"
   cp "$work/$a/.env.selfhosted" "$work/before.env"
   install "$a" "$port"
   cmp -s "$work/before.env" "$work/$a/.env.selfhosted" && ok "secrets are unchanged" || bad "secrets changed"
+  drive "$a" "$port" check SIGNUP=closed AGENTS=on
+  say "back up, restore and check the data again"
+  (cd "$work/$a" && ./truss backup saved.tar.gz && echo restore | ./truss restore saved.tar.gz) >"$work/restore.log" 2>&1 && ok "backup and restore" || { bad "backup or restore"; tail -20 "$work/restore.log"; }
   drive "$a" "$port" check SIGNUP=closed AGENTS=on
   say "stop and start keeps the data"
   dc "$a" down >/dev/null 2>&1; dc "$a" up -d >/dev/null 2>&1

@@ -2,10 +2,6 @@
 
 Three ways to run it, all from the same signed images. You do not need to clone this repository.
 
-> **Intel/AMD only for now.** The published images are built for `linux/amd64`. They do not run on ARM
-> machines such as Apple Silicon Macs, AWS Graviton or Raspberry Pi. There you need to build the
-> images from source.
-
 | | Best for |
 |---|---|
 | [Docker Compose](#docker-compose) | One machine, or trying it out |
@@ -17,15 +13,25 @@ lists [every setting](https://docs.truss.binarysquad.org/getting-started/configu
 
 ## Docker Compose
 
-You need an Intel or AMD (amd64) machine with Docker and Compose v2, about 4 GB of memory, and ports 3000, 4444 and 8765 free.
+You need a Linux server with about 4 GB of memory, on Intel, AMD or ARM. The installer adds Docker if it is
+missing. For a public address, point a domain at the server, open ports 80 and 443, and run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/binarysquadd/truss/main/install.sh | sh -s -- --domain app.example.com
+```
+
+The certificate is automatic. Without a domain, `--domain auto` uses a free sslip.io name. On your own
+computer, leave the option out and open `http://localhost:3000`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/binarysquadd/truss/main/install.sh | sh
 ```
 
-This creates a `truss` folder, generates strong secrets in `truss/.env.selfhosted`, and starts
-everything at `http://localhost:3000`. It installs the latest release. Running it again moves you to
-the newest one and keeps your secrets.
+This creates a `truss` folder with strong secrets in `.env.selfhosted`, starts everything, waits until it
+answers and shows your login. It installs the latest release. Running it again moves you to the newest one
+and keeps your secrets.
+
+Behind your own proxy, use `--url https://app.example.com` and send that name to `127.0.0.1:3000`.
 
 For a second install on the same machine, give it its own folder, name and ports. The installer stops
 if the name is already in use.
@@ -109,7 +115,7 @@ On first start Truss creates one admin, `admin@truss.local`. To read its passwor
 
 ```bash
 # Installed with install.sh: it was shown at the end, and is in the env file
-grep ADMIN_PASSWORD truss/.env.selfhosted
+cd truss && ./truss password
 # Compose, without a password in the env file
 docker compose -f docker-compose.selfhosted.yml --env-file .env.selfhosted exec truss-api cat backups/initial-admin-password
 # Helm
@@ -142,7 +148,8 @@ has steps for Grafana Cloud, VictoriaMetrics, Datadog and Prometheus.
   refused.
 - **Choose your admins.** Database roles, migrations, backups and authorization rules need an admin.
   Put their identity ids in `TRUSS_ADMIN_IDENTITY_IDS`, separated by commas.
-- **Use TLS**, and set `TRUSS_PUBLIC_URL` to the public https address.
+- **Use HTTPS.** With Docker Compose: `./truss domain app.example.com`. Elsewhere, put TLS in front and set
+  `TRUSS_PUBLIC_URL` to the public https address.
 - **Turn on scheduled backups**, copy them to another machine, and try restoring one.
 - **Set up email** (`SMTP_*` in `.env.selfhosted`, `smtp.*` in Helm). Password recovery needs it. Without
   it, the console says that email is not configured.
