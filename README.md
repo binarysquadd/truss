@@ -44,9 +44,10 @@ plain Postgres, on your own machines.
 | **Permissions** | Fine-grained, relationship-based access control, for questions like "can this person edit this document?" |
 | **OAuth2 / OIDC** | Let other apps sign in with yours |
 | **Storage** | S3-compatible buckets, with links that expire |
-| **Realtime and webhooks** | Row changes sent to browsers and to your own services |
+| **Queues** | Background jobs on your Postgres: retries, ordering, a list of failed jobs, and sending in the same transaction as your data |
+| **Realtime and webhooks** | Row changes sent to browsers and to your own services, with retries |
 | **Everyday extras** | Cache, feature flags, an API gateway, API keys and audit logs |
-| **AI agents** | An MCP server with 40 tools, so Claude or Cursor can work with your backend. You approve each agent in the browser and choose what it may do |
+| **AI agents** | An MCP server with 48 tools, so Claude or Cursor can work with your backend. You approve each agent in the browser and choose what it may do |
 
 ## Why teams pick it
 

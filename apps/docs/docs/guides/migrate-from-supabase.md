@@ -5,7 +5,7 @@ description: "Draft guide to move a Supabase project to Truss: database, users, 
 
 !!! warning "Draft, not tested end to end"
 
-    Try this on a copy of your project first. Known gaps: the bundled Postgres has no `vector` or `pgjwt`
+    Try this on a copy of your project first. Known gaps: the bundled Postgres has no `pgjwt`
     extension, policies that call `auth.uid()` fail on import until you create that function, and some
     ports used below are not open in the Compose install.
 

@@ -37,6 +37,8 @@ The self-hosted stack (Helm + Compose) wires Valkey automatically. The API reads
 
 ## Using the Cache panel
 
+The whole server shares one cache, so the panel and its API routes are for server administrators.
+
 - **Keyspace**: scan keys by pattern (e.g. `session:*`), see each key's type + TTL, set a
     new key (with optional TTL), inspect a value, or delete a key. Scanning uses `SCAN` (never
     the blocking `KEYS`), so it's safe on large keyspaces. The browser is type-aware: it
@@ -60,7 +62,7 @@ Valkey returns `503`.
 | `GET` | `/api/cache/keys/:key` | Read a single value (with `type` + `ttl`). |
 | `PUT` | `/api/cache/keys/:key` | Set a string value, optional `ttl` (seconds). |
 | `DELETE` | `/api/cache/keys/:key` | Delete a key. |
-| `POST` | `/api/cache/flush` | **Admin-only.** Clears the entire keyspace (`FLUSHDB`). |
+| `POST` | `/api/cache/flush` | Clears the entire keyspace (`FLUSHDB`). |
 
 ## From your app
 

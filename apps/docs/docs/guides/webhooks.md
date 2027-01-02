@@ -10,8 +10,9 @@ description: "Call your own URL when a Postgres row changes: create a webhook in
 
 Truss webhooks send HTTP POST requests to your URLs when database rows change. They use the same LISTEN/NOTIFY infrastructure as realtime subscriptions, with added features like HMAC signing and delivery logs.
 
-Truss sends each event once. If your endpoint is down, the delivery is logged as failed and you replay
-it by hand.
+If your endpoint is down or answers with an error, Truss tries again with growing pauses, 15 times over about 17 hours.
+Each attempt is in the delivery log. An event can arrive twice, so use the `webhook-id` header to notice a repeat.
+For work inside your own app, [queues](queues.md) are a better fit.
 
 ## Creating a webhook
 
@@ -78,6 +79,10 @@ If you set a `secret` on the webhook, Truss signs each payload with HMAC-SHA256.
 2. Computes `HMAC-SHA256(payload_string, your_secret)`
 3. Hex-encodes the result
 4. Sends it in the `X-Truss-Signature` header
+
+Each request also has the headers of [Standard Webhooks](https://www.standardwebhooks.com/): `webhook-id`, which stays the same when an event is
+tried again, `webhook-timestamp` and `webhook-signature`. That signature covers the time as well, so an old request cannot be sent
+again by somebody else. Its libraries can check it: pass your secret in the `raw` format.
 
 ### Verification examples
 
@@ -278,6 +283,14 @@ The **Webhooks** panel shows delivery logs per webhook with color-coded status b
 - Red (5xx / timeout): server error or unreachable
 
 ## Failure Tracking
+
+| Your answer | What Truss does |
+|---|---|
+| `2xx` | Done |
+| `429`, `503` or no connection | Slows down for this webhook, and follows `Retry-After` up to one day |
+| `410` | Stops trying this webhook until you turn it on again |
+| Header `Truss-No-Retry: true` | Does not try this event again |
+| Anything else, a redirect, or no answer in 10 seconds | Tries again later |
 
 Truss tracks consecutive failures per webhook via `fail_count`. The dashboard shows which webhooks are healthy and which are failing. You can pause failing webhooks and resume them after fixing the endpoint.
 

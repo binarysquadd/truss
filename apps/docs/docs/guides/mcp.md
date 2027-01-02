@@ -1,6 +1,6 @@
 ---
 title: MCP Server
-description: "Let an AI agent work with a Truss instance over the Model Context Protocol: 40 tools, a read-only mode, and how to connect your client."
+description: "Let an AI agent work with a Truss instance over the Model Context Protocol: 48 tools, a read-only mode, and how to connect your client."
 ---
 
 Truss ships a [Model Context Protocol](https://modelcontextprotocol.io) server so an AI
@@ -22,13 +22,14 @@ Then run `/mcp` in Claude Code (or `claude mcp login truss`). Your browser opens
 Truss, choose what the agent may do, and approve. No key is copied. Other MCP apps that support
 OAuth need only the address.
 
-You choose Off, Read or Write for four areas. Database and Diagnostics start on Read, Auth and
-Platform on Off.
+You choose Off, Read or Write for five areas. Database and Diagnostics start on Read, the
+others on Off.
 
 | Area | Read | Write adds |
 |---|---|---|
 | **Database** | See every table and row, run read-only SQL | Change and delete rows, call functions. Never create or change tables |
 | **Diagnostics** | Slow queries, locks, connections, advisors | Nothing today |
+| **Queues** | See every queue and message | Create and pause queues, send messages, send dead ones again. Never change the URL a queue sends to |
 | **Auth** (sensitive) | API key list (never the keys), users and OAuth2 clients | Revoke API keys, delete OAuth2 clients |
 | **Platform** (sensitive) | Status, projects, webhooks, backups, audit log | Rename or pause the project |
 
@@ -96,14 +97,15 @@ claude mcp add --transport http truss https://your-truss.example.com/mcp \
 
 Always use TLS outside your own machine, because the header carries a `service_role` key.
 
-## Tools (40)
+## Tools (48)
 
-29 tools only read. The other 11 can change data and are hidden in read-only mode.
+33 tools only read. The other 15 can change data and are hidden in read-only mode.
 
 | Toolset | Read | Can change data |
 |---|---|---|
 | **Database** (`database`) | `truss_database_schema`, `truss_describe_table`, `truss_run_sql`, `truss_explain_query`, `truss_query_table` | `truss_insert_rows`, `truss_update_rows`, `truss_delete_rows`, `truss_execute_sql`, `truss_call_function` |
 | **Diagnostics** (`diagnostics`) | `truss_slow_queries`, `truss_locks`, `truss_connections`, `truss_table_health`, `truss_performance_advisor`, `truss_security_advisor` | none |
+| **Queues** (`queues`) | `truss_list_queues`, `truss_get_queue`, `truss_list_queue_messages`, `truss_get_queue_message` | `truss_create_queue`, `truss_send_queue_messages`, `truss_retry_dead_messages`, `truss_pause_queue` |
 | **Auth** (`auth`) | `truss_list_identities`, `truss_get_identity`, `truss_list_api_keys`, `truss_list_oauth2_clients`, `truss_oauth2_discovery` | `truss_create_api_key`, `truss_rotate_api_key`, `truss_revoke_api_key`, `truss_create_oauth2_client`, `truss_delete_oauth2_client` |
 | **Platform** (`platform`) | `truss_status`, `truss_list_modules`, `truss_list_projects`, `truss_get_project`, `truss_list_buckets`, `truss_list_webhooks`, `truss_get_webhook`, `truss_realtime_status`, `truss_gateway_rules`, `truss_list_branches`, `truss_list_backups`, `truss_usage_metrics`, `truss_audit_logs` | `truss_update_project` |
 
@@ -135,7 +137,7 @@ the API, so treat it like a database password.
 ## Prompts and resources
 
 Prompts: `explore_database`, `diagnose_slow_database`, `security_review`, `plan_schema_change`,
-`audit_identities`. Resources: `truss://status`, `truss://schema`, `truss://modules` and
+`audit_identities`, `investigate_dead_messages`. Resources: `truss://status`, `truss://schema`, `truss://modules` and
 `truss://table/{schema}/{table}`.
 
 Slow-query tools need `pg_stat_statements`. The bundled Postgres loads it; on an existing database,

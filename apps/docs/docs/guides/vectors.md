@@ -51,7 +51,7 @@ curl -X POST http://localhost:3000/api/vectors/collections \
   -H "Content-Type: application/json" \
   -d '{
     "schema": "public",
-    "table": "documents",
+    "name": "documents",
     "dimensions": 1536
   }'
 ```
@@ -89,7 +89,7 @@ curl -X POST http://localhost:3000/v1/db/documents \
   -H "Content-Type: application/json" \
   -d '{
     "content": "The quick brown fox",
-    "embedding": [0.1, 0.2, 0.3, ...],
+    "embedding": "[0.1, 0.2, 0.3, ...]",
     "metadata": {"source": "wikipedia"}
   }'
 
@@ -103,6 +103,8 @@ curl -X POST http://localhost:3000/v1/sql \
   }'
 ```
 
+Send the embedding as text, in quotes, as above. One request can have up to 256 KB, which is about 13 rows with 1,536 dimensions.
+
 ## Similarity search
 
 ```bash
@@ -110,16 +112,17 @@ curl -X POST http://localhost:3000/api/vectors/collections/public/documents/sear
   -H "Content-Type: application/json" \
   -d '{
     "vector": [0.1, 0.2, 0.3, ...],
-    "limit": 10,
-    "distance": "cosine"
+    "topK": 10,
+    "metric": "cosine"
   }'
 ```
 
-Supported distance functions:
+`topK` can be up to 100. This route is for the console and administrators: it does not apply row-level security. In your app, search with
+[`/v1/sql`](../api-reference/rest-api.md#sql-over-http). Values for `metric`:
 
 - `cosine`: cosine distance (default, good for normalized embeddings)
 - `l2`: Euclidean distance
-- `ip`: inner product
+- `inner`: inner product
 
 ## Indexes
 
@@ -133,14 +136,41 @@ curl -X POST http://localhost:3000/api/vectors/collections/public/documents/inde
   -d '{
     "type": "hnsw",
     "column": "embedding",
-    "options": {"m": 16, "ef_construction": 200}
+    "metric": "cosine"
   }'
 ```
+
+Use the same `metric` as in your searches, or Postgres does not use the index. For `ivfflat` you can also set `lists`. To set `m` or
+`ef_construction`, create the index with SQL.
 
 Index types:
 
 - **HNSW**: best for most use cases, good recall/speed tradeoff
 - **IVFFlat**: faster to build, good for very large datasets
+
+**Large tables.** The console stops an index build after 10 seconds, and `/v1/sql` after 30. Build a large index with `psql` inside the
+Postgres container. `concurrently` lets your app write in the meantime:
+
+```sql
+create index concurrently on documents using hnsw (embedding vector_cosine_ops);
+```
+
+**More than 2,000 dimensions.** An index on a `vector` column stops at 2,000. Ask your model for shorter embeddings, or index a
+`halfvec`, which goes up to 4,000:
+
+```sql
+create index on documents using hnsw ((embedding::halfvec(3072)) halfvec_cosine_ops);
+select id, content from documents order by embedding::halfvec(3072) <=> $1::halfvec(3072) limit 10;
+```
+
+**Searches with a filter or row-level security.** By default, pgvector finds the nearest rows first and filters them afterwards, so you can get
+too few rows or none. Tell it to keep looking:
+
+```sql
+alter database postgres set hnsw.iterative_scan = 'strict_order';
+```
+
+Use the name of your own database. It applies to new connections, so restart the API afterwards.
 
 ### List indexes
 

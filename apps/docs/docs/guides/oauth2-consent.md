@@ -27,7 +27,7 @@ The flow has two phases:
 1. After login, Hydra generates a **consent challenge** and redirects to Truss's consent bridge: `GET /api/hydra/bridge/consent?consent_challenge=CHALLENGE`
 2. The bridge retrieves the consent request details from Hydra (client name, requested scopes, etc.)
 3. Two paths:
-    - **Skip consent** (first-party apps with `skip_consent: true`): The bridge auto-accepts all requested scopes
+    - **Skip consent** (first-party apps with `skip_consent: true`, which only a server administrator can set): The bridge auto-accepts all requested scopes
     - **Show consent screen**: The bridge redirects to the dashboard's consent UI where the user approves or denies
 4. After the user's decision, the bridge accepts or rejects the consent challenge with Hydra
 5. Hydra issues tokens and redirects back to the client application

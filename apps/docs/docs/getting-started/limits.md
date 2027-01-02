@@ -1,6 +1,6 @@
 ---
 title: Limits and Known Issues
-description: "What Truss {{ truss_version }} does not do yet: sign-in methods, the gateway and flags on Kubernetes, webhooks, branches, vectors with Helm and more than one project."
+description: "What Truss {{ truss_version }} does not do yet: sign-in methods, the gateway and flags on Kubernetes, queues, branches, vectors with Helm and more than one project."
 ---
 
 Truss is in public beta. This is what is missing or unfinished in {{ truss_version }}, so you can decide before you
@@ -20,9 +20,7 @@ or write to [{{ contact_email }}](mailto:{{ contact_email }}).
 - Social sign-in needs your own Ory Kratos configuration.
 - The Helm chart turns on passwords and recovery only. Docker Compose adds authenticator apps, recovery
     codes and passkeys. See [the table](../guides/authentication.md#login-methods).
-- The dashboard has no user directory, session list or login history. List users with the
-    [client API](../guides/authentication.md#client-api), and manage them with the Ory Kratos Admin API.
-- No email verification yet.
+- People can sign in before they verify their email address. An administrator can send the verification email.
 
 ## Features
 
@@ -30,9 +28,10 @@ or write to [{{ contact_email }}](mailto:{{ contact_email }}).
 |---|---|
 | [API gateway](../guides/gateway.md) | Works with Docker Compose. With Helm and the operator, rules are saved but not applied |
 | [Feature flags](../guides/feature-flags.md) | OpenFeature SDKs and targeting work with Docker Compose. With Helm and the operator, only on, off and the rollout percentage |
-| [Webhooks](../guides/webhooks.md) | One attempt per event, with manual replay |
+| [Queues](../guides/queues.md#limits) | One worker gets each message. No replay, no streams with many readers and no schedules |
+| [Webhooks](../guides/webhooks.md) | An event can arrive twice, and a later event can arrive before an earlier one that is tried again |
 | [Branches](../guides/branching.md) | Full copies that never expire. Creating one briefly disconnects the original |
-| [Vectors](../guides/vectors.md) | Included with Docker Compose. The Postgres in the Helm chart has no pgvector. [Older installs](upgrading.md#adding-pgvector-to-an-older-install) need one extra step |
+| [Vectors](../guides/vectors.md) | Included with Docker Compose. The Postgres in the Helm chart has no pgvector. [Older installs](upgrading.md#adding-pgvector-to-an-older-install) need one extra step. Indexes work up to 2,000 dimensions |
 | [Permissions](../guides/authorization.md) | No reverse lookup and no bulk import |
 | [SQL workbench](../guides/database.md) | Reads only. Use [`/v1/sql`](../api-reference/rest-api.md#sql-over-http) for writes |
 | [Realtime](../guides/realtime.md) | Table changes go only to `service_role` keys, so you pass them on to browsers from your server |

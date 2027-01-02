@@ -47,6 +47,7 @@ nav = [
   ] },
   { "Files, Events and Flags" = [
     { "Storage" = "guides/storage.md" },
+    { "Queues" = "guides/queues.md" },
     { "Realtime" = "guides/realtime.md" },
     { "Webhooks" = "guides/webhooks.md" },
     { "Cache / KV" = "guides/cache-kv.md" },

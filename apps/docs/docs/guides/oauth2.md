@@ -513,7 +513,7 @@ First-party applications can skip the consent screen entirely. When enabled, the
 
 **Dashboard UI:** OAuth2 > Clients > Edit > "Skip Consent" toggle
 
-Set `skip_consent: true` in the client metadata:
+Set `skip_consent: true` in the client metadata. Only a server administrator can do this:
 
 ```bash
 curl -X PUT http://localhost:3000/api/hydra/clients/{client_id} \

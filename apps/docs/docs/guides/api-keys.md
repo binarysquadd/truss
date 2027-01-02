@@ -1,6 +1,6 @@
 ---
 title: API Keys
-description: "How the anon and service_role API keys differ, what each one can reach, and how to create, limit, rotate and revoke them in Truss."
+description: "How anon, service_role and queue API keys differ, what each one can reach, and how to create, limit, rotate and revoke them in Truss."
 ---
 
 Truss uses API keys to authenticate client API requests. Every `/v1/*` endpoint requires a key passed via the `apikey` header (or `x-api-key`).
@@ -11,6 +11,7 @@ Truss uses API keys to authenticate client API requests. Every `/v1/*` endpoint 
 |------|--------|-------------|----------|
 | `anon` | `truss_pk_` | Respects RLS policies | Client-side apps, public-facing |
 | `service_role` | `truss_sk_` | Bypasses non-FORCE RLS; runs as the database owner/login role | Server-side, admin scripts, CLI |
+| `queue` | `truss_qk_` | Cannot reach your tables | Workers and services that only use [queues](queues.md) |
 
 ### anon keys
 
@@ -34,6 +35,16 @@ Service role keys bypass non-`FORCE` RLS and run queries as the database owner/l
 - Admin scripts and migrations
 - Management API endpoints (which require service_role)
 - CI/CD pipelines
+
+### queue keys
+
+A queue key works only with `/v1/queues`. Choose what it may do (`send`, `consume`, `manage`) and, if you like, which queues it covers:
+
+```bash
+curl -X POST http://localhost:3000/api/keys \
+  -H "Content-Type: application/json" \
+  -d '{"keyType": "queue", "label": "email-worker", "permissions": ["consume"], "queues": ["emails"]}'
+```
 
 ## Creating keys
 

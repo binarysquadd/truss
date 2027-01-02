@@ -166,6 +166,14 @@ Required for the API gateway / reverse proxy features.
 | `OATHKEEPER_RULES_PATH` | File that Truss writes the rules to and Oathkeeper reads. Set in Docker Compose | (none) |
 | `GATEWAY_ALLOWED_UPSTREAMS` | Private addresses that rules may forward to, as `host:port`, separated by commas | (none) |
 
+## Queues and webhooks { #queues-and-webhooks }
+
+[Queues](../guides/queues.md) and [webhooks](../guides/webhooks.md) need no setup. They refuse to call private addresses.
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `DELIVERY_ALLOWED_HOSTS` | Private addresses they may call, as `host:port`, separated by commas. Helm: `api.deliveryAllowedHosts` | (none) |
+
 ## Storage (RustFS / S3)
 
 Required for file storage features.
