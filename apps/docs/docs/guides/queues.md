@@ -293,10 +293,22 @@ The console shows how many messages wait, run and failed. `/metrics` has the sam
 
 AI agents can look at queues, and retry dead messages if you allow it. See [MCP Server](mcp.md).
 
+## How fast it is
+
+Measured on a GitHub test server with 4 CPUs that ran everything: Postgres, two API servers and eight clients, with messages of about 200 bytes.
+
+| Messages in each call | Sent per second | Taken and finished per second |
+|---|---|---|
+| 1 | 580 | 330 |
+| 100 | 10,400 | 6,100 |
+
+Your numbers depend on your disk and on what else Postgres does. The same test also kills the API servers and Postgres while messages move, and
+checks that every stored message is handled. It is in the repository as `hack/e2e/queue-crash.mjs`, and runs on every change.
+
 ## Limits
 
 - 128 KB for a message, 256 KB and 100 messages for a call, 500 queues for a database.
 - A message goes to one worker. To tell several parts of your app, send it to several queues.
-- There is no replay of finished messages and no stream that many readers follow. If you need that, or tens of thousands of messages each second, use Kafka or NATS.
+- There is no replay of finished messages and no stream that many readers follow. If you need that, or much more speed than in the table above, use Kafka or NATS.
 - No schedules (cron). Use [`pg_cron`](extensions.md) if your Postgres has it, and send from SQL.
 - Queues share your database. A large burst of messages uses the same CPU and disk as your queries.
