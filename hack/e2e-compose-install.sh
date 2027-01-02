@@ -75,7 +75,7 @@ install() {
 # drive <project> <port> <seed|check|sessions> [settings]
 drive() {
   local p="$1" port="$2" what="$3"; shift 3
-  env BASE="http://localhost:$port" OAUTH="http://localhost:$((port + 1))" STATE="$work/$p.state.json" ADMIN_PASSWORD="$(setting "$p" TRUSS_BOOTSTRAP_ADMIN_PASSWORD)" "$@" \
+  env BASE="http://localhost:$port" OAUTH="http://localhost:$((port + 1))" GATEWAY="$(dc "$p" port oathkeeper 4455 2>/dev/null || true)" STATE="$work/$p.state.json" ADMIN_PASSWORD="$(setting "$p" TRUSS_BOOTSTRAP_ADMIN_PASSWORD)" "$@" \
     node hack/e2e/truss.mjs "$what" && return
   bad "$p: $what"
   if [ "$what" = seed ]; then exit 1; fi

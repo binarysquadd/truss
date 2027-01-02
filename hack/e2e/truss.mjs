@@ -21,6 +21,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import dns from "node:dns";
 import { readFileSync, writeFileSync } from "node:fs";
+import http from "node:http";
 
 const env = process.env;
 const BASE = (env.BASE || "http://localhost:3000").replace(/\/$/, "");
@@ -423,6 +424,22 @@ async function check() {
     await step("permissions and gateway services answer", async () => {
       await admin.good("GET", "/api/keto/health");
       await admin.good("GET", "/api/oathkeeper/health");
+    });
+    if (env.GATEWAY) await step("gateway: a public rule does not open a protected one", async () => {
+      const rule = (id, handler) => admin.good("PUT", "/api/oathkeeper/rules", {
+        id: `e2e-${id}`, match: { url: `http://example.com/${id}/<**>`, methods: ["GET"] }, authenticators: [{ handler }],
+        authorizer: { handler: "allow" }, mutators: [{ handler: "noop" }], upstream: { url: "http://example.com" },
+      });
+      await rule("public", "anonymous");
+      await rule("members", "cookie_session");
+      // fetch() would tidy the path before sending it
+      const status = (path) => new Promise((resolve, reject) => {
+        const [host, port] = env.GATEWAY.split(":");
+        http.get({ host, port, path, headers: { host: "example.com" } }, (res) => { res.resume(); resolve(res.statusCode); }).on("error", reject);
+      });
+      await until("the rules to work", async () => (await status("/members/a")) === 401);
+      assert.ok(![401, 403, 502].includes(await status("/public/a")), "the public rule does not work");
+      for (const path of ["/public/../members/a", "/public/%2e%2e/members/a", "/public/..%2fmembers/a"]) assert.equal(await status(path), 401, path);
     });
   }
   const closed = env.SIGNUP === "closed";
