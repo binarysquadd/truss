@@ -146,7 +146,7 @@ export function startBackupScheduler() {
 // ─── Moving tables from the main database into the organization's own one ───
 // Before 0.5 the console wrote to the main database while API keys used the organization's.
 
-const SYSTEM_SCHEMAS = ["truss_internal", "keto", "hydra", "auth", "storage"];
+const SYSTEM_SCHEMAS = ["truss_internal", "truss_queue", "truss_queue_engine", "keto", "hydra", "auth", "storage"];
 // Accounts live in the main database's public schema (Ory Kratos).
 const ACCOUNT_TABLES = [
   "continuity_containers", "courier_message_dispatches", "courier_messages", "identities", "identity_credential_identifiers",

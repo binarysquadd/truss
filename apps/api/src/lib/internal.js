@@ -128,6 +128,12 @@ export function ensureInternalSchema() {
       created_at timestamptz not null default now()
     );
 
+    -- Databases that have queues. An empty name is the main one.
+    create table if not exists truss_internal.queue_databases (
+      db_name text primary key,
+      created_at timestamptz not null default now()
+    );
+
     create table if not exists truss_internal.projects (
       id text primary key default gen_random_uuid()::text,
       name text not null,
