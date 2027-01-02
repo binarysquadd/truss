@@ -54,6 +54,7 @@ echo "OK: /metrics is answering"
 
 say "drive some traffic to produce metrics + traces + logs (in-network)"
 apinode "(async()=>{for(let i=0;i<60;i++){for(const p of ['/metrics','/health','/v1/','/api/v1/does-not-exist']){try{await fetch('http://localhost:8787'+p)}catch{}}}console.log('drove traffic')})()"
+apinode "import('/app/src/lib/queues.js').then(async q=>{await q.createQueue(null,{name:'dashboard-test'});await q.sendMessages(null,'dashboard-test',{messages:[{body:1}]});process.exit(0)}).catch(e=>{console.error(e);process.exit(1)})"   # the queue charts need a queue
 
 say "assert all three signals landed in their backends (ground truth, not intermediate telemetry)"
 pass=1

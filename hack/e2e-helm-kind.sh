@@ -78,6 +78,7 @@ kubectl -n "$NS" get pods --no-headers | awk '{print $1"\t"$3}'
 
 say "drive traffic (in-cluster) to produce metrics + traces + logs"
 kexec "(async()=>{for(let i=0;i<60;i++){for(const p of ['/metrics','/api/health','/v1/','/api/v1/nope']){try{await fetch('http://localhost:8787'+p)}catch{}}}console.log('drove traffic')})()"
+kexec "import('/app/src/lib/queues.js').then(async q=>{await q.createQueue(null,{name:'dashboard-test'});await q.sendMessages(null,'dashboard-test',{messages:[{body:1}]});process.exit(0)}).catch(e=>{console.error(e);process.exit(1)})"   # the queue charts need a queue
 
 say "assert all three signals landed in their in-cluster backends"
 pass=1
