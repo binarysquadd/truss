@@ -72,6 +72,7 @@ For Docker Compose, move to the older release, then load the backup from before 
 ```
 
 `restore` replaces the database, files and secrets, and first saves the current state as another backup.
+Queues and webhooks then wait, so that nothing is sent twice. Open **Queues** in the console to start them.
 
 ## Moving to another server
 

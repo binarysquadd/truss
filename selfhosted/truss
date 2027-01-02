@@ -198,6 +198,7 @@ restore() {
   rm -rf "$tmp"; trap - EXIT
   up
   say "Restored. People sign in with the accounts from the backup."
+  echo "    Queues and webhooks wait, so that nothing is sent twice. Open Queues in the console to start them."
 }
 
 [ -f "$ENVFILE" ] || die "$HERE has no $ENVFILE."

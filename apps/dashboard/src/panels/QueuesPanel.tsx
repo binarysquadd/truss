@@ -144,7 +144,7 @@ function OnHold({ base, onDone }: { base: string; onDone: () => void }) {
   };
   return (
     <div role="alert" className="rounded border border-amber-500/30 bg-amber-500/10 p-4 space-y-3">
-      <p className="text-sm font-medium text-amber-300">This database was restored or copied, so its queues are on hold</p>
+      <p className="text-sm font-medium text-amber-300">This database was restored or copied, so its queues and webhooks are on hold</p>
       <p className="text-sm text-slate-300">Messages in the copy may already have been handled by the original. Nothing is delivered until you choose.</p>
       <Problem text={error} />
       <div className="flex flex-wrap gap-2">
@@ -155,6 +155,15 @@ function OnHold({ base, onDone }: { base: string; onDone: () => void }) {
       </div>
     </div>
   );
+}
+
+/** Webhooks use queues too, so their screen shows the same question after a restore. */
+export function RestoredNotice({ apiBaseUrl }: { apiBaseUrl: string }) {
+  const base = `${apiBaseUrl}/api/queues`;
+  const [held, setHeld] = useState(false);
+  const load = useCallback(() => call<{ on_hold: boolean }>(base).then((d) => setHeld(d.on_hold)).catch(() => {}), [base]);
+  useEffect(() => { load(); }, [load]);
+  return held ? <OnHold base={base} onDone={load} /> : null;
 }
 
 function QueueList({ base, open, create }: { base: string; open: (name: string) => void; create: () => void }) {

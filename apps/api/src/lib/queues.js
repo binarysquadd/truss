@@ -271,7 +271,7 @@ export async function pullMessages(dbName, queue, input, signal) {
   const { max_messages: max, wait_seconds: wait } = parse(z.strictObject({ max_messages: whole(1, 100).default(1), wait_seconds: whole(0, 20).default(0) }), input);
   const { engine, queue: q } = await needQueue(dbName, queue);
   if (q.push) throw new QueueError(409, "push_queue", "This queue sends its messages to a URL. Remove the URL to pull them.");
-  if (engine.held) throw new QueueError(409, "on_hold", "This database was restored. Resume its queues in the console first.");
+  if (engine.held) throw new QueueError(409, "on_hold", "This database was restored. Resume its queues in the console first. Webhooks wait too.");
   const until = Date.now() + wait * 1000;
   for (let pause = 200; ; pause = Math.min(pause * 2, 1000)) {
     const messages = await takeMessages(engine, queue, max);

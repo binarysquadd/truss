@@ -248,8 +248,8 @@ curl -X POST http://localhost:3000/v1/queues/emails/redrive \
 
 You can also pause a queue: **pause delivery** keeps accepting messages and hands out none, and **pause sending** refuses new ones.
 
-**After you restore a backup, queues are on hold.** The copy contains messages that the original may already have handled, such as emails that
-were sent. The console asks whether to run the waiting messages or remove them. Until then your app can send, but nothing is handed out.
+**After you restore a backup, queues and webhooks are on hold.** The copy contains messages that the original may already have handled, such as emails that
+were sent. The Queues and Webhooks screens ask whether to run the waiting messages or remove them. Until then your app can send, but nothing is handed out. Each account with its own database decides for its own queues.
 
 ## Settings
 

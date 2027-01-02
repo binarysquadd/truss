@@ -294,6 +294,9 @@ The **Webhooks** panel shows delivery logs per webhook with color-coded status b
 
 Truss tracks consecutive failures per webhook via `fail_count`. The dashboard shows which webhooks are healthy and which are failing. You can pause failing webhooks and resume them after fixing the endpoint.
 
+After you restore a backup, webhooks wait until you choose in the console whether to deliver what was waiting. See
+[Queues](queues.md).
+
 ## Client API
 
 Webhooks are available via the management API:
