@@ -102,7 +102,7 @@ router.post("/api/auth/webhooks/test", serverAdmin, async (req, res) => {
     });
     try {
       const answer = await post({ url, secret: secret || saved?.secret }, body);
-      return res.json({ ok: answer.ok, status: answer.status });
+      return res.json({ ok: answer.status >= 200 && answer.status < 300, status: answer.status });
     } catch (err) {
       return res.status(502).json({ error: err instanceof Error ? err.message : "Webhook request failed" });
     }

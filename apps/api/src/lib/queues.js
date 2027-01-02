@@ -1,5 +1,8 @@
 // What people do with queues: create, send, pull, finish, retry and resend. Used by the API, the console and push.
+import crypto from "node:crypto";
 import { z } from "zod";
+import { assertReceiverUrl } from "./ssrf.js";
+import { encryptValue } from "../routes/connections.js";
 import { ENGINE_SCHEMA as E, QUEUE_SCHEMA as Q, MAX_MESSAGE_BYTES } from "./queue-schema.js";
 import { dbKey, engineFor, ensureEngine, inTransaction, queuePool, wrap } from "./queue-engine.js";
 
@@ -200,7 +203,10 @@ export async function purgeQueue(dbName, queue) {
 
 const _waiting = new Map(); // queue -> Set of functions that wake a long poll
 const waitKey = (dbName, queue) => `${dbKey(dbName)}/${queue}`;
+let _onSent = () => {};
+export const onSent = (fn) => { _onSent = fn; };
 export function wake(dbName, queue) {
+  _onSent();
   for (const run of _waiting.get(waitKey(dbName, queue)) ?? []) run();
 }
 
@@ -460,4 +466,43 @@ export async function redrive(dbName, queue, input) {
   });
   wake(dbName, queue);
   return result;
+}
+
+// ─── Sending messages to a URL ───
+
+const pushSchema = z.strictObject({ url: z.string().min(1).max(2000), timeout_seconds: whole(1, 30).default(15), max_in_flight: whole(1, 50).default(5) });
+const newSecret = () => `whsec_${crypto.randomBytes(32).toString("base64")}`;
+const SECRET_OVERLAP_MS = DAY * 1000;
+
+const savePush = (dbName, queue, push) => queuePool(dbName).query(
+  `update ${Q}.queues set push = $2, push_failures = 0, push_failing_since = null, push_resume_at = null, push_disabled_reason = null, updated_at = now() where name = $1`,
+  [queue, push && JSON.stringify(push)]
+);
+
+/** Sets the URL. The signing secret is shown only when it is new. Saving again also turns a disabled URL back on. */
+export async function setPush(dbName, queue, input) {
+  const given = parse(pushSchema, input);
+  const { queue: q } = await needQueue(dbName, queue);
+  await assertReceiverUrl(given.url).catch((err) => { throw new QueueError(400, "invalid_url", `url: ${err.message}`); });
+  // A stored secret only stays with the address it was made for.
+  const secret = q.push?.url === given.url ? null : newSecret();
+  await savePush(dbName, queue, { ...given, secrets: secret ? [{ value: encryptValue(secret) }] : q.push.secrets });
+  _onSent();
+  return { ...(await getQueue(dbName, queue)), ...(secret ? { signing_secret: secret } : {}) };
+}
+
+/** Both secrets sign for one day, so receivers can change over without losing a message. */
+export async function rotatePushSecret(dbName, queue) {
+  const { queue: q } = await needQueue(dbName, queue);
+  if (!q.push) throw new QueueError(409, "not_a_push_queue", "This queue has no URL.");
+  const secret = newSecret();
+  const secrets = [{ value: encryptValue(secret) }, { value: q.push.secrets[0].value, until: Date.now() + SECRET_OVERLAP_MS }];
+  await queuePool(dbName).query(`update ${Q}.queues set push = jsonb_set(push, '{secrets}', $2::jsonb), updated_at = now() where name = $1`, [queue, JSON.stringify(secrets)]);
+  return { signing_secret: secret, old_secret_valid_until: new Date(Date.now() + SECRET_OVERLAP_MS).toISOString() };
+}
+
+export async function removePush(dbName, queue) {
+  await needQueue(dbName, queue);
+  await savePush(dbName, queue, null);
+  return getQueue(dbName, queue);
 }

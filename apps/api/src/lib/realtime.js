@@ -3,7 +3,10 @@ import crypto from "node:crypto";
 import { getPool, getPoolForDatabase, getActiveDatabaseUrl, KRATOS_PUBLIC_URL } from "./state.js";
 import { ensureInternalSchema } from "./internal.js";
 import { quoteIdent } from "./helpers.js";
+import { Webhook } from "standardwebhooks";
 import { fetchPublic } from "./ssrf.js";
+import { deleteQueue, makeQueue } from "./queues.js";
+import { MAX_MESSAGE_BYTES } from "./queue-schema.js";
 import logger from "./logger.js";
 import { countWebhook } from "./metrics.js";
 import { KEY_OWNER_SHUT_OUT } from "./api-keys.js";
@@ -209,8 +212,7 @@ const tablePool = (dbName) => (dbName ? getPoolForDatabase(dbName) : getPool());
 const MAX_PAYLOAD_BYTES = 7900;
 
 /** The trigger function behind subscriptions and webhooks. Whatever goes wrong in it, the write goes through. */
-function notifyFunctionSql(channel, withTable) {
-  const base = `${withTable ? "'schema', TG_TABLE_SCHEMA, 'table', TG_TABLE_NAME, " : "'event_id', gen_random_uuid(), "}'type', TG_OP, 'ts', now()`;
+function eventFunctionSql(channel, { base, maxBytes, deliver, options = "" }) {
   return `
     CREATE OR REPLACE FUNCTION truss_internal.${channel}_fn() RETURNS trigger AS $$
     DECLARE
@@ -228,22 +230,32 @@ function notifyFunctionSql(channel, withTable) {
         changed := to_jsonb(NEW);
         payload := payload || jsonb_build_object('old', to_jsonb(OLD), 'new', changed);
       END IF;
-      IF octet_length(payload::text) > ${MAX_PAYLOAD_BYTES} THEN
+      IF octet_length(payload::text) > ${maxBytes} THEN
         SELECT jsonb_object_agg(a.attname::text, changed -> a.attname::text) INTO row_key
         FROM pg_catalog.pg_index i JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
         WHERE i.indrelid = TG_RELID AND i.indisprimary;
-        IF octet_length(row_key::text) > ${MAX_PAYLOAD_BYTES} - 1000 THEN row_key := NULL; END IF;
+        IF octet_length(row_key::text) > ${maxBytes} - 1000 THEN row_key := NULL; END IF;
         payload := jsonb_build_object(${base}, 'too_large', true, 'key', row_key);
       END IF;
-      PERFORM pg_notify('${channel}', payload::text);
+      ${deliver}
       RETURN NULL;
     EXCEPTION WHEN OTHERS THEN
       RAISE WARNING 'Truss could not send a change event for %.%: %', TG_TABLE_SCHEMA, TG_TABLE_NAME, SQLERRM;
       RETURN NULL;
     END;
-    $$ LANGUAGE plpgsql;
+    $$ LANGUAGE plpgsql ${options};
   `;
 }
+
+const notifyFunctionSql = (channel) => eventFunctionSql(channel, {
+  base: "'schema', TG_TABLE_SCHEMA, 'table', TG_TABLE_NAME, 'type', TG_OP, 'ts', now()", maxBytes: MAX_PAYLOAD_BYTES, deliver: `PERFORM pg_notify('${channel}', payload::text);`,
+});
+
+// Runs as the owner, because the person who changes the row may not use queues.
+const enqueueFunctionSql = (channel, queue) => eventFunctionSql(channel, {
+  base: "'type', TG_OP, 'ts', now()", maxBytes: MAX_MESSAGE_BYTES - 1000, options: "SECURITY DEFINER SET search_path = pg_catalog, pg_temp",
+  deliver: `PERFORM truss_queue.send('${queue}', payload);`,
+});
 
 export async function createRealtimeTrigger(schema, table, tenantId, dbName = null) {
   const pool = tablePool(dbName);
@@ -252,7 +264,7 @@ export async function createRealtimeTrigger(schema, table, tenantId, dbName = nu
   const target = `${quoteIdent(schema)}.${quoteIdent(table)}`;
 
   await pool.query(`CREATE SCHEMA IF NOT EXISTS truss_internal`);
-  await pool.query(notifyFunctionSql(channel, true));
+  await pool.query(notifyFunctionSql(channel));
   const { rows } = await pool.query(`SELECT 1 FROM pg_trigger WHERE tgname = $1 AND tgrelid = $2::regclass`, [trigName, target]);
   if (rows.length) return;
   await pool.query(`
@@ -273,22 +285,29 @@ export async function dropRealtimeTrigger(schema, table, tenantId, dbName = null
 
 // ─── Webhook triggers ───
 
-export async function fireWebhook(webhook, eventType, payload) {
+export async function fireWebhook(webhook, eventType, payload, { id = crypto.randomUUID(), attempt = 1 } = {}) {
   const body = JSON.stringify({ event: eventType, table: `${webhook.table_schema}.${webhook.table_name}`, data: payload, timestamp: new Date().toISOString() });
   const headers = { "Content-Type": "application/json", ...(typeof webhook.headers === 'object' ? webhook.headers : {}) };
   if (webhook.secret) {
     const hmac = crypto.createHmac("sha256", webhook.secret).update(body).digest("hex");
     headers["X-Truss-Signature"] = `sha256=${hmac}`;
   }
+  // The same id on every attempt, so the receiver can ignore one it already handled.
+  const sentAt = new Date();
+  Object.assign(headers, { "webhook-id": id, "webhook-timestamp": String(Math.floor(sentAt / 1000)), "Truss-Attempt": String(attempt) });
+  if (webhook.secret) headers["webhook-signature"] = new Webhook(webhook.secret, { format: "raw" }).sign(id, sentAt, body);
   const start = Date.now();
   let statusCode = null;
   let responseBody = "";
+  let answer = {};
   try {
-    const resp = await fetchPublic(webhook.url, { method: "POST", headers, body, maxBytes: 4000 });
+    const resp = await fetchPublic(webhook.url, { method: "POST", headers, body, maxBytes: 4000, receiver: true });
+    answer = { headers: resp.headers };
     statusCode = resp.status;
     responseBody = resp.text;
   } catch (e) {
     responseBody = e.message;
+    answer = { error: e };
   }
   const latencyMs = Date.now() - start;
   countWebhook(statusCode >= 200 && statusCode < 300);
@@ -306,11 +325,18 @@ export async function fireWebhook(webhook, eventType, payload) {
       }
     }
   } catch { /* logging failure shouldn't crash */ }
-  return { statusCode, latencyMs, responseBody };
+  return { statusCode, latencyMs, responseBody, ...answer };
 }
 
 const WEBHOOK_EVENTS = ["INSERT", "UPDATE", "DELETE"];
 const webhookChannel = (id) => `truss_wh_${id}`.replace(/[^a-z0-9_]/gi, "_").toLowerCase();
+
+export const webhookQueue = (id) => `truss-webhook-${String(id).toLowerCase().replace(/[^a-z0-9_-]/g, "-")}`.slice(0, 63);
+export const WEBHOOK_ATTEMPTS = 15;
+const WEBHOOK_QUEUE = {
+  description: "", lease_seconds: 60, attempt_limit_seconds: 900, max_attempts: WEBHOOK_ATTEMPTS, retry_delay_seconds: 10, retry_delay_max_seconds: 14_400,
+  message_ttl_seconds: 14 * 86_400, done_retention_seconds: 3600, dead_retention_seconds: 30 * 86_400, max_waiting: 1_000_000,
+};
 
 export async function createWebhookTrigger(webhook) {
   const pool = tablePool(webhook.db_name);
@@ -323,7 +349,10 @@ export async function createWebhookTrigger(webhook) {
   const events = names.join(" OR ");
 
   await pool.query(`CREATE SCHEMA IF NOT EXISTS truss_internal`);
-  await pool.query(notifyFunctionSql(channel, false));
+  const queue = webhookQueue(webhook.id);
+  await makeQueue(webhook.db_name, queue, "standard", WEBHOOK_QUEUE, { internal: true, push: { webhook_id: webhook.id } })
+    .catch((err) => { if (err.code !== "queue_exists") throw err; });
+  await pool.query(enqueueFunctionSql(channel, queue));
   await pool.query(`DROP TRIGGER IF EXISTS ${quoteIdent(trigName)} ON ${quoteIdent(webhook.table_schema)}.${quoteIdent(webhook.table_name)}`);
   await pool.query(`
     CREATE TRIGGER ${quoteIdent(trigName)}
@@ -332,18 +361,18 @@ export async function createWebhookTrigger(webhook) {
   `);
 
   webhookTriggers.set(webhook.id, channel);
-  await listenOn(webhook.db_name, channel);
   await tellOtherServers();
 }
 
-export async function dropWebhookTrigger({ id: webhookId, table_schema: tableSchema, table_name: tableName, db_name: dbName }) {
+/** Waiting deliveries stay, unless the webhook itself is removed. */
+export async function dropWebhookTrigger({ id: webhookId, table_schema: tableSchema, table_name: tableName, db_name: dbName }, { forGood = false } = {}) {
   const pool = tablePool(dbName);
   const channel = webhookChannel(webhookId);
   const fnName = `truss_internal.${channel}_fn`;
   const trigName = `${channel}_trg`;
   try { await pool.query(`DROP TRIGGER IF EXISTS ${quoteIdent(trigName)} ON ${quoteIdent(tableSchema)}.${quoteIdent(tableName)}`); } catch {}
   try { await pool.query(`DROP FUNCTION IF EXISTS ${fnName}() CASCADE`); } catch {}
-  await unlistenOn(dbName, channel);
+  if (forGood) await deleteQueue(dbName, webhookQueue(webhookId), { internal: true }).catch((err) => { if (err.code !== "queue_not_found") throw err; });
   webhookTriggers.delete(webhookId);
   await tellOtherServers();
 }
@@ -431,15 +460,6 @@ function scheduleReconnect(key, listener, err) {
   listener.delay = Math.min(listener.delay * 2, 60_000);
 }
 
-/** Every API server hears every event, so the first one to record it delivers it. */
-async function claimEvent(webhookId, eventId) {
-  if (!eventId) return true;
-  const { rowCount } = await getPool().query(
-    `INSERT INTO truss_internal.webhook_events (id, webhook_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [eventId, webhookId]
-  );
-  return rowCount === 1;
-}
-
 export function onNotification(msg) {
   if (msg.channel === REGISTRY_CHANNEL) return void syncRealtime();
   if (channelTenantMap.has(msg.channel)) {
@@ -451,19 +471,6 @@ export function onNotification(msg) {
       if (realtimeEventLog.length > REALTIME_LOG_MAX) realtimeEventLog.length = REALTIME_LOG_MAX;
       realtimeBroadcast(event, tenantId);
     } catch { /* malformed payload */ }
-  }
-  if (msg.channel.startsWith("truss_wh_")) {
-    (async () => {
-      for (const [whId, ch] of webhookTriggers.entries()) {
-        if (ch !== msg.channel) continue;
-        const { rows } = await getPool().query(`SELECT * FROM truss_internal.webhooks WHERE id = $1 AND active = true`, [whId]);
-        if (rows.length > 0) {
-          const { event_id: eventId, ...data } = JSON.parse(msg.payload);
-          if (await claimEvent(whId, eventId)) await fireWebhook(rows[0], data.type, data);
-        }
-        break;
-      }
-    })().catch((err) => log.warn({ err: err.message }, "webhook delivery skipped"));
   }
 }
 
@@ -518,14 +525,12 @@ async function readRegistry() {
     channelSource.delete(channel);
     for (const key of listenersOf(channel)) await unlistenOn(key, channel);
   }
-  const { rows: webhooks } = await pool.query(`SELECT id, db_name FROM truss_internal.webhooks WHERE active = true`);
-  for (const { id, db_name: dbName } of webhooks) {
+  const { rows: webhooks } = await pool.query(`SELECT id FROM truss_internal.webhooks WHERE active = true`);
+  for (const { id } of webhooks) {
     webhookTriggers.set(id, webhookChannel(id));
-    await moveListener(webhookChannel(id), dbName);
   }
-  for (const [id, channel] of knownWebhooks.filter(([id]) => !webhooks.some((w) => w.id === id))) {
+  for (const [id] of knownWebhooks.filter(([id]) => !webhooks.some((w) => w.id === id))) {
     webhookTriggers.delete(id);
-    for (const key of listenersOf(channel)) await unlistenOn(key, channel);
   }
 }
 
@@ -590,7 +595,6 @@ export async function followMovedTables(dbName) {
   }
   const { rows: webhooks } = await pool.query(`UPDATE truss_internal.webhooks SET db_name = $1 WHERE db_name IS NULL RETURNING *`, [dbName]);
   for (const webhook of webhooks.filter((w) => w.active)) {
-    await unlistenOn(null, webhookTriggers.get(webhook.id));
     await createWebhookTrigger(webhook).catch((err) => log.warn({ webhookId: webhook.id, err: err.message }, "webhook trigger not restored"));
   }
 }

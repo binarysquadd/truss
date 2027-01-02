@@ -10,7 +10,7 @@ const URL_ = process.env.TEST_DATABASE_URL;
 const opts = { skip: URL_ ? false : "TEST_DATABASE_URL is not set" };
 const ORG = crypto.randomUUID();
 const TABLE = `replica_notes_${crypto.randomBytes(3).toString("hex")}`;
-let rt, db, other;
+let rt, db, other, push;
 
 const until = async (what, check, seconds = 10) => {
   for (let i = 0; i < seconds * 20; i++) { if (await check()) return; await new Promise((r) => setTimeout(r, 50)); }
@@ -22,6 +22,8 @@ async function startServer() {
   const code = `
     const rt = await import(${JSON.stringify(new URL("../../src/lib/realtime.js", import.meta.url).href)});
     await rt.bootstrapRealtimeListener();
+    (await import(${JSON.stringify(new URL("../../src/lib/queue-engine.js", import.meta.url).href)})).syncEngines();
+    (await import(${JSON.stringify(new URL("../../src/lib/queue-push.js", import.meta.url).href)})).startPush();
     rt.realtimeClients.add({ readyState: 1, tenantId: ${JSON.stringify(ORG)}, send: (m) => console.log("EVENT" + m) });
     setInterval(() => console.log("CHANNELS" + rt.tenantChannels(${JSON.stringify(ORG)}).length), 100);
     console.log("READY");`;
@@ -44,12 +46,16 @@ before(async () => {
   await (await import("../../src/lib/internal.js")).ensureInternalSchema();
   await db.query(`CREATE TABLE ${TABLE} (id int primary key)`);
   await rt.bootstrapRealtimeListener();
+  push = await import("../../src/lib/queue-push.js");
+  push.startPush();
   other = await startServer();
 }, opts);
 
 after(async () => {
   if (!URL_) return;
   other.child.kill();
+  await push.stopPush(100);
+  await (await import("../../src/lib/queue-engine.js")).stopEngines();
   await rt.closeRealtimeListeners();
   await db.query(`DROP TABLE IF EXISTS ${TABLE} CASCADE`);
   await db.query(`DELETE FROM truss_internal.realtime_subscriptions WHERE tenant_id = $1`, [ORG]);
