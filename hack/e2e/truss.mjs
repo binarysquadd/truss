@@ -30,7 +30,7 @@ const MCP = env.MCP ?? `${BASE}/mcp`;
 const SERVICES = (env.SERVICES || "storage,oauth,cache,gateway").split(",");
 const has = (service) => SERVICES.includes(service);
 const PASSWORD = "Upgrade-check-9471-pass";
-const HOOK_URL = "http://192.0.2.1/hook"; // a documentation address: nothing answers, and the attempt is logged
+const HOOK_URL = "http://example.com:81/hook"; // public, as Truss requires, but nothing answers on this port
 
 if (env.RESOLVE) {
   const [name, address] = env.RESOLVE.split("="), real = dns.lookup;
