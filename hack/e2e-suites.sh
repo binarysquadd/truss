@@ -52,6 +52,7 @@ esac
 case " $PARTS " in *" auth "*)
   say "sign-in tests, on a new install with sign-in switched on"
   "${base[@]}" down -v --remove-orphans >/dev/null 2>&1
+  export TRUSS_ALLOW_SIGNUP=true # one test signs up an ordinary user
   "${auth[@]}" up -d >/dev/null 2>&1 || { "${auth[@]}" ps -a; exit 1; }
   healthy
   for _ in $(seq 30); do "${auth[@]}" logs truss-api 2>/dev/null | grep -q "Default admin created" && break; sleep 1; done
