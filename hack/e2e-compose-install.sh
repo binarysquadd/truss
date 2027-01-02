@@ -94,7 +94,7 @@ case " $PARTS " in *" fresh "* | *" second "*)
   a=truss-e2e-a; port=13300
   say "fresh install"
   install "$a" "$port"
-  [ "$(stat -f %Lp "$work/$a/.env.selfhosted" 2>/dev/null || stat -c %a "$work/$a/.env.selfhosted")" = 600 ] && ok "only the owner can read the secrets" || bad "the env file can be read by others"
+  [ "$(stat -c %a "$work/$a/.env.selfhosted" 2>/dev/null || stat -f %Lp "$work/$a/.env.selfhosted")" = 600 ] && ok "only the owner can read the secrets" || bad "the env file can be read by others"
   grep -q "$(setting "$a" TRUSS_BOOTSTRAP_ADMIN_PASSWORD)" "$work/$a.install.log" && ok "the password is shown once at the end" || bad "no password at the end of the install"
   drive "$a" "$port" seed SIGNUP=closed
   drive "$a" "$port" check SIGNUP=closed AGENTS=on
