@@ -261,6 +261,12 @@ async function check() {
   });
   await step("admin signs in with the same password", async () => { admin = await login(ADMIN, s.adminPassword); });
   if (!admin) return;
+  if (process.env.RESTORED) await step("after a restore, queues wait until someone resumes them", async () => {
+    assert.equal((await admin.good("GET", "/api/queues")).on_hold, true);
+    assert.equal((await key(s.service).call("POST", `/v1/queues/${s.queue}/pull`, {})).status, 409);
+    assert.equal((await admin.good("POST", "/api/queues/resume", { clear: false })).resumed, true);
+    assert.equal((await admin.good("GET", "/api/queues")).on_hold, false);
+  });
   await step("a wrong password is refused", () => assert.rejects(login(ADMIN, "not-the-password-1")));
   await step("admin rights, organization and project are kept", async () => {
     const session = await admin.good("GET", "/api/auth/session");

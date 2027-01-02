@@ -110,7 +110,7 @@ case " $PARTS " in *" fresh "* | *" second "*)
   drive "$a" "$port" check SIGNUP=closed AGENTS=on
   say "back up, restore and check the data again"
   (cd "$work/$a" && ./truss backup saved.tar.gz && echo restore | ./truss restore saved.tar.gz) >"$work/restore.log" 2>&1 && ok "backup and restore" || { bad "backup or restore"; tail -20 "$work/restore.log"; }
-  drive "$a" "$port" check SIGNUP=closed AGENTS=on
+  drive "$a" "$port" check RESTORED=yes SIGNUP=closed AGENTS=on
   say "stop and start keeps the data"
   dc "$a" down >/dev/null 2>&1; dc "$a" up -d >/dev/null 2>&1
   drive "$a" "$port" check SIGNUP=closed AGENTS=on
