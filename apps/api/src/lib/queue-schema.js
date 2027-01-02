@@ -54,7 +54,8 @@ export const INSTALL_SQL = `
 
   create or replace function ${Q}.message_id(queue text, idempotency_key text) returns uuid
   language sql immutable strict set search_path = pg_catalog as $$
-    select encode(substring(sha256(convert_to(queue || ':' || idempotency_key, 'UTF8')) from 1 for 16), 'hex')::uuid
+    -- 8 and 8 mark it as a valid UUID of version 8, which strict UUID checks accept
+    select overlay(overlay(encode(substr(sha256(convert_to(queue || ':' || idempotency_key, 'UTF8')), 1, 16), 'hex') placing '8' from 13) placing '8' from 17)::uuid
   $$;
 
   create or replace function ${Q}.send_batch(queue text, messages jsonb)
@@ -144,5 +145,5 @@ export const INSTALL_SQL = `
 /** The same id that truss_queue.message_id gives in SQL. */
 export function messageId(queue, key) {
   const h = createHash("sha256").update(`${queue}:${key}`).digest("hex");
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-8${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }

@@ -162,3 +162,19 @@ test("routes that cover the whole server need an administrator", opts, async () 
   session = { tenant: { id: BOSS, isAdmin: true } };
   assert.notEqual((await call("GET", "/api/cache/info")).status, 403);
 });
+
+test("a message with an idempotency key can be opened, sent again and deleted by its id", opts, async () => {
+  await call("POST", "/v1/queues", { name: "by-id", max_attempts: 1 }, "service");
+  for (const key of ["a", "b", "c", "d", "e", "f"]) {
+    const sent = await call("POST", "/v1/queues/by-id/messages", { messages: [{ body: key, idempotency_key: key }] }, "service");
+    const { id } = sent.body.messages[0], path = `/v1/queues/by-id/messages/${id}`;
+    assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    const state = async () => (await call("GET", path, null, "service")).body.message?.state;
+    assert.equal(await state(), "waiting");
+    const { body: { messages: [m] } } = await call("POST", "/v1/queues/by-id/pull", {}, "service");
+    await call("POST", "/v1/queues/by-id/ack", { rejects: [{ lease_id: m.lease_id }] }, "service");
+    assert.equal(await state(), "dead");
+    assert.equal((await call("POST", "/v1/queues/by-id/redrive", { ids: [id] }, "service")).body.resent, 1);
+    assert.equal((await call("DELETE", path, null, "service")).status, 200);
+  }
+});
