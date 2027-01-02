@@ -98,7 +98,7 @@ export type SavedQuery = {
   createdAt: string;
 };
 
-export type PrimaryNav = "home" | "database" | "sql" | "authn" | "authz" | "storage" | "edge" | "realtime" | "search" | "webhooks" | "oauth2" | "gateway" | "flags" | "cache" | "settings";
+export type PrimaryNav = "home" | "database" | "sql" | "authn" | "authz" | "storage" | "edge" | "realtime" | "search" | "queues" | "webhooks" | "oauth2" | "gateway" | "flags" | "cache" | "settings";
 export type SqlMainView = "editor" | "erd" | "history";
 /** @deprecated Use SqlMainView instead — identical type kept for backward compat */
 export type SqlTool = SqlMainView;
@@ -142,6 +142,7 @@ export type EdgeView = "developer" | "playground";
 export type StorageView = "overview" | "buckets" | "configuration" | "developer";
 export type OAuth2View = "overview" | "clients" | "tokens" | "configuration" | "testing" | "developer";
 export type SearchView = "overview" | "playground" | "setup" | "developer";
+export type QueuesView = "list" | "detail" | "create" | "developer";
 export type WebhooksView = "list" | "detail" | "create" | "developer";
 export type GatewayView = "overview" | "rules" | "testing" | "pipeline" | "developer";
 export type FlagsView = "list" | "detail" | "segments" | "playground" | "activity" | "developer";

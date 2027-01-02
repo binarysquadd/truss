@@ -4,7 +4,7 @@ import { ArrowRight, Check, Copy, Desktop, Robot, Warning } from "@phosphor-icon
 import { connectQuery, forgetConnectQuery } from "../connectQuery";
 import { apiFetch } from "../types";
 
-type Area = "database" | "diagnostics" | "auth" | "platform";
+type Area = "database" | "diagnostics" | "queues" | "auth" | "platform";
 type Level = "off" | "read" | "write";
 type Permissions = Record<Area, Level>;
 
@@ -22,6 +22,11 @@ const AREAS: AreaText[] = [
     id: "diagnostics", label: "Diagnostics", off: "No access to health information.",
     read: () => "See slow queries, locks, connections and health advice. The text of queries can contain data.",
     write: () => "The same as Read. There is nothing to change here.",
+  },
+  {
+    id: "queues", label: "Queues", off: "No access to queues or messages.",
+    read: () => "See every queue and the contents of its messages.",
+    write: () => "Also create queues, send and handle messages, and send dead ones again. Cannot set a URL, or delete or empty a queue.",
   },
   {
     id: "auth", label: "Auth", off: "No access to API keys or users.",

@@ -44,6 +44,7 @@ const TAB_MAP: Record<string, string[]> = {
   Storage: ["Overview", "Buckets", "Configuration", "Developer"],
   Permissions: ["Overview", "Permissions", "Roles", "Model", "Graph", "Developer"],
   Realtime: [],
+  Queues: ["All queues", "Developer"],
   Webhooks: ["List"],
   Search: ["Overview"],
   "Feature Flags": ["List"],

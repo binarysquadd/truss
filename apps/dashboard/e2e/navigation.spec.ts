@@ -4,7 +4,7 @@ import { loadDashboard, navigateTo, assertNotDemo, assertNoErrors } from "./help
 // Core tabs (always visible)
 const CORE_TABS = ["Home", "Database", "Authentication", "Storage"];
 // Platform tabs (may be under collapsible "Platform" group)
-const PLATFORM_TABS = ["Permissions", "Realtime", "Webhooks", "Search", "Feature Flags"];
+const PLATFORM_TABS = ["Permissions", "Realtime", "Queues", "Webhooks", "Search", "Feature Flags"];
 // Other tabs
 const OTHER_TABS = ["Settings"];
 const ALL_TABS = [...CORE_TABS, ...PLATFORM_TABS, ...OTHER_TABS];

@@ -8,6 +8,7 @@ import { renderStorageMain, renderStoragePaneB } from "./panels/StoragePanel";
 import { renderRealtimeMain, renderRealtimePaneB } from "./panels/RealtimePanel";
 import { renderEdgeMain, renderEdgePaneB } from "./panels/EdgePanel";
 import { renderSearchMain, renderSearchPaneB } from "./panels/SearchPanel";
+import { renderQueuesMain, renderQueuesPaneB } from "./panels/QueuesPanel";
 import { renderWebhooksMain, renderWebhooksPaneB } from "./panels/WebhooksPanel";
 import { renderSettingsMain, renderSettingsPaneB } from "./panels/SettingsPanel";
 import { renderOAuth2Main, renderOAuth2PaneB } from "./panels/OAuth2Panel";
@@ -24,6 +25,7 @@ export function renderModulesMain(s: any): React.JSX.Element | null {
     case "realtime": return renderRealtimeMain(s);
     case "edge": return renderEdgeMain(s);
     case "search": return renderSearchMain(s);
+    case "queues": return renderQueuesMain(s);
     case "webhooks": return renderWebhooksMain(s);
     case "settings": return renderSettingsMain(s);
     case "oauth2": return renderOAuth2Main(s);
@@ -43,6 +45,7 @@ export function renderModulesPaneB(s: any): React.JSX.Element | null {
     case "realtime": return renderRealtimePaneB(s);
     case "edge": return renderEdgePaneB(s);
     case "search": return renderSearchPaneB(s);
+    case "queues": return renderQueuesPaneB(s);
     case "webhooks": return renderWebhooksPaneB(s);
     case "settings": return renderSettingsPaneB(s);
     case "oauth2": return renderOAuth2PaneB(s);

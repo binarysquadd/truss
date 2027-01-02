@@ -32,6 +32,7 @@ import {
   Plus,
   Plug,
   PuzzlePiece,
+  Queue,
   Rocket,
   ShieldCheck,
   Shield,
@@ -57,7 +58,7 @@ import {
   type QueryResult, type SqlMetadata, type QueryTab, type QueryHistoryItem,
   type SavedQuery, type PrimaryNav, type SqlMainView, type SqlTool, type SettingsView,
   type ConnectionMethod, type DeploymentMode, type DatabaseView, type ThemeMode,
-  type AuthView, type AuthzView, type EdgeView, type StorageView, type OAuth2View, type SearchView, type WebhooksView, type GatewayView, type FlagsView, type CacheView, type RealtimeView,
+  type AuthView, type AuthzView, type EdgeView, type StorageView, type OAuth2View, type SearchView, type WebhooksView, type QueuesView, type GatewayView, type FlagsView, type CacheView, type RealtimeView,
   type HomeView,
   type ErdPayload, type ConnectionProfile, type CurrentConnection,
   type IntegrationsStatus, type AuthIdentity, type AuthProvider, type AuthSession,
@@ -455,6 +456,7 @@ function App() {
   const [apiKeys, setApiKeys] = useState<Array<Record<string, any>>>([]);
   const [isApiKeysLoading, setIsApiKeysLoading] = useState(false);
   const [newKeySecret, setNewKeySecret] = useState<string | null>(null);
+  const [apiKeyError, setApiKeyError] = useState("");
   const [apiKeyCopied, setApiKeyCopied] = useState(false);
   const [expandedSchemas, setExpandedSchemas] = useState<Record<string, boolean>>({});
 
@@ -612,6 +614,9 @@ function App() {
   const [ftsSetupTable, setFtsSetupTable] = useState("");
   const [ftsSetupColumns, setFtsSetupColumns] = useState<Array<{ name: string; weight: string }>>([]);
   const [ftsSetupConfig, setFtsSetupConfig] = useState("english");
+
+  const [queuesView, setQueuesView] = useState<QueuesView>("list");
+  const [selectedQueue, setSelectedQueue] = useState("");
 
   // ─── Webhooks state ──────────────────────────────────────────────────────────
   const [webhooksView, setWebhooksView] = useState<WebhooksView>("list");
@@ -1124,20 +1129,23 @@ function App() {
     }
   }, [apiBaseUrl]);
 
-  const createApiKey = useCallback(async (keyType: string, label: string) => {
+  const createApiKey = useCallback(async (keyType: string, label: string, access: { queues?: string[] | null; permissions?: string[] } = {}) => {
+    setApiKeyError("");
     try {
       const response = await apiFetch(`${apiBaseUrl}/api/keys`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ keyType, label }),
+        body: JSON.stringify({ keyType, label, ...access }),
       });
       const body = await parseApiResponse(response);
       if (!response.ok) throw new Error(body.error || "Failed to create API key.");
       setNewKeySecret(body.secret);
       setApiKeyCopied(false);
       loadApiKeys();
-    } catch {
-      // handled silently
+      return true;
+    } catch (e) {
+      setApiKeyError(e instanceof Error ? e.message : "Failed to create API key.");
+      return false;
     }
   }, [apiBaseUrl, loadApiKeys]);
 
@@ -1538,6 +1546,8 @@ function App() {
                   ? { label: "Edge Functions", icon: <Lightning size={15} weight="regular" /> }
                   : primaryNav === "search"
                     ? { label: "Full-Text Search", icon: <MagnifyingGlass size={15} weight="regular" /> }
+                    : primaryNav === "queues"
+                      ? { label: "Queues", icon: <Queue size={15} weight="regular" /> }
                     : primaryNav === "webhooks"
                       ? { label: "Webhooks", icon: <Waveform size={15} weight="regular" /> }
                       : primaryNav === "oauth2"
@@ -1546,7 +1556,9 @@ function App() {
                           ? { label: "API Gateway", icon: <Plug size={15} weight="regular" /> }
                           : primaryNav === "flags"
                             ? { label: "Feature Flags", icon: <Flag size={15} weight="regular" /> }
-                            : { label: "Settings", icon: <GearSix size={15} weight="regular" /> };
+                            : primaryNav === "cache"
+                              ? { label: "Cache", icon: <Stack size={15} weight="regular" /> }
+                              : { label: "Settings", icon: <GearSix size={15} weight="regular" /> };
 
   const sectionCrumb =
     primaryNav === "home"
@@ -1613,6 +1625,8 @@ function App() {
                     : searchView === "setup"
                       ? { label: "Setup", icon: <GearSix size={15} weight="regular" /> }
                       : { label: "Overview", icon: <MagnifyingGlass size={15} weight="regular" /> }
+                : primaryNav === "queues"
+                  ? { label: queuesView === "create" ? "New queue" : queuesView === "developer" ? "Developer" : queuesView === "detail" ? selectedQueue : "All queues", icon: <Queue size={15} weight="regular" /> }
                 : primaryNav === "webhooks"
                   ? webhooksView === "create"
                     ? { label: "Create", icon: <Waveform size={15} weight="regular" /> }
@@ -2052,7 +2066,7 @@ function App() {
   const NAV_TO_URL_SLUG: Record<string, string> = {
     home: "home", database: "database", sql: "database", authn: "auth", authz: "authz",
     storage: "storage", edge: "edge", realtime: "realtime", search: "search",
-    webhooks: "webhooks", oauth2: "oauth2", gateway: "gateway", flags: "flags",
+    queues: "queues", webhooks: "webhooks", oauth2: "oauth2", gateway: "gateway", flags: "flags",
     settings: "settings",
   };
 
@@ -2060,7 +2074,7 @@ function App() {
   const URL_SLUG_TO_NAV: Record<string, PrimaryNav> = {
     home: "home", database: "database", auth: "authn", authz: "authz",
     storage: "storage", edge: "edge", realtime: "realtime", search: "search",
-    webhooks: "webhooks", oauth2: "oauth2", gateway: "gateway", flags: "flags",
+    queues: "queues", webhooks: "webhooks", oauth2: "oauth2", gateway: "gateway", flags: "flags",
     settings: "settings",
   };
 
@@ -2097,6 +2111,9 @@ function App() {
         return edgeView !== "developer" ? `/${edgeView}` : "";
       } else if (nav === "search") {
         return searchView !== "overview" ? `/${searchView}` : "";
+      } else if (nav === "queues") {
+        if (queuesView === "detail") return selectedQueue ? `/detail~${selectedQueue}` : "";
+        return queuesView !== "list" ? `/${queuesView}` : "";
       } else if (nav === "webhooks") {
         return webhooksView !== "list" ? `/${webhooksView}` : "";
       } else if (nav === "oauth2") {
@@ -2133,7 +2150,7 @@ function App() {
     return `${prefix}/${navSlug}${sub}`;
   }, [
     primaryNav, homeView, projectDetail, databaseView, authView, authzView,
-    storageView, edgeView, searchView, webhooksView, oauth2View, gatewayView, flagsView,
+    storageView, edgeView, searchView, queuesView, selectedQueue, webhooksView, oauth2View, gatewayView, flagsView,
     settingsView, activeProject, devCurrentTenant, activeOrgId, orgs,
     perfTab, tableInspectorTab, sessionsSubTab, selectedStorageBucket,
   ]);
@@ -2165,6 +2182,9 @@ function App() {
       setEdgeView((mainView || "developer") as EdgeView);
     } else if (nav === "search") {
       setSearchView((mainView || "overview") as SearchView);
+    } else if (nav === "queues") {
+      setQueuesView((mainView || "list") as QueuesView);
+      setSelectedQueue(subTab || "");
     } else if (nav === "webhooks") {
       setWebhooksView((mainView || "list") as WebhooksView);
     } else if (nav === "oauth2") {
@@ -4706,7 +4726,7 @@ function App() {
     presenceJoined, setPresenceJoined, presenceUsers, joinPresenceChannel, leavePresenceChannel,
     lockData, setLockData,
     isLocksLoading, setIsLocksLoading, connectionMethod, setConnectionMethod, themeMode, setThemeMode, editorTheme,
-    apiKeys, setApiKeys, isApiKeysLoading, setIsApiKeysLoading, newKeySecret, setNewKeySecret,
+    apiKeys, setApiKeys, isApiKeysLoading, setIsApiKeysLoading, apiKeyError, newKeySecret, setNewKeySecret,
     apiKeyCopied, setApiKeyCopied, expandedSchemas, setExpandedSchemas, erdPayload, setErdPayload,
     erdError, setErdError, isErdLoading, setIsErdLoading, connectionProfiles, setConnectionProfiles,
     newConnectionUrl, setNewConnectionUrl, fieldHost, setFieldHost, fieldPort, setFieldPort, fieldDatabase,
@@ -4838,6 +4858,7 @@ function App() {
     ftsQuery, setFtsQuery, ftsTable, setFtsTable, ftsColumn, setFtsColumn, ftsConfig, setFtsConfig,
     ftsResults, setFtsResults, isFtsSearching, setIsFtsSearching, showFtsSetupModal, setShowFtsSetupModal,
     ftsSetupTable, setFtsSetupTable, ftsSetupColumns, setFtsSetupColumns, ftsSetupConfig, setFtsSetupConfig,
+    queuesView, setQueuesView, selectedQueue, setSelectedQueue,
     webhooksView, setWebhooksView, webhooksList, setWebhooksList, isWebhooksLoading, setIsWebhooksLoading, webhooksLoaded, setWebhooksLoaded,
     selectedWebhook, setSelectedWebhook, webhookLogs, setWebhookLogs, isWebhookLogsLoading, setIsWebhookLogsLoading,
     newWebhookName, setNewWebhookName, newWebhookTable, setNewWebhookTable, newWebhookUrl, setNewWebhookUrl,
@@ -5690,6 +5711,7 @@ function App() {
               { id: "edge" as PrimaryNav, icon: <Lightning size={18} weight="regular" />, label: "API", moduleKey: "edge" },
               { id: "authz" as PrimaryNav, icon: <ShieldCheck size={18} weight="regular" />, label: "Permissions", moduleKey: "authz" },
               { id: "realtime" as PrimaryNav, icon: <Broadcast size={18} weight="regular" />, label: "Realtime", moduleKey: "realtime" },
+              { id: "queues" as PrimaryNav, icon: <Queue size={18} weight="regular" />, label: "Queues", moduleKey: "queues" },
               { id: "webhooks" as PrimaryNav, icon: <Waveform size={18} weight="regular" />, label: "Webhooks", moduleKey: "webhooks" },
               { id: "search" as PrimaryNav, icon: <MagnifyingGlass size={18} weight="regular" />, label: "Search", moduleKey: "search" },
               { id: "oauth2" as PrimaryNav, icon: <LockKey size={18} weight="regular" />, label: "OAuth2", moduleKey: "oauth2" },
@@ -5704,6 +5726,7 @@ function App() {
                   if (item.id === "authz") setAuthzView("overview");
                   if (item.id === "edge") setEdgeView("developer");
                   if (item.id === "search") setSearchView("overview");
+                  if (item.id === "queues") { setSelectedQueue(""); setQueuesView("list"); }
                   if (item.id === "webhooks") setWebhooksView("list");
                   if (item.id === "oauth2") setOAuth2View("overview");
                   if (item.id === "gateway") setGatewayView("overview");
@@ -6135,6 +6158,7 @@ function App() {
           { id: "nav-realtime", label: "Realtime", group: "Navigation", icon: <Broadcast size={16} weight="regular" />, action: () => { setPrimaryNav("realtime"); } },
           { id: "nav-edge", label: "Edge", group: "Navigation", icon: <Lightning size={16} weight="regular" />, action: () => { setPrimaryNav("edge"); setEdgeView("developer"); } },
           { id: "nav-search", label: "Search", group: "Navigation", icon: <MagnifyingGlass size={16} weight="regular" />, action: () => { setPrimaryNav("search"); setSearchView("overview"); } },
+          { id: "nav-queues", label: "Queues", group: "Navigation", icon: <Queue size={16} weight="regular" />, action: () => { setPrimaryNav("queues"); setSelectedQueue(""); setQueuesView("list"); } },
           { id: "nav-webhooks", label: "Webhooks", group: "Navigation", icon: <Waveform size={16} weight="regular" />, action: () => { setPrimaryNav("webhooks"); setWebhooksView("list"); } },
           { id: "nav-oauth2", label: "OAuth2", group: "Navigation", icon: <LockKey size={16} weight="regular" />, action: () => { setPrimaryNav("oauth2"); setOAuth2View("overview"); } },
           { id: "nav-gateway", label: "API Gateway", group: "Navigation", icon: <Plug size={16} weight="regular" />, action: () => { setPrimaryNav("gateway"); setGatewayView("overview"); } },

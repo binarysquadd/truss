@@ -57,6 +57,45 @@ function NoteLine({ note }: { note: Note }) {
 // ---------------------------------------------------------------------------
 // Helper: ApiKeysTable
 // ---------------------------------------------------------------------------
+const QUEUE_PERMISSIONS = [["send", "Send messages"], ["consume", "Pull and finish messages"], ["manage", "Change queues and see all messages"]] as const;
+
+function NewKeyForm({ createApiKey, error }: { createApiKey: (type: string, label: string, access?: { queues: string[] | null; permissions: string[] }) => Promise<boolean>; error: string }) {
+  const [type, setType] = React.useState("anon");
+  const [label, setLabel] = React.useState("");
+  const [permissions, setPermissions] = React.useState<string[]>(["send"]);
+  const [queues, setQueues] = React.useState("");
+  const names = queues.split(/[\s,]+/).filter(Boolean);
+  const field = "rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none focus:ring-1 focus:ring-accent-400";
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (await createApiKey(type, label || "Untitled", type === "queue" ? { queues: names.length ? names : null, permissions } : undefined)) setLabel("");
+  };
+  return (
+    <form onSubmit={submit} className="space-y-3">
+      <div className="flex gap-2">
+        <select id="new-key-type" aria-label="Key type" value={type} onChange={(e) => setType(e.target.value)} className={field}>
+          <option value="anon">anon</option>
+          <option value="service_role">service_role</option>
+          <option value="queue">queue</option>
+        </select>
+        <input id="new-key-label" aria-label="Label" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Label (e.g. frontend-app)" className={`flex-1 ${field}`} />
+        <button type="submit" disabled={type === "queue" && !permissions.length} className="rounded-lg bg-accent-500 px-3 py-1.5 text-xs font-medium text-slate-950 hover:bg-accent-400 disabled:opacity-50">Generate</button>
+      </div>
+      {type === "queue" && (
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+          {QUEUE_PERMISSIONS.map(([id, text]) => (
+            <label key={id} className="flex items-center gap-1.5 text-sm text-slate-300">
+              <input type="checkbox" checked={permissions.includes(id)} onChange={(e) => setPermissions(e.target.checked ? [...permissions, id] : permissions.filter((p) => p !== id))} className="accent-accent-500" />{text}
+            </label>
+          ))}
+          <input aria-label="Queues" value={queues} onChange={(e) => setQueues(e.target.value)} placeholder="Queue names, or empty for every queue" className={`min-w-64 flex-1 ${field}`} />
+        </div>
+      )}
+      {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+    </form>
+  );
+}
+
 function ApiKeysTable({ apiKeys, revokeApiKey, updateApiKeyRateLimit }: {
   apiKeys: Array<Record<string, any>>;
   revokeApiKey: (id: string) => void;
@@ -109,9 +148,10 @@ function ApiKeysTable({ apiKeys, revokeApiKey, updateApiKeyRateLimit }: {
               <tr key={k.id} className={`border-b border-slate-900 ${k.revoked ? "opacity-40" : "hover:bg-slate-900/40"}`}>
                 <td className="px-4 py-3 font-mono text-slate-300">{k.key_prefix}...</td>
                 <td className="px-4 py-3">
-                  <span className={`rounded px-2 py-0.5 text-[10px] font-medium uppercase ${k.key_type === "service_role" ? "bg-amber-500/15 text-amber-300" : "bg-sky-500/15 text-sky-300"}`}>
+                  <span className={`rounded px-2 py-0.5 text-[10px] font-medium uppercase ${k.key_type === "service_role" ? "bg-amber-500/15 text-amber-300" : k.key_type === "queue" ? "bg-violet-500/10 text-violet-300" : "bg-sky-500/15 text-sky-300"}`}>
                     {k.key_type}
                   </span>
+                  {k.queue_access && <p className="mt-1 max-w-56 break-words text-xs font-medium text-slate-400">{k.queue_access.permissions.join(", ")}: {k.queue_access.queues?.join(", ") ?? "every queue"}</p>}
                 </td>
                 <td className="px-4 py-3 text-slate-200">{k.label}</td>
                 <td className="px-4 py-3">
@@ -829,7 +869,7 @@ export function renderSettingsMain(s: any): React.JSX.Element | null {
     themeMode, setThemeMode,
     auditLogs, loadAuditLogs, isAuditLogsLoading,
     apiKeys, loadApiKeys, isApiKeysLoading, createApiKey, revokeApiKey, updateApiKeyRateLimit,
-    newKeySecret, setNewKeySecret, apiKeyCopied, setApiKeyCopied,
+    newKeySecret, setNewKeySecret, apiKeyCopied, setApiKeyCopied, apiKeyError,
     connectionProfiles, setConnectionProfiles,
   } = s;
 
@@ -892,7 +932,7 @@ export function renderSettingsMain(s: any): React.JSX.Element | null {
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-sm font-medium text-slate-100">API Keys</h2>
-            <p className="mt-0.5 text-[11px] text-slate-500">Keys authenticate client apps against the Truss API. <span className="text-slate-400">anon</span> keys respect RLS, <span className="text-slate-400">service_role</span> keys bypass it.</p>
+            <p className="mt-0.5 text-[11px] text-slate-500">Keys authenticate client apps against the Truss API. <span className="text-slate-400">anon</span> keys respect RLS, <span className="text-slate-400">service_role</span> keys bypass it, <span className="text-slate-400">queue</span> keys work only with the queues you choose.</p>
           </div>
           <button
             onClick={loadApiKeys}
@@ -906,24 +946,7 @@ export function renderSettingsMain(s: any): React.JSX.Element | null {
         {/* Create key form */}
         <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
           <p className="mb-3 text-xs font-medium text-slate-300">Generate New Key</p>
-          <div className="flex gap-2">
-            <select id="new-key-type" className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 focus:outline-none">
-              <option value="anon">anon</option>
-              <option value="service_role">service_role</option>
-            </select>
-            <input id="new-key-label" placeholder="Label (e.g. frontend-app)" className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none" />
-            <button
-              onClick={() => {
-                const typeEl = document.getElementById("new-key-type") as HTMLSelectElement;
-                const labelEl = document.getElementById("new-key-label") as HTMLInputElement;
-                createApiKey(typeEl.value, labelEl.value || "Untitled");
-                labelEl.value = "";
-              }}
-              className="rounded-lg bg-accent-500 px-3 py-1.5 text-xs font-medium text-slate-950 hover:bg-accent-400"
-            >
-              Generate
-            </button>
-          </div>
+          <NewKeyForm createApiKey={createApiKey} error={apiKeyError} />
         </div>
 
         {/* Secret display (shown once after creation) */}
