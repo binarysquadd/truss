@@ -1921,7 +1921,7 @@ func webhookHandler(w http.ResponseWriter, r *http.Request) {
       curl: `# Webhook payload example (what your endpoint receives):
 # POST /hooks/truss
 # Content-Type: application/json
-# X-Webhook-Signature: sha256=abc123...
+# X-Truss-Signature: sha256=abc123...
 #
 # {
 #   "event": "INSERT",
@@ -1962,7 +1962,7 @@ function verifyWebhookSignature(payload, signature, secret) {
 
 // In your webhook handler:
 app.post("/hooks/truss", (req, res) => {
-  const signature = req.headers["x-webhook-signature"]
+  const signature = req.headers["x-truss-signature"]
   if (!verifyWebhookSignature(req.body, signature, "whsec_my_secret")) {
     return res.status(401).json({ error: "Invalid signature" })
   }
@@ -1980,7 +1980,7 @@ def verify_signature(payload: bytes, signature: str, secret: str) -> bool:
 # In your webhook handler:
 @app.route("/hooks/truss", methods=["POST"])
 def webhook():
-    sig = request.headers.get("X-Webhook-Signature", "")
+    sig = request.headers.get("X-Truss-Signature", "")
     if not verify_signature(request.data, sig, "whsec_my_secret"):
         return jsonify({"error": "Invalid signature"}), 401
     # Process verified webhook...`,
@@ -1994,7 +1994,7 @@ def webhook():
 
 func webhookHandler(w http.ResponseWriter, r *http.Request) {
     body, _ := io.ReadAll(r.Body)
-    sig := r.Header.Get("X-Webhook-Signature")
+    sig := r.Header.Get("X-Truss-Signature")
     if !verifySignature(body, sig, "whsec_my_secret") {
         http.Error(w, "Invalid signature", 401)
         return
@@ -2005,7 +2005,7 @@ func webhookHandler(w http.ResponseWriter, r *http.Request) {
 echo -n '{"event":"INSERT","table":"users","record":{"id":1}}' | \\
   openssl dgst -sha256 -hmac "whsec_my_secret"
 
-# Compare with the X-Webhook-Signature header value
+# Compare with the X-Truss-Signature header value
 # The header format is: sha256=<hex_digest>`,
     },
   },

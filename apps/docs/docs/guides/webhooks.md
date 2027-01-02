@@ -70,7 +70,7 @@ is not included: `data` then has `too_large: true` and `key`, the primary key, s
 
 ## HMAC-SHA256 Signature Verification
 
-If you set a `secret` on the webhook, Truss signs each payload with HMAC-SHA256. The signature is sent in the `X-Truss-Signature` header as a hex-encoded string.
+If you set a `secret` on the webhook, Truss signs each payload with HMAC-SHA256. The signature is sent in the `X-Truss-Signature` header as `sha256=` followed by the hex digest.
 
 ### How signing works
 
@@ -88,11 +88,11 @@ If you set a `secret` on the webhook, Truss signs each payload with HMAC-SHA256.
     import express from 'express';
 
     function verifySignature(payload, signature, secret) {
-      const expected = crypto
+      const expected = 'sha256=' + crypto
         .createHmac('sha256', secret)
         .update(payload)
         .digest('hex');
-      return crypto.timingSafeEqual(
+      return signature?.length === expected.length && crypto.timingSafeEqual(
         Buffer.from(signature),
         Buffer.from(expected)
       );
@@ -121,7 +121,7 @@ If you set a `secret` on the webhook, Truss signs each payload with HMAC-SHA256.
     WEBHOOK_SECRET = "whsec_your_signing_secret"
 
     def verify_signature(payload: bytes, signature: str, secret: str) -> bool:
-        expected = hmac.new(
+        expected = "sha256=" + hmac.new(
             secret.encode(),
             payload,
             hashlib.sha256
@@ -156,7 +156,7 @@ If you set a `secret` on the webhook, Truss signs each payload with HMAC-SHA256.
     func verifySignature(payload []byte, signature, secret string) bool {
     	mac := hmac.New(sha256.New, []byte(secret))
     	mac.Write(payload)
-    	expected := hex.EncodeToString(mac.Sum(nil))
+    	expected := "sha256=" + hex.EncodeToString(mac.Sum(nil))
     	return hmac.Equal([]byte(signature), []byte(expected))
     }
 
@@ -325,11 +325,11 @@ curl http://localhost:3000/v1/webhooks/{id} \
 
     // Verify HMAC-SHA256 signature from Truss webhook delivery
     function verifyWebhookSignature(payload, signature, secret) {
-      const expected = crypto
+      const expected = 'sha256=' + crypto
         .createHmac("sha256", secret)
         .update(payload)
         .digest("hex");
-      return crypto.timingSafeEqual(
+      return signature?.length === expected.length && crypto.timingSafeEqual(
         Buffer.from(signature),
         Buffer.from(expected)
       );
@@ -355,7 +355,7 @@ curl http://localhost:3000/v1/webhooks/{id} \
 
     def verify_webhook_signature(payload: bytes, signature: str, secret: str) -> bool:
         """Verify HMAC-SHA256 signature from Truss webhook delivery."""
-        expected = hmac.new(
+        expected = "sha256=" + hmac.new(
             secret.encode(),
             payload,
             hashlib.sha256
@@ -393,7 +393,7 @@ curl http://localhost:3000/v1/webhooks/{id} \
     func verifySignature(payload []byte, signature, secret string) bool {
     	mac := hmac.New(sha256.New, []byte(secret))
     	mac.Write(payload)
-    	expected := hex.EncodeToString(mac.Sum(nil))
+    	expected := "sha256=" + hex.EncodeToString(mac.Sum(nil))
     	return hmac.Equal([]byte(signature), []byte(expected))
     }
 
