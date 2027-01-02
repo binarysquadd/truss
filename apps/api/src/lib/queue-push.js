@@ -56,6 +56,9 @@ function tickSoon() {
     });
 }
 
+// The sort order makes Postgres use an index. Without it, a large backlog in any queue made every check read all messages.
+export const due = (state) => `coalesce((select j.start_after <= now() from ${E}.job j where j.name = q.name and j.state = '${state}' and not j.blocked order by j.start_after limit 1), false)`;
+
 async function tick() {
   let busy = false;
   for (const engine of await runningEngines()) {
@@ -64,7 +67,7 @@ async function tick() {
       const { rows } = await queuePool(engine.dbName).query(
         `select q.name, q.push, q.push_failures, q.push_failing_since,
            q.push_disabled_reason is null and e.paused_on is null and coalesce(q.push_resume_at <= now(), true)
-             and exists (select 1 from ${E}.job j where j.name = q.name and j.state < 'active' and j.start_after <= now()) as ready
+             and (${due("created")} or ${due("retry")}) as ready
          from ${Q}.queues q join ${E}.queue e on e.name = q.name where q.push is not null`
       );
       busy ||= rows.length > 0;

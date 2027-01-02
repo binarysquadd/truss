@@ -208,3 +208,18 @@ test("Retry-After as seconds, as a date, and as nonsense", async () => {
   const at = Date.parse("2027-01-01T00:00:00Z");
   assert.deepEqual(["30", "999999999", "Fri, 01 Jan 2027 00:01:00 GMT", "soon", "0", undefined].map((v) => retryAfterSeconds(v, at)), [30, 86_400, 60, null, null, null]);
 });
+
+test("the regular checks stay quick with a large backlog", opts, async () => {
+  const pool = (await import("../../src/lib/state.js")).getPool();
+  const { createQueue } = await import("../../src/lib/queues.js");
+  const { due } = await import("../../src/lib/queue-push.js");
+  const { EXPIRED_SQL } = await import("../../src/lib/queue-engine.js");
+  await createQueue(null, { name: "backlog" });
+  await pool.query(`select count(*) from truss_queue.send_batch('backlog', (select jsonb_agg(jsonb_build_object('body', n)) from generate_series(1, 30000) n))`);
+  await pool.query(`analyze`);
+  const expired = EXPIRED_SQL.replaceAll("$1", "'backlog'").replaceAll("$2", "86400");
+  for (const sql of [`select ${due("created")} or ${due("retry")} from truss_queue.queues q`, expired]) {
+    const plan = (await pool.query(`explain ${sql}`)).rows.map((r) => r["QUERY PLAN"]).join("\n");
+    assert.doesNotMatch(plan, /Seq Scan on job/, plan);
+  }
+});

@@ -219,7 +219,7 @@ export async function sweep(engine) {
     await expireWaiting(engine, q);
     await engine.pool.query(
       `delete from ${E}.job where name = $1 and id in (
-         select id from ${E}.job where name = $1 and state = 'completed' and completed_on < now() - $2 * interval '1s' limit ${SWEEP_BATCH})`,
+         select id from ${E}.job where name = $1 and state = 'completed' and completed_on < now() - $2 * interval '1s' order by completed_on limit ${SWEEP_BATCH})`,
       [q.name, q.done_retention_seconds]
     );
   }
@@ -228,9 +228,13 @@ export async function sweep(engine) {
   await engine.pool.query(`delete from ${Q}.attempts where created_at < now() - interval '30 days'`);
 }
 
+// One index lookup for each kind of waiting message, so a large backlog costs nothing.
+export const EXPIRED_SQL = ["state = 'created' and not blocked", "state = 'created' and blocked", "state = 'retry' and not blocked", "state = 'retry' and blocked"]
+  .map((kind) => `(select id, created_on from ${E}.job where name = $1 and ${kind} and start_after < now() - $2 * interval '1s' order by start_after limit ${SWEEP_BATCH})`).join(" union all ");
+
 async function expireWaiting(engine, q) {
   const { rows } = await engine.pool.query(
-    `select id from ${E}.job where name = $1 and state < 'active' and start_after < now() - $2 * interval '1s' order by created_on, id limit ${SWEEP_BATCH}`,
+    `select id from (${EXPIRED_SQL}) j order by created_on, id limit ${SWEEP_BATCH}`,
     [q.name, q.message_ttl_seconds]
   );
   if (!rows.length) return;

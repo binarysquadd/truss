@@ -103,6 +103,24 @@ test("idempotency keys", opts, async () => {
   assert.deepEqual(mixed.map((m) => m.error?.code ?? m.duplicate), [false, true, "idempotency_conflict", true]);
 });
 
+test("the same message from two callers at the same moment is a duplicate, not a conflict", opts, async () => {
+  await q.createQueue(null, { name: "race" });
+  const a = await pool.connect(), b = await pool.connect();
+  const sql = `select duplicate, conflict from truss_queue.send_batch('race', $1)`;
+  const message = (body) => [JSON.stringify([{ body, idempotency_key: "same" }])];
+  try {
+    for (const [body, want] of [[1, { duplicate: true, conflict: false }], [2, { duplicate: true, conflict: true }]]) {
+      await pool.query(`delete from ${E}.job where name = 'race'`);
+      await a.query("begin");
+      assert.deepEqual((await a.query(sql, message(1))).rows, [{ duplicate: false, conflict: false }]);
+      const second = b.query(sql, message(body)); // waits for the first caller
+      await new Promise((r) => setTimeout(r, 200));
+      await a.query("commit");
+      assert.deepEqual((await second).rows, [want]);
+    }
+  } finally { a.release(); b.release(); }
+});
+
 test("an old worker cannot finish a message that was deleted and sent again", opts, async () => {
   await q.createQueue(null, { name: "again" });
   const message = { body: 1, idempotency_key: "k" };

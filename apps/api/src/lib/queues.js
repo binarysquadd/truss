@@ -208,8 +208,8 @@ const _waiting = new Map(); // queue -> Set of functions that wake a long poll
 const waitKey = (dbName, queue) => `${dbKey(dbName)}/${queue}`;
 let _onSent = () => {};
 export const onSent = (fn) => { _onSent = fn; };
-export function wake(dbName, queue) {
-  _onSent();
+export function wake(dbName, queue, push = true) {
+  if (push) _onSent();
   for (const run of _waiting.get(waitKey(dbName, queue)) ?? []) run();
 }
 
@@ -220,9 +220,9 @@ export async function sendMessages(dbName, queue, input) {
   if (hasNul(text)) throw new QueueError(400, "invalid_message", "Messages cannot contain the character U+0000.");
   const big = messages.findIndex((m) => Buffer.byteLength(JSON.stringify(m.body)) > MAX_MESSAGE_BYTES);
   if (big >= 0) throw new QueueError(413, "message_too_large", `messages.${big}: a body can have at most ${MAX_MESSAGE_BYTES} bytes.`);
-  await needQueue(dbName, queue);
+  const { queue: q } = await needQueue(dbName, queue);
   const { rows } = await retryDeadlock(() => queuePool(dbName).query(`select * from ${Q}.send_batch($1, $2::jsonb)`, [queue, text])).catch((err) => { throw fromSql(err); });
-  wake(dbName, queue);
+  wake(dbName, queue, Boolean(q.push));
   return {
     messages: rows.map((r) => (r.conflict
       ? { id: r.id, status: "error", error: { code: "idempotency_conflict", message: "This idempotency_key was already used with another body." } }

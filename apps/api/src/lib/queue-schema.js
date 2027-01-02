@@ -64,6 +64,7 @@ export const INSTALL_SQL = `
     q ${Q}.queues%rowtype;
     e ${E}.queue%rowtype;
     rows jsonb;
+    stored uuid[];
   begin
     select * into q from ${Q}.queues t where t.name = queue for key share;
     if not found then raise exception 'queue_not_found: There is no queue called "%".', queue using errcode = 'TQ404'; end if;
@@ -94,12 +95,11 @@ export const INSTALL_SQL = `
       raise exception 'invalid_message: delay_seconds is 0 to 1209600 and priority is -100 to 100.' using errcode = 'TQ400';
     end if;
 
-    return query
     with input as (
       select (m->>'n')::integer as n, (m->>'id')::uuid as mid, jsonb_build_object('body', m->'body') as payload,
         coalesce((m->>'priority')::integer, 0) as prio, coalesce((m->>'delay_seconds')::integer, 0) as delay, m->>'ordering_key' as okey
       from jsonb_array_elements(rows) m
-    ), inserted as (
+    ), added as (
       insert into ${E}.job (id, name, data, priority, start_after, created_on, singleton_key, expire_seconds, deletion_seconds, keep_until,
         retry_limit, retry_delay, retry_backoff, retry_delay_max, policy, dead_letter, heartbeat_seconds)
       select i.mid, queue, i.payload, i.prio, ${E}.job_now() + i.delay * interval '1s',
@@ -108,13 +108,17 @@ export const INSTALL_SQL = `
         e.retry_limit, e.retry_delay, e.retry_backoff, e.retry_delay_max, e.policy, e.dead_letter, e.heartbeat_seconds
       from input i order by i.okey, i.mid
       on conflict do nothing returning job.id
+    ) select coalesce(array_agg(a.id), '{}') into stored from added a;
+
+    -- A statement of its own, so it also sees a message that another call stored while the insert waited for it.
+    return query
+    with input as (
+      select (m->>'n')::integer as n, (m->>'id')::uuid as mid, jsonb_build_object('body', m->'body') as payload from jsonb_array_elements(rows) m
     ), firsts as (
-      select distinct on (i.mid) i.mid, i.n, i.payload from input i order by i.mid, i.n
+      select distinct on (i.mid) i.mid, i.n from input i order by i.mid, i.n
     )
-    select i.n, i.mid, not (f.n = i.n and s.id is not null),
-      coalesce(case when s.id is not null then f.payload else j.data end is distinct from i.payload, false)
+    select i.n, i.mid, not (f.n = i.n and i.mid = any(stored)), coalesce(j.data is distinct from i.payload, false)
     from input i join firsts f on f.mid = i.mid
-    left join inserted s on s.id = i.mid
     left join ${E}.job j on j.name = queue and j.id = i.mid
     order by i.n;
   end $$;
