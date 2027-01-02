@@ -200,6 +200,13 @@ async function seed() {
     });
   } else s.member = null;
   await must("webhook", async () => { s.webhook = (await admin.good("POST", "/api/webhooks", { name: "e2e", table_name: "notes", url: HOOK_URL, events: ["INSERT"] })).webhook.id; });
+  await must("queue with waiting messages", async () => {
+    s.queue = `kept-${run}`;
+    const made = await key(s.service).call("POST", "/v1/queues", { name: s.queue });
+    if (made.status === 404) { s.queue = null; return "this version has no queues"; }
+    assert.equal(made.status, 201, JSON.stringify(made.data));
+    await key(s.service).good("POST", `/v1/queues/${s.queue}/messages`, { messages: Array.from({ length: 50 }, (_, n) => ({ body: { n } })) });
+  });
   await must("realtime is on for a table", () => admin.good("POST", "/api/realtime/subscribe", { schema: "public", table: "notes" }));
   await must("feature flag", async () => {
     s.flag = `flag-${run}`;
@@ -306,6 +313,62 @@ async function check() {
     await until("a delivery attempt", async () => (await mine()).length, 45);
     await sleep(3000);
     assert.equal((await mine()).length, 1);
+  });
+  const q = (k, queue) => (action, body = {}) => key(k).good("POST", `/v1/queues/${queue}/${action}`, body);
+  if (s.queue) {
+    await step("queue: every waiting message is kept", async () => {
+      const post = q(s.service, s.queue), got = new Set();
+      while (got.size < 50) {
+        const { messages } = await post("pull", { max_messages: 100, wait_seconds: 3 });
+        assert.ok(messages.length, `only ${got.size} of 50 are left`);
+        for (const m of messages) got.add(m.body.n);
+        await post("ack", { acks: messages.map((m) => ({ lease_id: m.lease_id })) });
+      }
+      await post("messages", { messages: Array.from({ length: 50 }, (_, n) => ({ body: { n } })) }); // for the next check
+    });
+  }
+  await step("queue: send, retry, give up, send again, finish", async () => {
+    const name = `jobs-${mark}`, post = q(s.service, name);
+    await key(s.service).good("POST", "/v1/queues", { name, max_attempts: 2, retry_delay_seconds: 1 });
+    const { messages: [{ id }] } = await post("messages", { messages: [{ body: { mark }, idempotency_key: "once" }] });
+    assert.equal((await post("messages", { messages: [{ body: { mark }, idempotency_key: "once" }] })).messages[0].id, id);
+    const fail = async () => { const [m] = (await post("pull", { wait_seconds: 15 })).messages; await post("ack", { retries: [{ lease_id: m.lease_id, error: "not yet" }] }); return m.attempt; };
+    assert.deepEqual([await fail(), await fail()], [1, 2]);
+    const look = async () => (await admin.good("GET", `/api/queues/${name}/messages/${id}`)).message;
+    assert.equal((await look()).state, "dead");
+    assert.equal((await post("redrive")).resent, 1);
+    const [m] = (await post("pull", { wait_seconds: 15 })).messages;
+    await post("ack", { acks: [{ lease_id: m.lease_id }] });
+    const end = await look();
+    assert.deepEqual([end.state, end.history.length], ["done", 2]);
+  });
+  await step("queue: SQL sends with the data, or not at all", async () => {
+    const name = `sql-${mark}`, post = q(s.service, name);
+    await key(s.service).good("POST", "/v1/queues", { name });
+    const send = (body) => ({ sql: `select truss_queue.send('${name}', $1::jsonb)`, params: [JSON.stringify(body)] });
+    await key(s.service).good("POST", "/v1/sql/transaction", { statements: [send("kept")] });
+    assert.ok((await key(s.service).call("POST", "/v1/sql/transaction", { statements: [send("gone"), { sql: "select 1/0" }] })).status >= 400);
+    assert.deepEqual((await post("pull", { max_messages: 10, wait_seconds: 5 })).messages.map((m) => m.body), ["kept"]);
+  });
+  await step("queue: a queue key does only what it was made for", async () => {
+    const name = `scoped-${mark}`;
+    await key(s.service).good("POST", "/v1/queues", { name });
+    const made = await admin.good("POST", "/api/keys", { keyType: "queue", label: "e2e", permissions: ["send"], queues: [name] });
+    await q(made.secret, name)("messages", { messages: [{ body: 1 }] });
+    const refused = [["POST", `/v1/queues/${name}/pull`, {}], ["GET", "/v1/db/notes"], ["POST", "/v1/sql", { sql: "select 1" }], ["GET", "/v1/keys"]];
+    for (const [method, path, body] of refused) assert.equal((await key(made.secret).call(method, path, body)).status, 403, path);
+    assert.equal((await key(s.anon).call("GET", "/v1/queues")).status, 403);
+    if (s.memberKey) assert.ok(!JSON.stringify((await key(s.memberKey).good("GET", "/v1/queues"))).includes(name), "another workspace sees this queue");
+    await admin.good("DELETE", `/api/keys/${made.key.id}`);
+  });
+  await step("queue: a URL that does not answer is tried, and private addresses are refused", async () => {
+    const name = `url-${mark}`;
+    await key(s.service).good("POST", "/v1/queues", { name });
+    assert.equal((await admin.call("PUT", `/api/queues/${name}/push`, { url: "http://truss-api:8787/" })).status, 400);
+    assert.match((await admin.good("PUT", `/api/queues/${name}/push`, { url: HOOK_URL, timeout_seconds: 2 })).signing_secret, /^whsec_/);
+    const { messages: [{ id }] } = await q(s.service, name)("messages", { messages: [{ body: 1 }] });
+    await until("a delivery attempt", async () => (await admin.good("GET", `/api/queues/${name}/messages/${id}`)).message.history.length, 45);
+    await admin.good("DELETE", `/api/queues/${name}`);
   });
   await step("feature flag is kept and evaluates", async () => {
     const { flag } = await admin.good("GET", `/api/flags/${s.flag}`);
@@ -502,6 +565,29 @@ async function replicas() {
     await sleep(12_000); // a second server would need the same time to give up on the address
     assert.equal((await logs()).length, 1);
     await admin.good("DELETE", `/api/webhooks/${webhook.id}`);
+  });
+  await step("a queue made through one works on both, in order, with each message handled once", async () => {
+    const name = `both-${run}`, post = (base, action, body = {}) => key(s.service).good("POST", `${base}/v1/queues/${name}/${action}`, body);
+    await key(s.service).good("POST", "/v1/queues", { name, type: "ordered" });
+    const waiting = post(two, "pull", { wait_seconds: 15 });
+    await sleep(500);
+    await post(BASE, "messages", { messages: [{ body: "first", ordering_key: "x" }] });
+    const from = Date.now(), { messages: [first] } = await waiting;
+    assert.equal(first.body, "first");
+    const waited = Date.now() - from;
+    await post(BASE, "ack", { acks: [{ lease_id: first.lease_id }] });
+    await post(two, "messages", { messages: Array.from({ length: 60 }, (_, n) => ({ body: n, ordering_key: `k${n % 6}` })) });
+    const seen = [];
+    await Promise.all([BASE, two, BASE, two].map(async (base) => {
+      while (seen.length < 60) {
+        const { messages } = await post(base, "pull", { max_messages: 5, wait_seconds: 2 });
+        for (const m of messages) { seen.push(m.body); await post(base, "ack", { acks: [{ lease_id: m.lease_id }] }); }
+      }
+    }));
+    assert.equal(new Set(seen).size, 60);
+    assert.equal(seen.length, 60);
+    for (let k = 0; k < 6; k++) { const mine = seen.filter((n) => n % 6 === k); assert.deepEqual(mine, [...mine].sort((a, b) => a - b)); }
+    return `a waiting worker on the other server got it after ${waited}ms`;
   });
   await step("a key removed through one stops working on the other", async () => {
     const made = await admin.good("POST", "/api/keys", { keyType: "service_role", label: "replicas" });
