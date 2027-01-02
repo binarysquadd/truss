@@ -206,9 +206,13 @@ function scheduleSweep(engine) {
   engine.timer.unref();
 }
 
+// How long the oldest message that can run has waited. The engine itself counts this only with its history turned on.
+const waited = (state) => `(select j.start_after from ${E}.job j where j.name = q.name and j.state = '${state}' and not j.blocked order by j.start_after limit 1)`;
+export const OLDEST_SQL = `greatest(0, coalesce(extract(epoch from now() - least(${waited("created")}, ${waited("retry")})), 0))::int`;
+
 const STATS_SQL = `
   select q.name, e.ready_count as waiting, e.deferred_count as scheduled, e.active_count as in_progress, e.failed_count as dead,
-    case when e.paused_on is null then coalesce(e.ready_oldest_seconds, 0) else 0 end as oldest, q.expired_total::float8 as expired,
+    case when e.paused_on is null then ${OLDEST_SQL} else 0 end as oldest, q.expired_total::float8 as expired,
     case when q.push is null then null when q.push_disabled_reason is not null then 2 when q.push_resume_at > now() then 1 else 0 end as push
   from ${Q}.queues q join ${E}.queue e on e.name = q.name`;
 

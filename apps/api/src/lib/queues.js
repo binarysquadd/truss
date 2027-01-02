@@ -4,7 +4,7 @@ import { z } from "zod";
 import { assertReceiverUrl } from "./ssrf.js";
 import { encryptValue } from "../routes/connections.js";
 import { ENGINE_SCHEMA as E, QUEUE_SCHEMA as Q, MAX_MESSAGE_BYTES } from "./queue-schema.js";
-import { dbKey, engineFor, ensureEngine, inTransaction, queuePool, wrap } from "./queue-engine.js";
+import { OLDEST_SQL, dbKey, engineFor, ensureEngine, inTransaction, queuePool, wrap } from "./queue-engine.js";
 
 const DAY = 86_400;
 const MAX_CALL_BYTES = 256 * 1024;
@@ -100,8 +100,7 @@ const engineOptions = (s, kind) => ({
 
 const LIST_SQL = `
   select q.*, e.retry_limit + 1 as max_attempts, e.retry_delay, e.retry_delay_max, e.expire_seconds, e.heartbeat_seconds, e.deletion_seconds, e.paused_on,
-    e.ready_count, e.deferred_count, e.blocked_count, e.queued_count, e.active_count, e.failed_count, e.ready_oldest_seconds, e.monitor_on,
-    e.completed_delta, e.failed_delta, e.created_delta, e.delta_seconds
+    e.ready_count, e.deferred_count, e.blocked_count, e.queued_count, e.active_count, e.failed_count, ${OLDEST_SQL} as oldest_seconds, e.monitor_on
   from ${Q}.queues q join ${E}.queue e on e.name = q.name`;
 
 const publicPush = (push, q) => push && {
@@ -121,7 +120,7 @@ const view = (q) => ({
   push: publicPush(q.push, q) || null,
   counts: {
     waiting: q.ready_count, scheduled: q.deferred_count, in_progress: q.active_count, dead: q.failed_count,
-    oldest_waiting_seconds: q.ready_oldest_seconds ?? 0, expired_total: Number(q.expired_total), counted_at: q.monitor_on,
+    oldest_waiting_seconds: q.oldest_seconds, expired_total: Number(q.expired_total), counted_at: q.monitor_on,
   },
 });
 

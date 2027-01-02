@@ -281,3 +281,19 @@ test("a restored database holds its messages until the owner decides", opts, asy
   assert.equal((await pull("restored"))[0].body, 1);
   assert.equal((await q.listQueues(null)).on_hold, false);
 });
+
+test("the oldest wait is counted for the console and the alert", opts, async () => {
+  const { sweep, runningEngines } = await import("../../src/lib/queue-engine.js");
+  await q.createQueue(null, { name: "slow-worker" });
+  const oldest = async () => (await q.listQueues(null)).queues.find((x) => x.name === "slow-worker").counts.oldest_waiting_seconds;
+  assert.equal(await oldest(), 0);
+  await send("slow-worker", { body: 1 }, { body: 2 }, { body: 3, delay_seconds: 600 });
+  await pool.query(`update ${E}.job set start_after = now() - interval '20 minutes' where name = 'slow-worker' and data->>'body' = '1'`);
+  assert.ok(Math.abs(await oldest() - 1200) < 5);
+  const [engine] = await runningEngines();
+  await sweep(engine);
+  assert.ok(Math.abs(engine.stats.find((x) => x.name === "slow-worker").oldest - 1200) < 5);
+  await q.updateQueue(null, "slow-worker", { delivery_paused: true });
+  await sweep(engine);
+  assert.equal(engine.stats.find((x) => x.name === "slow-worker").oldest, 0); // a pause is a choice, not a problem
+});
