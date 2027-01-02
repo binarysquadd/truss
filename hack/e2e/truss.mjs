@@ -30,6 +30,7 @@ const MCP = env.MCP ?? `${BASE}/mcp`;
 const SERVICES = (env.SERVICES || "storage,oauth,cache,gateway").split(",");
 const has = (service) => SERVICES.includes(service);
 const PASSWORD = "Upgrade-check-9471-pass";
+const ANSWERING_URL = "http://example.com/hook"; // refuses every POST at once. A silent address would slow the webhook down
 const HOOK_URL = "http://example.com:81/hook"; // public, as Truss requires, but nothing answers on this port
 
 if (env.RESOLVE) {
@@ -199,7 +200,7 @@ async function seed() {
       s.memberCookies = m.cookies;
     });
   } else s.member = null;
-  await must("webhook", async () => { s.webhook = (await admin.good("POST", "/api/webhooks", { name: "e2e", table_name: "notes", url: HOOK_URL, events: ["INSERT"] })).webhook.id; });
+  await must("webhook", async () => { s.webhook = (await admin.good("POST", "/api/webhooks", { name: "e2e", table_name: "notes", url: ANSWERING_URL, events: ["INSERT"] })).webhook.id; });
   await must("queue with waiting messages", async () => {
     s.queue = `kept-${run}`;
     const made = await key(s.service).call("POST", "/v1/queues", { name: s.queue });
