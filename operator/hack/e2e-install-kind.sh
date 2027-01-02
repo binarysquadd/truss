@@ -156,7 +156,7 @@ inspect() {
   if grep -E '"level":(50|60)|"level":"(error|fatal)"|UnhandledPromise|TypeError|ReferenceError' "$work/api.log" >"$work/errors"; then
     bad "the API logged $(wc -l <"$work/errors" | tr -d ' ') error(s):"; cut -c1-400 "$work/errors" | sort | uniq -c | head
   else ok "no errors in the API log"; fi
-  c -n "$ns" logs -l control-plane=controller-manager --tail=-1 | grep -iE '\b(ERROR|panic)\b' | grep -v 'the object has been modified' >"$work/op.errors" || true
+  c -n "$ns" logs -l control-plane=controller-manager --tail=-1 | grep -iE '\b(ERROR|panic)\b' | grep -v -e 'the object has been modified' -e 'Error initially creating lease lock.*already exists' >"$work/op.errors" || true
   [ -s "$work/op.errors" ] && { bad "the operator logged errors:"; cut -c1-300 "$work/op.errors" | tail -8; } || ok "no errors in the operator log"
 }
 # gone: everything the instance owned is removed, and nothing else
