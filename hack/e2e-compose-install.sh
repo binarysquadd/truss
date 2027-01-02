@@ -116,6 +116,15 @@ case " $PARTS " in *" fresh "* | *" second "*)
   drive "$a" "$port" check SIGNUP=closed AGENTS=on
   inspect "$a"
   if [ "$(uname)" = Linux ]; then
+    say "the API comes back at another address"
+    address() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(dc "$a" ps -aq truss-api)"; }
+    before="$(address)" net="$(docker inspect -f '{{range $n, $_ := .NetworkSettings.Networks}}{{$n}}{{end}}' "$(dc "$a" ps -q truss-api)")"
+    dc "$a" stop truss-api >/dev/null 2>&1
+    holders=(); for _ in 1 2 3; do holders+=("$(docker run -d --rm --network "$net" --entrypoint sleep "ghcr.io/binarysquadd/truss-api:$TAG" 300)"); done
+    dc "$a" start truss-api >/dev/null 2>&1; after="$(address)"
+    [ "$before" != "$after" ] || bad "the address did not change, so this check shows nothing"
+    curl -fsS --retry 20 --retry-delay 2 --retry-all-errors -o /dev/null "http://127.0.0.1:$port/api/health" 2>/dev/null && ok "the console finds it again ($before, now $after)" || bad "the console still uses the old address ($before, now $after)"
+    docker rm -f "${holders[@]}" >/dev/null
     say "HTTPS on a domain, with a certificate from Caddy's own authority"
     (cd "$work/$a" && export TRUSS_WAIT_HTTPS=2 && ./truss domain app.localhost && ./truss gateway api.localhost) >"$work/domain.log" 2>&1 || true
     get() { curl -skS --retry 10 --retry-delay 2 --retry-all-errors --resolve "$1:443:127.0.0.1" -o /dev/null -w '%{http_code}' "https://$1$2" || true; }

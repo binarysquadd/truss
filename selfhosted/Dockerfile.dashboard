@@ -33,8 +33,9 @@ COPY --from=build /app/apps/dashboard/dist /usr/share/nginx/html
 # The nginx:alpine entrypoint envsubst's /etc/nginx/templates/*.template into
 # /etc/nginx/conf.d/. TRUSS_API_UPSTREAM defaults to the compose service name;
 # the operator overrides it with the real <ti>-api:8787 at runtime. The FILTER
-# limits substitution to our var so nginx's own $host/$uri/etc. are left intact.
+# limits substitution to our vars so nginx's own $host/$uri/etc. are left intact.
 ENV TRUSS_API_UPSTREAM=truss-api:8787
-ENV NGINX_ENVSUBST_FILTER=TRUSS_API_UPSTREAM
+ENV NGINX_ENVSUBST_FILTER=^TRUSS_API_
+COPY --chmod=755 selfhosted/16-truss-api.envsh /docker-entrypoint.d/
 COPY selfhosted/nginx.conf /etc/nginx/templates/default.conf.template
 EXPOSE 8080

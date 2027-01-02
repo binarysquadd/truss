@@ -191,6 +191,8 @@ curl -X POST http://localhost:3000/api/realtime/clear-log
 
 The event log is in-memory only and resets when the API server restarts.
 
+Changes made while the API or its database connection is restarting are not sent afterwards. After a reconnect, read the table again to catch up.
+
 ### Dashboard
 
 The **Realtime** panel in the dashboard shows a live-updating event log. Events appear in real time as they occur, with color-coded operation badges (green for INSERT, yellow for UPDATE, red for DELETE).

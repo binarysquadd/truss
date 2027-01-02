@@ -351,6 +351,8 @@ export async function dropWebhookTrigger({ id: webhookId, table_schema: tableSch
 // ─── Listeners: one connection per database that has subscriptions ───
 
 const HEARTBEAT_MS = 15_000;
+// Changes made while the connection is down are not delivered later, so the first retry comes soon.
+const FIRST_RETRY_MS = 500;
 const _listeners = new Map(); // Map<dbName or "", { client, channels: Set, delay, timer, connecting }>
 
 /** Channels a client of this tenant may know about. */
@@ -365,7 +367,7 @@ export function realtimeConnected() {
 /** Start receiving a channel from one database. A null dbName means the main one. */
 export async function listenOn(dbName, channel) {
   const key = dbName || "";
-  if (!_listeners.has(key)) _listeners.set(key, { client: null, channels: new Set(), delay: 3000, timer: null, connecting: null });
+  if (!_listeners.has(key)) _listeners.set(key, { client: null, channels: new Set(), delay: FIRST_RETRY_MS, timer: null, connecting: null });
   const listener = _listeners.get(key);
   listener.channels.add(channel);
   realtimeChannels.add(channel);
@@ -410,7 +412,7 @@ async function openListener(key, listener) {
     throw err;
   }
   listener.client = client;
-  listener.delay = 3000;
+  listener.delay = FIRST_RETRY_MS;
   heartbeat = setInterval(() => {
     client.query("SELECT pg_is_in_recovery() AS replica").then(({ rows }) => { if (rows[0].replica) lost(new Error("server is now a replica")); }, lost);
   }, HEARTBEAT_MS);

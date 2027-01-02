@@ -34,6 +34,8 @@ test.describe.serial("Organization Management", () => {
 
   test("List members", async ({ page }) => {
     await loadDashboard(page);
+    // On a new install only the sample users belong to an organization.
+    await page.context().addCookies([{ name: "truss_dev_tenant", value: "dev-alice", url: page.url() }]);
 
     const { orgs } = (await apiCall(page, "GET", "/api/orgs")).body as { orgs: { id: string }[] };
     expect(orgs.length).toBeGreaterThan(0);

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Docker can give the API a new address when it replaces or restarts the container, so nginx looks the name up
+# again every few seconds there. A Kubernetes Service keeps its address, and nginx cannot look up short names there.
+export TRUSS_API_TARGET="$TRUSS_API_UPSTREAM" TRUSS_API_RESOLVER=""
+if grep -q '^nameserver 127\.0\.0\.11' /etc/resolv.conf; then
+  export TRUSS_API_TARGET='$truss_api' TRUSS_API_RESOLVER="resolver 127.0.0.11 valid=5s; set \$truss_api $TRUSS_API_UPSTREAM;"
+fi

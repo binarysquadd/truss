@@ -291,6 +291,7 @@ async function check() {
     });
   }
   await step("realtime: a session and a service key receive a new row", async () => {
+    await until("the connection for live updates", async () => (await admin.good("GET", "/api/realtime/status")).connected);
     const [a, b] = [await live({ cookies: admin.cookies }), await live({ apikey: s.service })];
     b.send({ type: "subscribe", table: "notes", events: ["INSERT"] });
     if (env.REALTIME !== "0.5.0") await until("the subscription", () => b.seen.some((m) => m.type === "subscribed"));
