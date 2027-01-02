@@ -28,7 +28,7 @@ npm workspaces monorepo. Each app is independently deployable:
 ```
 apps/
   dashboard/   — @truss/dashboard (React + Vite, port 5173) — the console UI
-  docs/        — @truss/docs (Astro Starlight, port 5175) — documentation
+  docs/        — @truss/docs (Zensical, port 5175) — documentation. Pages are in `apps/docs/docs/`; write `{{ truss_version }}` and `{{ contact_email }}`, never the values. `npm run check -w @truss/docs` tests the site
   api/         — @truss/api (Express + Node.js, port 8787) — the backend (Docker)
 ```
 
@@ -226,14 +226,12 @@ Run `npm audit` before every release. Fix all high/critical before shipping. Acc
 | Package | Via | Severity | Why unfixable | Action |
 |---------|-----|----------|---------------|--------|
 | `dompurify` | `monaco-editor` | High | `monaco-editor` pins an exact version; npm `overrides` in the workspace root cannot replace it. Truss's own `dompurify` is current. | Wait for `monaco-editor` to pin 3.4.19 or later |
-| `css-select`, `domutils` | `astro` → `svgo` | High | Denial of service through hostile SVG. It only runs while building the docs, on our own files. | Wait for `svgo` to move to `css-select` 7 |
 
 ### Packages to keep updated (were vulnerable, now fixed)
 
 - `nodemailer` — now on 11.x. Upgrades from 6.x resolved DoS, SMTP injection, domain confusion and file-access bypass CVEs. Our `createTransport`/`sendMail` API usage is unchanged between versions.
-- `cookie` in `apps/docs` — a direct dependency only so Astro's build finds v2; Express keeps its own 0.7.
 - `vite` — path traversal and file read CVEs; always keep on latest minor
-- `astro` / `@astrojs/starlight` — upgraded from astro 5→6, starlight 0.33→0.39 (May 2026). Required adding `docsLoader()` in `src/content.config.ts` for the new Content Layer API. Also keep on latest minor within current major.
+- `zensical` — pinned with its Python dependencies in `apps/docs/requirements.txt`. `apps/docs/overrides/` is written for that version, so check it after an update.
 - `dompurify` (direct usage) — multiple XSS/prototype pollution CVEs; always keep on latest
 - `path-to-regexp` — ReDoS via sequential optional groups; used by Express 5 internally
 - `picomatch` — ReDoS via extglob quantifiers; used by vite/rollup file watching

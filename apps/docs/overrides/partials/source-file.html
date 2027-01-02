@@ -1,0 +1,7 @@
+{% if page.meta and page.meta.markdown %}
+  <p class="truss-page-info">
+    {% if page.meta.updated %}Last updated <time datetime="{{ page.meta.updated }}">{{ page.meta.updated }}</time>. {% endif %}
+    {% if page.edit_url %}<a href="{{ page.edit_url }}">Edit this page</a>. {% endif %}
+    <a href="{{ page.meta.markdown }}">View as Markdown</a>.
+  </p>
+{% endif %}

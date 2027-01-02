@@ -5,7 +5,7 @@
 Please **do not** open a public issue for security vulnerabilities.
 
 Report privately via **GitHub Security Advisories** — the "Report a vulnerability"
-button under the repo's **Security** tab — or email **security@binarysquad.org**.
+button under the repo's **Security** tab — or email **asutosh.pda@binarysquad.org**.
 
 Include: affected version/commit, a description, reproduction steps, and impact.
 We aim to acknowledge within 72 hours and to ship a fix or mitigation for confirmed

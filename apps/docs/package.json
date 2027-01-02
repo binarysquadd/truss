@@ -1,16 +1,11 @@
 {
   "name": "@truss/docs",
+  "private": true,
   "type": "module",
   "version": "0.0.1",
   "scripts": {
-    "dev": "NODE_OPTIONS='--no-experimental-strip-types' astro dev --port 5175",
-    "build": "NODE_OPTIONS='--no-experimental-strip-types' astro build",
-    "preview": "NODE_OPTIONS='--no-experimental-strip-types' astro preview"
-  },
-  "dependencies": {
-    "astro": "^7.5.3",
-    "@astrojs/starlight": "^0.43.4",
-    "cookie": "^2.0.2",
-    "sharp": "^0.35.6"
+    "dev": "node scripts/build.mjs dev",
+    "build": "node scripts/build.mjs",
+    "check": "node scripts/build.mjs && node scripts/check.mjs"
   }
 }

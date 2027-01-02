@@ -24,9 +24,6 @@
         { "type": "generic", "path": "docker-compose.selfhosted.yml" },
         { "type": "generic", "path": "docs/INSTALL.md" },
         { "type": "generic", "path": "selfhosted/README.md" },
-        { "type": "generic", "path": "apps/docs/src/content/docs/index.mdx" },
-        { "type": "generic", "path": "apps/docs/src/content/docs/getting-started/quickstart.mdx" },
-        { "type": "generic", "path": "apps/docs/src/content/docs/getting-started/self-hosting.mdx" },
         { "type": "json", "path": "apps/mcp/package.json", "jsonpath": "$.version" }
       ]
     }

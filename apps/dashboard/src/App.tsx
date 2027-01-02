@@ -5584,7 +5584,7 @@ function App() {
                   <button onClick={() => window.open(makeUrl(5173, "/v1/docs"), "_blank")} className={btnCls} title="OpenAPI / Swagger Docs">
                     Swagger <ArrowSquareOut size={11} weight="regular" />
                   </button>
-                  <button onClick={() => window.open(makeUrl(5175, "/"), "_blank")} className={btnCls} title="Public Docs (Starlight)">
+                  <button onClick={() => window.open(makeUrl(5175, "/"), "_blank")} className={btnCls} title="Public Docs">
                     Docs <ArrowSquareOut size={11} weight="regular" />
                   </button>
                   <button onClick={() => window.open(makeUrl(5174, "/"), "_blank")} className={btnCls} title="Admin Dashboard">

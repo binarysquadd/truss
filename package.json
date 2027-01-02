@@ -15,6 +15,7 @@
     "build:dashboard": "npm run build -w @truss/dashboard",
     "build:api": "echo 'No build step for API (plain JS)'",
     "build:docs": "npm run build -w @truss/docs",
+    "check:docs": "npm run check -w @truss/docs",
     "start:api": "npm run start -w @truss/api",
     "migrate:create": "npm run migrate:create -w @truss/api --",
     "migrate:up": "npm run migrate:up -w @truss/api",
