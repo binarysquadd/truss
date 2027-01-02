@@ -30,7 +30,8 @@ services:
   # Truss API, Kratos, and Keto all connect to this instance.
   # Keto uses a separate `keto` search_path to avoid table collisions.
   postgres:
-    image: postgres:16-alpine
+    # New installs set an image with pgvector in the env file. Do not change it on a database that has data.
+    image: ${TRUSS_POSTGRES_IMAGE:-postgres:16-alpine}
     restart: unless-stopped
     # Query stats for the slow-query view and the MCP diagnostics tools.
     command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements"]
@@ -159,7 +160,7 @@ services:
               config:
                 rp:
                   display_name: Truss
-                  id: localhost
+                  id: ${TRUSS_DOMAIN:-localhost}
                   origins:
                     - "${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}"
             lookup_secret:
@@ -242,7 +243,7 @@ services:
 
   postgres-init:
     # One-shot job: create the keto + hydra schemas so their migrations can use search_path.
-    image: postgres:16-alpine
+    image: ${TRUSS_POSTGRES_IMAGE:-postgres:16-alpine}
     restart: "no"
     depends_on:
       postgres:
@@ -333,12 +334,11 @@ services:
       URLS_SELF_ISSUER: "${HYDRA_ISSUER_URL:-http://localhost:${TRUSS_OAUTH_PORT:-4444}}"
       URLS_LOGIN: "${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}/api/hydra/bridge/login"
       URLS_CONSENT: "${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}/api/hydra/bridge/consent"
-    # --dev allows the http issuer used by default; front Hydra with TLS and set
-    # HYDRA_ISSUER_URL to a public https URL in production.
+    # --dev allows the http issuer used by default. `./truss domain` sets an https address.
     command: serve all --dev
     # OAuth2 public endpoints (token, auth, discovery, jwks) — apps reach Hydra here.
     ports:
-      - "${TRUSS_OAUTH_PORT:-4444}:4444"
+      - "${TRUSS_BIND:-0.0.0.0}:${TRUSS_OAUTH_PORT:-4444}:4444"
     # Admin API is internal-only — used by the Truss API, never exposed.
     expose:
       - "4445"
@@ -346,8 +346,19 @@ services:
   # ────────────────────────────────────────────
   # Ory Oathkeeper — API Gateway
   # ────────────────────────────────────────────
-  # Identity & Access proxy. Stateless — access rules are managed by the Truss
-  # API (truss_internal.gateway_rules) and synced to Oathkeeper at runtime.
+  # Identity & Access proxy. The Truss API writes the rules from Postgres to a
+  # shared file, and Oathkeeper applies every change to it.
+
+  oathkeeper-init:
+    image: alpine:3.20
+    restart: "no"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        [ -f /etc/oathkeeper-rules/rules.json ] || echo '[]' > /etc/oathkeeper-rules/rules.json
+        chown -R 1000:1000 /etc/oathkeeper-rules
+    volumes:
+      - oathkeeper_rules:/etc/oathkeeper-rules
 
   oathkeeper:
     image: oryd/oathkeeper:v0.40.7
@@ -355,13 +366,12 @@ services:
     depends_on:
       kratos:
         condition: service_started
+      oathkeeper-init:
+        condition: service_completed_successfully
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
         mkdir -p /tmp/oathkeeper
-        cat >/tmp/oathkeeper/rules.json <<'JSON'
-        []
-        JSON
         cat >/tmp/oathkeeper/config.yaml <<'YAML'
         log: { level: info, format: json }
         serve:
@@ -369,7 +379,7 @@ services:
           api: { port: 4456 }
         access_rules:
           repositories:
-            - file:///tmp/oathkeeper/rules.json
+            - file:///etc/oathkeeper-rules/rules.json
         errors:
           fallback: [json]
           handlers:
@@ -383,10 +393,34 @@ services:
             config:
               check_session_url: http://kratos:4433/sessions/whoami
               preserve_path: true
+              force_method: GET
+              subject_from: identity.id
+              extra_from: "@this"
               only: [ory_kratos_session]
+          bearer_token:
+            enabled: true
+            config:
+              check_session_url: http://kratos:4433/sessions/whoami
+              preserve_path: true
+              force_method: GET
+              subject_from: identity.id
+              extra_from: "@this"
+          oauth2_introspection:
+            enabled: true
+            config:
+              introspection_url: http://hydra:4445/admin/oauth2/introspect
+          jwt:
+            enabled: true
+            config:
+              jwks_urls: [http://hydra:4444/.well-known/jwks.json]
         authorizers:
           allow: { enabled: true }
           deny: { enabled: true }
+          remote_json:
+            enabled: true
+            config:
+              remote: http://keto:4466/relation-tuples/check
+              payload: "{}"
         mutators:
           noop: { enabled: true }
           header:
@@ -396,10 +430,17 @@ services:
                 X-User: "{{ print .Subject }}"
         YAML
         exec oathkeeper serve --config /tmp/oathkeeper/config.yaml
-    # Gateway proxy (4455) + admin API (4456) are internal — the Truss API manages rules.
+    # Only this machine can reach the gateway port. 0 = any free port. With the built-in HTTPS,
+    # `./truss gateway api.example.com` serves it on a public name instead.
+    ports:
+      - "127.0.0.1:${TRUSS_GATEWAY_PORT:-0}:4455"
     expose:
-      - "4455"
       - "4456"
+    # Lets a rule forward to an app that runs on this machine, outside Docker.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - oathkeeper_rules:/etc/oathkeeper-rules:ro
 
   # ────────────────────────────────────────────
   # RustFS — S3-compatible object storage (Apache-2.0)
@@ -464,6 +505,8 @@ services:
         else
           echo "flagd: config already exists, skipping seed"
         fi
+        # The API runs as this user and replaces the file.
+        chown -R 1000:1000 /etc/flagd
     volumes:
       - flagd_data:/etc/flagd
 
@@ -484,7 +527,10 @@ services:
       - --log-format
       - json
     volumes:
-      - flagd_data:/etc/flagd
+      - flagd_data:/etc/flagd:ro
+    # For OpenFeature SDKs on this machine. flagd has no login, so keep it private. 0 = any free port.
+    ports:
+      - "127.0.0.1:${TRUSS_FLAGD_PORT:-0}:8013"
     expose:
       - "8013"
       - "8014"
@@ -563,6 +609,10 @@ services:
       # http:// (e.g. localhost) → no Secure (so the cookie isn't dropped over plain
       # HTTP); https:// → Secure. Override with COOKIE_SECURE=true/false if needed.
       TRUSS_PUBLIC_URL: "${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}"
+      DASHBOARD_URL: "${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}"
+      COOKIE_SECURE: "${COOKIE_SECURE:-}"
+      # Websites on other addresses that may call the API from the browser, separated by commas. Needs https.
+      CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-}"
       # Browser sign-in for AI agents at <public URL>/mcp. "false" = API keys only.
       TRUSS_MCP_OAUTH: ${TRUSS_MCP_OAUTH:-true}
       TRUSS_MCP_INTERNAL_URL: http://truss-mcp:8765
@@ -630,6 +680,9 @@ services:
       # ── Ory Oathkeeper (API gateway) — internal Docker DNS ──
       OATHKEEPER_PROXY_URL: http://oathkeeper:4455
       OATHKEEPER_ADMIN_URL: http://oathkeeper:4456
+      OATHKEEPER_RULES_PATH: /etc/oathkeeper-rules/rules.json
+      # Private addresses that gateway rules may forward to, such as host.docker.internal:8080
+      GATEWAY_ALLOWED_UPSTREAMS: "${GATEWAY_ALLOWED_UPSTREAMS:-}"
 
       # ── RustFS (storage) — internal Docker DNS ──
       STORAGE_S3_ENDPOINT: http://rustfs:9000
@@ -641,6 +694,7 @@ services:
       # ── flagd (feature flags) — internal Docker DNS ──
       FLAGD_HOST: http://flagd
       FLAGD_PORT: "8013"
+      FLAGD_CONFIG_PATH: /etc/flagd/flags.flagd.json
 
       # ── Valkey (cache/KV) — internal Docker DNS ──
       VALKEY_HOST: valkey
@@ -648,6 +702,8 @@ services:
       VALKEY_PASSWORD: ${VALKEY_PASSWORD}
     volumes:
       - truss_backups:/app/backups
+      - flagd_data:/etc/flagd
+      - oathkeeper_rules:/etc/oathkeeper-rules
     # API port is internal — Nginx proxies /api and /v1 to it.
     expose:
       - "8787"
@@ -668,7 +724,7 @@ services:
       - truss-api
     ports:
       # Main entry point — users access the dashboard here. (unprivileged nginx on :8080)
-      - "${TRUSS_PORT:-3000}:8080"
+      - "${TRUSS_BIND:-0.0.0.0}:${TRUSS_PORT:-3000}:8080"
 
   # MCP server: lets an AI agent operate this instance over the Model Context Protocol.
   # Agents connect at <public URL>/mcp and the user approves them in the browser. Callers with a
@@ -693,10 +749,45 @@ services:
       # Comma-separated: database, diagnostics, auth, platform. Empty = all.
       TRUSS_MCP_TOOLSETS: ${TRUSS_MCP_TOOLSETS:-}
     ports:
-      - "${TRUSS_MCP_PORT:-8765}:8765"
+      - "${TRUSS_BIND:-0.0.0.0}:${TRUSS_MCP_PORT:-8765}:8765"
+
+  # HTTPS for your own domain, with a certificate that renews itself. Needs ports 80 and 443.
+  # Turn it on with: ./truss domain truss.example.com
+  caddy:
+    profiles: ["https"]
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - truss-dashboard
+    environment:
+      TRUSS_DOMAIN: "${TRUSS_DOMAIN:-localhost}"
+      TRUSS_GATEWAY_DOMAIN: "${TRUSS_GATEWAY_DOMAIN:-}"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        cat >/tmp/Caddyfile <<'CADDY'
+        {$$TRUSS_DOMAIN} {
+          encode zstd gzip
+          @oauth2 path /oauth2/* /userinfo /.well-known/openid-configuration /.well-known/jwks.json
+          reverse_proxy @oauth2 hydra:4444
+          reverse_proxy truss-dashboard:8080
+        }
+        CADDY
+        if [ -n "$$TRUSS_GATEWAY_DOMAIN" ]; then
+          printf '%s {\n  reverse_proxy oathkeeper:4455\n}\n' "$$TRUSS_GATEWAY_DOMAIN" >>/tmp/Caddyfile
+        fi
+        exec caddy run --config /tmp/Caddyfile --adapter caddyfile
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - caddy_data:/data
 
 volumes:
+  caddy_data:
   truss_backups:
   truss_postgres_data:
   truss_rustfs_data:
   flagd_data:
+  oathkeeper_rules:

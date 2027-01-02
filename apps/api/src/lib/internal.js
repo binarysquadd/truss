@@ -420,6 +420,8 @@ export function ensureInternalSchema() {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_gateway_rules_rule_tenant ON truss_internal.gateway_rules(rule_id, tenant_id);
     CREATE INDEX IF NOT EXISTS idx_gateway_rules_tenant ON truss_internal.gateway_rules(tenant_id);
+    ALTER TABLE truss_internal.gateway_rules ADD COLUMN IF NOT EXISTS upstream_options jsonb NOT NULL DEFAULT '{}'::jsonb;
+    ALTER TABLE truss_internal.gateway_rules ADD COLUMN IF NOT EXISTS error_handlers jsonb NOT NULL DEFAULT '[]'::jsonb;
 
     -- Add environment columns to branches and api_keys
     ALTER TABLE truss_internal.branches ADD COLUMN IF NOT EXISTS project_id text;

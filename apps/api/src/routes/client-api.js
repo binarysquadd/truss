@@ -11,7 +11,7 @@ import { hydraAdminRequest } from "../lib/hydra.js";
 import { getS3Client } from "../lib/s3.js";
 import { closeRevokedKeyClients, realtimeClients, tenantChannels, realtimeEventLog, realtimeConnected, webhookTriggers } from "../lib/realtime.js";
 import { KRATOS_PUBLIC_URL, KETO_READ_URL, STORAGE_S3_ENDPOINT, HYDRA_PUBLIC_URL, HYDRA_ADMIN_URL, OATHKEEPER_ADMIN_URL, OATHKEEPER_PROXY_URL } from "../lib/state.js";
-import { oathkeeperAdminRequest } from "../lib/oathkeeper.js";
+import { listRules } from "../lib/gateway-rules.js";
 import { isConfigured as isCacheConfigured } from "../lib/cache.js";
 import { ListBucketsCommand, ListObjectsV2Command } from "@aws-sdk/client-s3";
 import logger from "../lib/logger.js";
@@ -1173,10 +1173,9 @@ router.get("/v1/gateway/health", apiKeyAuth, async (_req, res) => {
   }
 });
 
-router.get("/v1/gateway/rules", apiKeyAuth, requireServiceRole, async (_req, res) => {
+router.get("/v1/gateway/rules", apiKeyAuth, requireServiceRole, async (req, res) => {
   try {
-    const rules = await oathkeeperAdminRequest("/rules");
-    return res.json(Array.isArray(rules) ? rules : []);
+    return res.json(req.apiKey.tenantId ? await listRules(getPool(), req.apiKey.tenantId) : []);
   } catch (error) {
     return res.status(500).json({ error: error instanceof Error ? error.message : "Failed to fetch rules." });
   }

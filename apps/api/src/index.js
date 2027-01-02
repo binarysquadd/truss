@@ -28,6 +28,7 @@ import { requestLogger, globalErrorHandler, cleanupOldLogs } from "./lib/observa
 import { metricsMiddleware, metricsHandler } from "./lib/metrics.js";
 import { seedDevTenants } from "./lib/dev-tenants.js";
 import { ensureTenantDatabase, setupTenantRls } from "./lib/tenant-db.js";
+import { refreshGatewayRules } from "./lib/gateway-rules.js";
 import swaggerUi from "swagger-ui-express";
 import { openApiBase } from "./docs/openapi-base.js";
 import { clientIp, createRateLimits, trustedProxyHops } from "./lib/rate-limits.js";
@@ -61,7 +62,7 @@ import { router as connectionsRoutes } from "./routes/connections.js";
 import { router as orgsRoutes } from "./routes/orgs.js";
 import { router as sampleAppRoutes } from "./routes/sample-app.js";
 import { router as configRoutes } from "./routes/config.js";
-import { router as flagsRoutes } from "./routes/flags.js";
+import { router as flagsRoutes, refreshFlagd } from "./routes/flags.js";
 import { router as cacheRoutes } from "./routes/cache.js";
 import { router as integrationsRoutes } from "./routes/integrations.js";
 import { router as extensionsRoutes } from "./routes/extensions.js";
@@ -754,7 +755,11 @@ ensureInternalSchema().then(async () => {
     // First-boot default admin (no-op if any identity already exists)
     bootstrapAdmin().then(warnIfKratosAllowsSignup).catch(() => {});
     startBackupScheduler();
+    refreshFlagd();
+    refreshGatewayRules();
     setInterval(() => {
+      refreshFlagd();
+      refreshGatewayRules();
       closeRevokedKeyClients().catch((err) => logger.warn({ err: err.message }, "could not check realtime keys"));
       closeEndedSessionClients();
       syncRealtime();
