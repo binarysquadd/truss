@@ -10,9 +10,44 @@ in the server itself; it is purely an interface, so there is no lock-in and noth
 
 ## Auth
 
-It needs a **service_role** key (`truss_sk_...`, create one in the dashboard under
-Settings → API Keys). The server inherits the key's scope, issue a dedicated key for the
-agent and rotate it like any credential.
+Over HTTP, an agent can **sign in through the browser** with permissions you choose (below), or send a
+**service_role** key (`truss_sk_...`, created under Settings → API Keys). Over stdio it needs a key.
+A key has full access: issue a dedicated one for the agent and rotate it like any credential.
+
+### Sign in through the browser
+
+```bash
+claude mcp add --transport http truss https://your-truss.example.com/mcp
+```
+
+Then run `/mcp` in Claude Code (or `claude mcp login truss`). Your browser opens, you sign in to
+Truss, choose what the agent may do, and approve. No key is copied. Other MCP apps that support
+OAuth need only the address.
+
+You choose Off, Read or Write for four areas. Database and Diagnostics start on Read, Auth and
+Platform on Off.
+
+| Area | Read | Write adds |
+|---|---|---|
+| **Database** | See every table and row, run read-only SQL | Change and delete rows, call functions. Never create or change tables |
+| **Diagnostics** | Slow queries, locks, connections, advisors | Nothing today |
+| **Auth** (sensitive) | API key list (never the keys), users and OAuth2 clients | Revoke API keys, delete OAuth2 clients |
+| **Platform** (sensitive) | Status, projects, webhooks, backups, audit log | Rename or pause the project |
+
+- The approval is for one project, and the agent can never do more than you can. If your role is
+  lowered, you are removed or your account is deactivated, the agent loses that access on its next request.
+- The Truss API enforces this on every request, not only the MCP server. In Postgres, the agent's SQL runs
+  under its own restricted login. Like a `service_role` key, it is not limited by row-level security.
+- An agent can never create API keys or OAuth2 clients, because those would keep working after it is removed.
+- Users, OAuth2 clients, buckets, metrics and gateway rules cover the whole server, so they need a server
+  admin's approval. Keys, webhooks, backups and the audit log need the approval of the account's owner, and
+  are refused when that account has more than one project.
+- See and remove agents under **Settings → AI Agents**. Removing one works at once. Approvals, refused
+  permissions and removals are in the audit log.
+
+It needs `TRUSS_PUBLIC_URL` to be the `https` address of your dashboard, without a path. `http` works only for
+`localhost`. Set `TRUSS_MCP_OAUTH=false` (Helm: `mcp.browserSignIn=false`) to switch it off and accept only
+keys. Installs made by the Kubernetes operator accept only keys for now.
 
 ## Transports
 
@@ -38,16 +73,18 @@ claude mcp add truss -- env TRUSS_API_URL=http://localhost:8787 TRUSS_API_KEY=tr
 ```
 
 **HTTP** (hosted, Streamable HTTP at `POST /mcp`): Helm runs this by default, Compose with
-`--profile mcp`, and the operator with `components.mcp.enabled: true` (port `8765`). The caller passes its key as
-`Authorization: Bearer truss_sk_...`; the server is stateless and scopes each request to
-that key. Point your agent at `https://your-truss.example.com/mcp` (front it with your
-ingress). Run it standalone with `npm run start:http -w @truss/mcp`.
+`--profile mcp` (new installs made by `install.sh` have it on), and the operator with
+`components.mcp.enabled: true` (port `8765`). The dashboard's address also serves it at `/mcp`. The caller
+signs in, or passes a key as `Authorization: Bearer truss_sk_...`; the server is stateless and scopes each
+request to that caller. Run it standalone with `npm run start:http -w @truss/mcp`.
 
 | Env | Default | |
 |-----|---------|--|
 | `TRUSS_API_URL` | `http://localhost:8787` | base URL of the Truss API |
 | `TRUSS_API_KEY` | (required, stdio only) | a `truss_sk_` service-role key |
 | `MCP_PORT` | `8765` | HTTP transport port |
+| `TRUSS_PUBLIC_URL` | none | Address of the dashboard. Needed for browser sign-in |
+| `TRUSS_MCP_OAUTH` | on | `false` accepts only keys |
 
 ## Tools (40)
 
@@ -67,7 +104,7 @@ Row filters are PostgREST-style, e.g. `{ "status": "eq.active" }`.
 | Setting | Default | Effect |
 |---|---|---|
 | `TRUSS_MCP_READ_ONLY` | `false` | `true` hides every tool that can change data |
-| `TRUSS_MCP_TOOLSETS` | all | Comma-separated: `database`, `diagnostics`, `auth`, `platform` |
+| `TRUSS_MCP_TOOLSETS` | all | Comma-separated: `database`, `diagnostics`, `queues`, `auth`, `platform` |
 | `TRUSS_MCP_MAX_CHARS` | `60000` | Longest reply before it is cut, with a note telling the agent |
 
 Over HTTP, a caller can narrow its own connection further:
@@ -96,8 +133,7 @@ run `CREATE EXTENSION pg_stat_statements` once after upgrading.
 
 ## Not included yet
 
-Creating branches and backups, bucket creation, flag changes, and OAuth 2.1 for the HTTP transport.
-Bearer service_role keys over HTTPS are the current model.
+Creating branches and backups, bucket creation and flag changes.
 
 ## Test
 

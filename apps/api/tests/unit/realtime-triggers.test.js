@@ -7,6 +7,7 @@ const URL_ = process.env.TEST_DATABASE_URL;
 const opts = { skip: URL_ ? false : "TEST_DATABASE_URL is not set" };
 const ORG_A = "11111111-1111-4111-8111-111111111111";
 const LONG = "customer_invoices_archive_with_a_rather_long_name_2026";
+const OTHER = "relcheck_other";
 let rt, state, db, listener, notes;
 
 // The trigger function as v0.4.0 wrote it.
@@ -55,7 +56,13 @@ before(async () => {
 after(async () => {
   if (!URL_) return;
   await rt.closeRealtimeListeners();
+  await (await import("../../src/lib/queue-engine.js")).stopEngines();
   await listener.end();
+  state.evictPool(OTHER);
+  await db.query(`DROP DATABASE IF EXISTS ${OTHER} WITH (FORCE)`);
+  await db.query(`DROP TABLE IF EXISTS ${LONG}, no_key, order_items_history CASCADE`);
+  await db.query(`DELETE FROM truss_internal.branches WHERE branch_db = $1`, [OTHER]);
+  await db.query(`DELETE FROM truss_internal.realtime_subscriptions WHERE tenant_id = $1`, [ORG_A]);
   await db.end();
 });
 
@@ -80,15 +87,32 @@ test("a row too large for one event sends a valid short one with its key", opts,
   }
 });
 
-test("webhooks behave the same, with or without a primary key", opts, async () => {
+test("a webhook event waits in the queue, with or without a primary key", opts, async () => {
   const hook = { id: "33333333-3333-4333-8333-333333333333", table_schema: "public", table_name: "no_key", events: ["INSERT"], db_name: null };
   await rt.createWebhookTrigger(hook);
-  await listener.query(`LISTEN "${rt.webhookTriggers.get(hook.id)}"`);
-  assert.equal((await lastNote(`INSERT INTO no_key VALUES ('small')`)).new.note, "small");
-  const event = await lastNote({ text: `INSERT INTO no_key VALUES ($1)`, values: ["é".repeat(5000)] });
-  assert.equal(event.too_large, true);
-  assert.equal(event.key, null);
+  const queue = rt.webhookQueue(hook.id);
+  const events = async () => (await db.query(`SELECT data->'body' AS body FROM truss_queue_engine.job WHERE name = $1 ORDER BY created_on`, [queue])).rows.map((r) => r.body);
+  await db.query(`INSERT INTO no_key VALUES ('small')`);
+  await db.query(`INSERT INTO no_key VALUES ($1)`, ["é".repeat(5000)]);
+  await db.query(`INSERT INTO no_key VALUES ($1)`, ["x".repeat(200_000)]);
+  const [small, medium, large] = await events();
+  assert.equal(small.new.note, "small");
+  assert.equal(medium.new.note.length, 5000);
+  assert.deepEqual([large.too_large, large.key], [true, null]);
   await assert.rejects(rt.createWebhookTrigger({ ...hook, events: ["TRUNCATE"] }), /Unknown event/);
+
+  // Someone without access to queues can still change the table, and a missing queue never fails the write.
+  await db.query(`CREATE ROLE hook_writer; GRANT INSERT ON no_key TO hook_writer`);
+  const client = await db.connect();
+  try {
+    await client.query(`SET ROLE hook_writer`);
+    await client.query(`INSERT INTO no_key VALUES ('by writer')`);
+  } finally { await client.query(`RESET ROLE`); client.release(); }
+  assert.equal((await events()).at(-1).new.note, "by writer");
+  await db.query(`DELETE FROM truss_queue.queues WHERE name = $1`, [queue]);
+  await db.query(`INSERT INTO no_key VALUES ('kept')`);
+  assert.equal((await db.query(`SELECT 1 FROM no_key WHERE note = 'kept'`)).rowCount, 1);
+  await db.query(`REVOKE ALL ON no_key FROM hook_writer; DROP ROLE hook_writer`);
 });
 
 test("a failing notification does not fail the write", opts, async () => {
@@ -100,10 +124,9 @@ test("a failing notification does not fail the write", opts, async () => {
 });
 
 test("starting up replaces the triggers of an older version, in every database", opts, async () => {
-  const other = "relcheck_other";
-  await db.query(`CREATE DATABASE ${other}`);
-  await db.query(`INSERT INTO truss_internal.branches (parent_db, branch_db, label) VALUES ('x', '${other}', 'b')`);
-  const second = state.getPoolForDatabase(other);
+  await db.query(`CREATE DATABASE ${OTHER}`);
+  await db.query(`INSERT INTO truss_internal.branches (parent_db, branch_db, label) VALUES ('x', '${OTHER}', 'b')`);
+  const second = state.getPoolForDatabase(OTHER);
   const oldName = `truss_rt_${ORG_A}_public_order_items_history`.replaceAll("-", "_");
   const oldHook = "truss_wh_44444444_4444_4444_8444_444444444444";
   for (const p of [db, second]) {

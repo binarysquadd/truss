@@ -2,6 +2,7 @@ import express from "express";
 import { OATHKEEPER_ADMIN_URL, OATHKEEPER_ADMIN_TOKEN, OATHKEEPER_PROXY_URL, getPool } from "../lib/state.js";
 import { oathkeeperAdminRequest } from "../lib/oathkeeper.js";
 import { ensureInternalSchema } from "../lib/internal.js";
+import { OATHKEEPER_RULES_PATH, assertSafeAddresses, listRules, parseMatchUrl, ruleFromRow, saveRule, syncGatewayRules, toOathkeeperRule, waitUntilLoaded } from "../lib/gateway-rules.js";
 import { assertPublicUrl, fetchPublic } from "../lib/ssrf.js";
 import { adminMiddleware } from "../lib/session.js";
 import logger from "../lib/logger.js";
@@ -12,7 +13,7 @@ export const router = express.Router();
 
 // ─── Tenant isolation ───
 // Gateway rules are per-tenant. Each tenant manages their own rules,
-// stored in truss_internal.gateway_rules and synced to Oathkeeper.
+// stored in truss_internal.gateway_rules and written to the file Oathkeeper watches.
 // Rule IDs are namespaced per tenant to prevent collisions.
 
 function requireTenant(req, res) {
@@ -56,21 +57,7 @@ router.get("/api/oathkeeper/rules", async (req, res) => {
   try {
     // Postgres is the source of truth for per-tenant rules
     if (pool && tenantId) {
-      await ensureInternalSchema();
-      const { rows } = await pool.query(
-        `SELECT * FROM truss_internal.gateway_rules WHERE tenant_id = $1 ORDER BY created_at DESC`,
-        [tenantId]
-      );
-      const rules = rows.map(r => ({
-        id: r.rule_id,
-        description: r.description || "",
-        match: { url: r.match_url, methods: r.match_methods || [] },
-        authenticators: typeof r.authenticator === "string" ? JSON.parse(r.authenticator) : (r.authenticator || []),
-        authorizer: typeof r.authorizer === "string" ? JSON.parse(r.authorizer) : (r.authorizer || {}),
-        mutators: typeof r.mutator === "string" ? JSON.parse(r.mutator) : (r.mutator || []),
-        upstream: { url: r.upstream_url || "" },
-      }));
-      return res.json(rules);
+      return res.json(await listRules(pool, tenantId));
     }
     return res.json([]);
   } catch (e) {
@@ -90,22 +77,20 @@ router.get("/api/oathkeeper/rules/:id", async (req, res) => {
         [req.params.id, tenantId]
       );
       if (rows.length === 0) return res.status(404).json({ error: "Rule not found." });
-      const r = rows[0];
-      return res.json({
-        id: r.rule_id,
-        description: r.description || "",
-        match: { url: r.match_url, methods: r.match_methods || [] },
-        authenticators: typeof r.authenticator === "string" ? JSON.parse(r.authenticator) : (r.authenticator || []),
-        authorizer: typeof r.authorizer === "string" ? JSON.parse(r.authorizer) : (r.authorizer || {}),
-        mutators: typeof r.mutator === "string" ? JSON.parse(r.mutator) : (r.mutator || []),
-        upstream: { url: r.upstream_url || "" },
-      });
+      return res.json(ruleFromRow(rows[0]));
     }
     return res.status(404).json({ error: "Rule not found." });
   } catch (e) {
     return res.status(500).json({ error: e instanceof Error ? e.message : "Failed to fetch rule." });
   }
 });
+
+async function writeRules(pool) {
+  try { await syncGatewayRules(pool); } catch (err) {
+    log.error({ err: err.message }, "failed to write the gateway rules");
+    throw new Error(`The change is saved, but the gateway did not receive it (${err.code || "unknown error"}). Truss tries again every 30 seconds.`, { cause: err });
+  }
+}
 
 // ─── Create / Update Rule (admin-only) ───
 
@@ -114,30 +99,34 @@ router.put("/api/oathkeeper/rules", adminMiddleware, async (req, res) => {
   try {
     const rule = req.body;
     if (!rule || !rule.id) return res.status(400).json({ error: "Rule body with 'id' is required." });
+    if (OATHKEEPER_RULES_PATH) {
+      try {
+        rule.match = { ...rule.match, url: parseMatchUrl(rule.match?.url).url };
+        toOathkeeperRule(req.tenant.id, rule);
+      } catch (e) {
+        return res.status(400).json({ error: e.message });
+      }
+    }
     // SSRF guard: validate the upstream URL and any absolute http(s) match URL before storing/syncing
     try {
-      if (rule.upstream?.url) await assertPublicUrl(rule.upstream.url);
-      if (rule.match?.url && /^https?:\/\//i.test(rule.match.url)) await assertPublicUrl(rule.match.url);
+      if (OATHKEEPER_RULES_PATH) await assertSafeAddresses(rule);
+      else {
+        if (rule.upstream?.url) await assertPublicUrl(rule.upstream.url);
+        if (rule.match?.url && /^https?:\/\//i.test(rule.match.url)) await assertPublicUrl(rule.match.url);
+      }
     } catch (e) {
       return res.status(400).json({ error: e.message });
     }
     // Save to Postgres (source of truth for tenant isolation)
     const pool = getPool();
     if (pool && req.tenant?.id) {
-      await pool.query(
-        `INSERT INTO truss_internal.gateway_rules (rule_id, match_url, match_methods, authenticator, authorizer, mutator, upstream_url, description, tenant_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         ON CONFLICT (rule_id, tenant_id) DO UPDATE SET match_url = $2, match_methods = $3, authenticator = $4, authorizer = $5, mutator = $6, upstream_url = $7, description = $8, updated_at = now()`,
-        [rule.id, rule.match?.url || '', rule.match?.methods || [], JSON.stringify(rule.authenticators || []), JSON.stringify(rule.authorizers || []), JSON.stringify(rule.mutators || []), rule.upstream?.url || '', rule.description || '', req.tenant.id]
-      );
-    }
-    // Try syncing to Oathkeeper (best-effort — Oathkeeper may not accept PUT for single rules)
-    let oathkeeperResult = null;
-    try {
-      oathkeeperResult = await oathkeeperAdminRequest("/rules", { method: "PUT", body: rule });
-    } catch {
-      // Oathkeeper sync failed — rule is still saved in Postgres
-      log.warn({ ruleId: rule.id }, "Oathkeeper sync failed — rule saved to DB only");
+      const { url: upstreamUrl = "", ...upstreamOptions } = rule.upstream || {};
+      await saveRule(pool, req.tenant.id, rule, (db) => db.query(
+        `INSERT INTO truss_internal.gateway_rules (rule_id, match_url, match_methods, authenticator, authorizer, mutator, upstream_url, description, tenant_id, upstream_options, error_handlers)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         ON CONFLICT (rule_id, tenant_id) DO UPDATE SET match_url = $2, match_methods = $3, authenticator = $4, authorizer = $5, mutator = $6, upstream_url = $7, description = $8, upstream_options = $10, error_handlers = $11, updated_at = now()`,
+        [rule.id, rule.match?.url || '', rule.match?.methods || [], JSON.stringify(rule.authenticators || []), JSON.stringify(rule.authorizer || {}), JSON.stringify(rule.mutators || []), upstreamUrl, rule.description || '', req.tenant.id, JSON.stringify(upstreamOptions), JSON.stringify(rule.errors || [])]
+      ));
     }
     // Audit log
     try {
@@ -147,8 +136,17 @@ router.put("/api/oathkeeper/rules", adminMiddleware, async (req, res) => {
       );
     } catch { /* best-effort */ }
     log.info({ ruleId: rule.id }, "gateway rule upserted");
-    return res.json(oathkeeperResult || rule);
+    if (!OATHKEEPER_RULES_PATH) {
+      log.warn({ ruleId: rule.id }, "OATHKEEPER_RULES_PATH is not set: rule saved to DB only");
+      return res.json(rule);
+    }
+    await writeRules(pool);
+    if (!await waitUntilLoaded(toOathkeeperRule(req.tenant.id, rule))) {
+      return res.status(502).json({ error: "The rule is saved, but the gateway did not load it. Check the handler settings and that the gateway is running." });
+    }
+    return res.json(rule);
   } catch (e) {
+    if (e.status === 409) return res.status(409).json({ error: e.message });
     log.error({ err: e instanceof Error ? e.message : "unknown" }, "failed to save gateway rule");
     return res.status(500).json({ error: e instanceof Error ? e.message : "Failed to save rule." });
   }
@@ -164,12 +162,6 @@ router.delete("/api/oathkeeper/rules/:id", adminMiddleware, async (req, res) => 
     if (pool && req.tenant?.id) {
       await pool.query(`DELETE FROM truss_internal.gateway_rules WHERE rule_id = $1 AND tenant_id = $2`, [req.params.id, req.tenant.id]);
     }
-    // Try syncing delete to Oathkeeper (best-effort)
-    try {
-      await oathkeeperAdminRequest(`/rules/${encodeURIComponent(req.params.id)}`, { method: "DELETE" });
-    } catch {
-      log.warn({ ruleId: req.params.id }, "Oathkeeper delete sync failed — removed from DB only");
-    }
     // Audit log
     try {
       await pool.query(
@@ -178,6 +170,7 @@ router.delete("/api/oathkeeper/rules/:id", adminMiddleware, async (req, res) => 
       );
     } catch { /* best-effort */ }
     log.info({ ruleId: req.params.id }, "gateway rule deleted");
+    if (OATHKEEPER_RULES_PATH) await writeRules(pool);
     return res.json({ ok: true });
   } catch (e) {
     log.error({ ruleId: req.params.id, err: e instanceof Error ? e.message : "unknown" }, "failed to delete gateway rule");
@@ -205,8 +198,9 @@ router.get("/api/oathkeeper/version", async (req, res) => {
   try {
     const version = await oathkeeperAdminRequest("/version");
     return res.json(version);
-  } catch (e) {
-    return res.status(500).json({ error: e instanceof Error ? e.message : "Failed to fetch version." });
+  } catch {
+    // Most Oathkeeper versions have no /version, and the health check reports one that is down.
+    return res.json({ version: null });
   }
 });
 

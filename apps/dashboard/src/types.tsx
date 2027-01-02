@@ -98,12 +98,12 @@ export type SavedQuery = {
   createdAt: string;
 };
 
-export type PrimaryNav = "home" | "database" | "sql" | "authn" | "authz" | "storage" | "edge" | "realtime" | "search" | "webhooks" | "oauth2" | "gateway" | "flags" | "cache" | "settings";
+export type PrimaryNav = "home" | "database" | "sql" | "authn" | "authz" | "storage" | "edge" | "realtime" | "search" | "queues" | "webhooks" | "oauth2" | "gateway" | "flags" | "cache" | "settings";
 export type SqlMainView = "editor" | "erd" | "history";
 /** @deprecated Use SqlMainView instead — identical type kept for backward compat */
 export type SqlTool = SqlMainView;
 export type HomeView = "projects" | "stack" | "hierarchy";
-export type SettingsView = "account" | "general" | "team" | "api-keys" | "notifications" | "integrations" | "data-export" | "audit-logs" | "danger";
+export type SettingsView = "account" | "general" | "team" | "api-keys" | "agents" | "notifications" | "integrations" | "data-export" | "audit-logs" | "danger";
 export type ConnectionMethod = "uri" | "fields" | "guides";
 export type DeploymentMode = "managed";
 export type DatabaseView =
@@ -142,6 +142,7 @@ export type EdgeView = "developer" | "playground";
 export type StorageView = "overview" | "buckets" | "configuration" | "developer";
 export type OAuth2View = "overview" | "clients" | "tokens" | "configuration" | "testing" | "developer";
 export type SearchView = "overview" | "playground" | "setup" | "developer";
+export type QueuesView = "list" | "detail" | "create" | "developer";
 export type WebhooksView = "list" | "detail" | "create" | "developer";
 export type GatewayView = "overview" | "rules" | "testing" | "pipeline" | "developer";
 export type FlagsView = "list" | "detail" | "segments" | "playground" | "activity" | "developer";
@@ -687,7 +688,9 @@ export function makeId(prefix: string) {
 
 export function toCsv(result: QueryResult) {
   const escapeCsv = (value: unknown) => {
-    const text = value === null || value === undefined ? "" : String(value);
+    const raw = value === null || value === undefined ? "" : String(value);
+    // Spreadsheets run text that starts like a formula; numbers stay numbers.
+    const text = /^[=+\-@\t\r]/.test(raw) && !/^[+-]?\d+(\.\d+)?(e[+-]?\d+)?$/i.test(raw) ? `'${raw}` : raw;
     return `"${text.replace(/"/g, '""')}"`;
   };
 
@@ -697,6 +700,23 @@ export function toCsv(result: QueryResult) {
   ];
 
   return lines.join("\n");
+}
+
+/** Reads CSV with quoted fields into rows of trimmed text. */
+export function parseCsv(text: string): string[][] {
+  const rows: string[][] = [[""]];
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const row = rows[rows.length - 1];
+    const c = text[i];
+    if (quoted && c === '"' && text[i + 1] === '"') { row[row.length - 1] += '"'; i++; }
+    else if (c === '"' && (quoted || !row[row.length - 1].trim())) quoted = !quoted;
+    else if (quoted) row[row.length - 1] += c;
+    else if (c === ",") row.push("");
+    else if (c === "\n") rows.push([""]);
+    else if (c !== "\r") row[row.length - 1] += c;
+  }
+  return rows.map((row) => row.map((field) => field.trim())).filter((row) => row.some(Boolean));
 }
 
 export function downloadFile(filename: string, content: string, mimeType: string) {
@@ -774,9 +794,8 @@ export async function saveConnectionProfileToApi(apiBaseUrl: string, name: strin
 }
 
 export async function deleteAllConnectionProfilesFromApi(apiBaseUrl: string, profiles: ConnectionProfile[]): Promise<void> {
-  await Promise.all(profiles.map(p =>
-    apiFetch(`${apiBaseUrl}/api/connections/${p.id}`, { method: "DELETE" }).catch(() => {})
-  ));
+  const answers = await Promise.all(profiles.map(p => apiFetch(`${apiBaseUrl}/api/connections/${p.id}`, { method: "DELETE" })));
+  if (answers.some(r => !r.ok && r.status !== 404)) throw new Error("Not every connection could be removed.");
 }
 
 // ---------------------------------------------------------------------------

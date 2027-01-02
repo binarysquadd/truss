@@ -1,10 +1,10 @@
 // Cache / KV API — a thin, safe surface over Valkey (Redis-compatible).
-// Single-instance core: the whole keyspace belongs to the one tenant (the cloud
-// layer adds per-tenant key namespacing). Reads use SCAN (never the blocking KEYS),
+// Every account shares one keyspace, so everything but the health check is for server administrators. Reads use SCAN (never the blocking KEYS),
 // and an unreachable Valkey returns 503 rather than crashing the request.
 import express from "express";
 import { getClient, ping, parseInfo, isConfigured } from "../lib/cache.js";
 import { writeAuditLog } from "../lib/internal.js";
+import { serverAdmin } from "../lib/session.js";
 import logger from "../lib/logger.js";
 
 const log = logger.child({ module: "cache" });
@@ -50,12 +50,12 @@ router.get("/api/cache/status", async (req, res) => {
 });
 
 // GET /api/cache/info — full parsed INFO for the stats sub-view.
-router.get("/api/cache/info", async (req, res) =>
+router.get("/api/cache/info", serverAdmin, async (req, res) =>
   withCache(res, async (c) => res.json({ ok: true, info: parseInfo(await c.info()) }))
 );
 
 // GET /api/cache/keys?pattern=*&cursor=0&count=100 — SCAN a page of keys (+ type + ttl).
-router.get("/api/cache/keys", async (req, res) =>
+router.get("/api/cache/keys", serverAdmin, async (req, res) =>
   withCache(res, async (c) => {
     const pattern = String(req.query.pattern || "*");
     const cursor = String(req.query.cursor || "0");
@@ -75,7 +75,7 @@ router.get("/api/cache/keys", async (req, res) =>
 );
 
 // GET /api/cache/keys/:key — value (+ type + ttl). Handles the common data types.
-router.get("/api/cache/keys/:key", async (req, res) =>
+router.get("/api/cache/keys/:key", serverAdmin, async (req, res) =>
   withCache(res, async (c) => {
     const { key } = req.params;
     const type = await c.type(key);
@@ -95,7 +95,7 @@ router.get("/api/cache/keys/:key", async (req, res) =>
 );
 
 // PUT /api/cache/keys/:key — set a string value, optional ttl (seconds).
-router.put("/api/cache/keys/:key", async (req, res) =>
+router.put("/api/cache/keys/:key", serverAdmin, async (req, res) =>
   withCache(res, async (c) => {
     const { key } = req.params;
     const { value, ttl } = req.body || {};
@@ -109,7 +109,7 @@ router.put("/api/cache/keys/:key", async (req, res) =>
 );
 
 // DELETE /api/cache/keys/:key
-router.delete("/api/cache/keys/:key", async (req, res) =>
+router.delete("/api/cache/keys/:key", serverAdmin, async (req, res) =>
   withCache(res, async (c) => {
     const { key } = req.params;
     const deleted = await c.del(key);
@@ -119,8 +119,7 @@ router.delete("/api/cache/keys/:key", async (req, res) =>
 );
 
 // POST /api/cache/flush — wipe the keyspace. Admin-only (destructive).
-router.post("/api/cache/flush", async (req, res) => {
-  if (!req.tenant?.isAdmin) return res.status(403).json({ ok: false, error: "Admin access required" });
+router.post("/api/cache/flush", serverAdmin, async (req, res) => {
   return withCache(res, async (c) => {
     await c.flushdb();
     writeAuditLog(req.tenant?.id || null, "cache.flush", "cache", null, {}, req.tenant?.id || null).catch(() => {});

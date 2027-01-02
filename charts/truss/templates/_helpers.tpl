@@ -18,3 +18,8 @@ throwaway random value; only real install/upgrade against a cluster benefits fro
 {{- randAlphaNum (int .n) -}}
 {{- end -}}
 {{- end -}}
+
+{{/* A setting that is on unless it is set. `helm upgrade --reuse-values` leaves out settings newer than the old chart. */}}
+{{- define "truss.defaultOn" -}}
+{{- if kindIs "invalid" . }}true{{ else }}{{ . }}{{ end -}}
+{{- end -}}

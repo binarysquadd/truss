@@ -1785,6 +1785,254 @@ curl -s "{{baseUrl}}/api/sql" \\
   },
 };
 
+const QUEUES_SNIPPETS = {
+  send: {
+    label: "Send Messages",
+    code: {
+      js: `// Create a queue key with "send" under Settings, API Keys
+const resp = await fetch("{{baseUrl}}/v1/queues/emails/messages", {
+  method: "POST",
+  headers: { "Content-Type": "application/json", apikey: process.env.TRUSS_QUEUE_KEY },
+  body: JSON.stringify({
+    messages: [
+      // The same idempotency_key is stored once, so a retry is safe
+      { body: { to: "ada@example.com", template: "welcome" }, idempotency_key: "welcome-42" },
+      { body: { to: "ada@example.com", template: "tips" }, delay_seconds: 86400 },
+    ],
+  }),
+})
+if (!resp.ok) throw new Error((await resp.json()).error)
+const { messages } = await resp.json()
+console.log(messages.map((m) => m.id))`,
+      python: `import os, requests
+
+# Create a queue key with "send" under Settings, API Keys
+resp = requests.post("{{baseUrl}}/v1/queues/emails/messages",
+    headers={"apikey": os.environ["TRUSS_QUEUE_KEY"]},
+    json={"messages": [
+        # The same idempotency_key is stored once, so a retry is safe
+        {"body": {"to": "ada@example.com", "template": "welcome"}, "idempotency_key": "welcome-42"},
+        {"body": {"to": "ada@example.com", "template": "tips"}, "delay_seconds": 86400},
+    ]},
+    timeout=10,
+)
+resp.raise_for_status()
+print([m["id"] for m in resp.json()["messages"]])`,
+      go: `body, _ := json.Marshal(map[string]any{"messages": []map[string]any{
+    // The same idempotency_key is stored once, so a retry is safe
+    {"body": map[string]any{"to": "ada@example.com"}, "idempotency_key": "welcome-42"},
+}})
+req, _ := http.NewRequest("POST", "{{baseUrl}}/v1/queues/emails/messages", bytes.NewReader(body))
+req.Header.Set("Content-Type", "application/json")
+req.Header.Set("apikey", os.Getenv("TRUSS_QUEUE_KEY"))
+resp, err := http.DefaultClient.Do(req)
+if err != nil {
+    log.Fatal(err)
+}
+defer resp.Body.Close() // 202 means the messages are stored`,
+      curl: `curl -X POST "{{baseUrl}}/v1/queues/emails/messages" \\
+  -H "Content-Type: application/json" \\
+  -H "apikey: $TRUSS_QUEUE_KEY" \\
+  -d '{"messages":[{"body":{"to":"ada@example.com"},"idempotency_key":"welcome-42"}]}'`,
+    },
+  },
+  worker: {
+    label: "Run a Worker",
+    code: {
+      js: `// Create a queue key with "consume" under Settings, API Keys
+const queue = "{{baseUrl}}/v1/queues/emails"
+const post = async (path, body) => {
+  const resp = await fetch(queue + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", apikey: process.env.TRUSS_QUEUE_KEY },
+    body: JSON.stringify(body),
+  })
+  if (!resp.ok) throw new Error((await resp.json()).error)
+  return resp.json()
+}
+
+while (true) {
+  try {
+    // Waits up to 20 seconds for a message, so this loop is not busy
+    const { messages } = await post("/pull", { max_messages: 10, wait_seconds: 20 })
+    for (const message of messages) {
+      // Tell the queue that the work still goes on, so nobody else gets the message
+      const alive = setInterval(() => post("/extend", { lease_ids: messages.map((m) => m.lease_id) }).catch(() => {}), 10_000)
+      try {
+        await handle(message.body) // your code. It can run twice, so make that harmless
+        await post("/ack", { acks: [{ lease_id: message.lease_id }] })
+      } catch (err) {
+        await post("/ack", { retries: [{ lease_id: message.lease_id, error: String(err) }] })
+      } finally {
+        clearInterval(alive)
+      }
+    }
+  } catch (err) {
+    console.error(err)
+    await new Promise((r) => setTimeout(r, 2000))
+  }
+}`,
+      python: `import os, time, requests
+
+# Create a queue key with "consume" under Settings, API Keys
+queue = "{{baseUrl}}/v1/queues/emails"
+session = requests.Session()
+session.headers["apikey"] = os.environ["TRUSS_QUEUE_KEY"]
+
+def post(path, body):
+    resp = session.post(queue + path, json=body, timeout=30)
+    resp.raise_for_status()
+    return resp.json()
+
+while True:
+    try:
+        # Waits up to 20 seconds for a message, so this loop is not busy
+        for message in post("/pull", {"max_messages": 1, "wait_seconds": 20})["messages"]:
+            try:
+                handle(message["body"])  # your code. It can run twice, so make that harmless
+            except Exception as err:
+                post("/ack", {"retries": [{"lease_id": message["lease_id"], "error": str(err)}]})
+            else:
+                post("/ack", {"acks": [{"lease_id": message["lease_id"]}]})
+    except requests.RequestException as err:
+        print(err)
+        time.sleep(2)`,
+      go: `// post sends JSON to the queue and decodes the answer, see "Send Messages"
+for {
+    var got struct {
+        Messages []struct {
+            LeaseID string          \`json:"lease_id"\`
+            Body    json.RawMessage \`json:"body"\`
+        }
+    }
+    // Waits up to 20 seconds for a message, so this loop is not busy
+    if err := post("/pull", map[string]any{"max_messages": 1, "wait_seconds": 20}, &got); err != nil {
+        log.Print(err)
+        time.Sleep(2 * time.Second)
+        continue
+    }
+    for _, m := range got.Messages {
+        lease := []map[string]any{{"lease_id": m.LeaseID}}
+        answer := map[string]any{"acks": lease}
+        if err := handle(m.Body); err != nil { // your code. It can run twice, so make that harmless
+            lease[0]["error"] = err.Error()
+            answer = map[string]any{"retries": lease}
+        }
+        if err := post("/ack", answer, nil); err != nil {
+            log.Print(err)
+        }
+    }
+}`,
+      curl: `# Take up to 10 messages, and wait up to 20 seconds for the first
+curl -X POST "{{baseUrl}}/v1/queues/emails/pull" \\
+  -H "Content-Type: application/json" -H "apikey: $TRUSS_QUEUE_KEY" \\
+  -d '{"max_messages":10,"wait_seconds":20}'
+
+# Finish a message with the lease_id you got
+curl -X POST "{{baseUrl}}/v1/queues/emails/ack" \\
+  -H "Content-Type: application/json" -H "apikey: $TRUSS_QUEUE_KEY" \\
+  -d '{"acks":[{"lease_id":"LEASE_ID"}]}'`,
+    },
+  },
+  sql: {
+    label: "Send with Your Data (SQL)",
+    code: {
+      js: `// The order and its message are saved together, or neither is
+await client.query("begin")
+try {
+  const { rows } = await client.query("insert into orders (total) values ($1) returning id", [99])
+  await client.query("select truss_queue.send('emails', $1::jsonb)", [JSON.stringify({ order_id: rows[0].id })])
+  await client.query("commit")
+} catch (err) {
+  await client.query("rollback")
+  throw err
+}`,
+      python: `import json, os, psycopg
+
+# The order and its message are saved together, or neither is
+with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+    order_id = conn.execute("insert into orders (total) values (%s) returning id", (99,)).fetchone()[0]
+    conn.execute("select truss_queue.send('emails', %s::jsonb)", (json.dumps({"order_id": order_id}),))`,
+      go: `// The order and its message are saved together, or neither is
+err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+    var id int64
+    if err := tx.QueryRow(ctx, "insert into orders (total) values ($1) returning id", 99).Scan(&id); err != nil {
+        return err
+    }
+    _, err := tx.Exec(ctx, "select truss_queue.send('emails', jsonb_build_object('order_id', $1::bigint))", id)
+    return err
+})`,
+      curl: `-- In psql or the SQL editor. The order and its message are saved together, or neither is
+with new_order as (insert into orders (total) values (99) returning id)
+select truss_queue.send('emails', jsonb_build_object('order_id', id)) from new_order;`,
+    },
+  },
+  receive: {
+    label: "Receive at a URL",
+    code: {
+      js: `import crypto from "node:crypto"
+import express from "express"
+
+const key = Buffer.from(process.env.QUEUE_SIGNING_SECRET.replace("whsec_", ""), "base64")
+const app = express()
+
+app.post("/jobs", express.raw({ type: "*/*" }), async (req, res) => {
+  const id = req.get("webhook-id")
+  const sentAt = req.get("webhook-timestamp")
+  const expected = "v1," + crypto.createHmac("sha256", key).update(id + "." + sentAt + "." + req.body).digest("base64")
+  const valid = (req.get("webhook-signature") ?? "").split(" ").some((given) => given.length === expected.length && crypto.timingSafeEqual(Buffer.from(given), Buffer.from(expected)))
+  if (!valid || Math.abs(Date.now() / 1000 - sentAt) > 300) return res.sendStatus(401)
+  await handle(JSON.parse(req.body)) // your code. It can run twice: use the id to notice
+  res.sendStatus(204) // any other answer than 2xx is tried again
+})
+app.listen(3000)`,
+      python: `import base64, hashlib, hmac, json, os, time
+from flask import Flask, abort, request
+
+key = base64.b64decode(os.environ["QUEUE_SIGNING_SECRET"].removeprefix("whsec_"))
+app = Flask(__name__)
+
+@app.post("/jobs")
+def jobs():
+    message_id, sent_at = request.headers["webhook-id"], request.headers["webhook-timestamp"]
+    signed = f"{message_id}.{sent_at}.".encode() + request.get_data()
+    expected = "v1," + base64.b64encode(hmac.new(key, signed, hashlib.sha256).digest()).decode()
+    valid = any(hmac.compare_digest(given, expected) for given in request.headers["webhook-signature"].split(" "))
+    if not valid or abs(time.time() - int(sent_at)) > 300:
+        abort(401)
+    handle(json.loads(request.get_data()))  # your code. It can run twice: use the id to notice
+    return "", 204  # any other answer than 2xx is tried again`,
+      go: `key, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(os.Getenv("QUEUE_SIGNING_SECRET"), "whsec_"))
+
+http.HandleFunc("POST /jobs", func(w http.ResponseWriter, r *http.Request) {
+    body, _ := io.ReadAll(r.Body)
+    id, sentAt := r.Header.Get("webhook-id"), r.Header.Get("webhook-timestamp")
+    mac := hmac.New(sha256.New, key)
+    mac.Write([]byte(id + "." + sentAt + "." + string(body)))
+    expected := "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil))
+    valid := false
+    for _, given := range strings.Split(r.Header.Get("webhook-signature"), " ") {
+        valid = valid || hmac.Equal([]byte(given), []byte(expected))
+    }
+    at, _ := strconv.ParseInt(sentAt, 10, 64)
+    if age := time.Since(time.Unix(at, 0)).Abs(); !valid || age > 5*time.Minute {
+        w.WriteHeader(401)
+        return
+    }
+    if err := handle(body); err != nil { // your code. It can run twice: use the id to notice
+        w.WriteHeader(500) // tried again
+        return
+    }
+    w.WriteHeader(204)
+})`,
+      curl: `# Have Truss send each message to your app. The answer has the signing secret, once
+curl -X PUT "{{baseUrl}}/v1/queues/emails/push" \\
+  -H "Content-Type: application/json" -H "apikey: $TRUSS_SERVICE_KEY" \\
+  -d '{"url":"https://example.com/jobs"}'`,
+    },
+  },
+}
+
 const WEBHOOKS_SNIPPETS = {
   create: {
     label: "Create Webhook",
@@ -1921,7 +2169,7 @@ func webhookHandler(w http.ResponseWriter, r *http.Request) {
       curl: `# Webhook payload example (what your endpoint receives):
 # POST /hooks/truss
 # Content-Type: application/json
-# X-Webhook-Signature: sha256=abc123...
+# X-Truss-Signature: sha256=abc123...
 #
 # {
 #   "event": "INSERT",
@@ -1962,7 +2210,7 @@ function verifyWebhookSignature(payload, signature, secret) {
 
 // In your webhook handler:
 app.post("/hooks/truss", (req, res) => {
-  const signature = req.headers["x-webhook-signature"]
+  const signature = req.headers["x-truss-signature"]
   if (!verifyWebhookSignature(req.body, signature, "whsec_my_secret")) {
     return res.status(401).json({ error: "Invalid signature" })
   }
@@ -1980,7 +2228,7 @@ def verify_signature(payload: bytes, signature: str, secret: str) -> bool:
 # In your webhook handler:
 @app.route("/hooks/truss", methods=["POST"])
 def webhook():
-    sig = request.headers.get("X-Webhook-Signature", "")
+    sig = request.headers.get("X-Truss-Signature", "")
     if not verify_signature(request.data, sig, "whsec_my_secret"):
         return jsonify({"error": "Invalid signature"}), 401
     # Process verified webhook...`,
@@ -1994,7 +2242,7 @@ def webhook():
 
 func webhookHandler(w http.ResponseWriter, r *http.Request) {
     body, _ := io.ReadAll(r.Body)
-    sig := r.Header.Get("X-Webhook-Signature")
+    sig := r.Header.Get("X-Truss-Signature")
     if !verifySignature(body, sig, "whsec_my_secret") {
         http.Error(w, "Invalid signature", 401)
         return
@@ -2005,7 +2253,7 @@ func webhookHandler(w http.ResponseWriter, r *http.Request) {
 echo -n '{"event":"INSERT","table":"users","record":{"id":1}}' | \\
   openssl dgst -sha256 -hmac "whsec_my_secret"
 
-# Compare with the X-Webhook-Signature header value
+# Compare with the X-Truss-Signature header value
 # The header format is: sha256=<hex_digest>`,
     },
   },
@@ -2057,7 +2305,8 @@ const REALTIME_SNIPPETS = {
   subscribe: {
     label: "Subscribe",
     code: {
-      js: `// Connect to Truss Realtime via WebSocket
+      js: `// Run this on your server: table changes need a service_role key,
+// because row-level security is not applied to them.
 const ws = new WebSocket("{{wsUrl}}")
 
 ws.onopen = () => {
@@ -2076,13 +2325,13 @@ ws.onmessage = (event) => {
   const data = JSON.parse(event.data)
   switch (data.type) {
     case "INSERT":
-      console.log("New message:", data.record)
+      console.log("New message:", data.new)
       break
     case "UPDATE":
-      console.log("Updated:", data.record)
+      console.log("Updated:", data.new)
       break
     case "DELETE":
-      console.log("Deleted:", data.old_record)
+      console.log("Deleted:", data.old)
       break
   }
 }`,
@@ -2092,11 +2341,11 @@ import json
 def on_message(ws, message):
     data = json.loads(message)
     if data["type"] == "INSERT":
-        print("New record:", data["record"])
+        print("New record:", data["new"])
     elif data["type"] == "UPDATE":
-        print("Updated:", data["record"])
+        print("Updated:", data["new"])
     elif data["type"] == "DELETE":
-        print("Deleted:", data["old_record"])
+        print("Deleted:", data["old"])
 
 def on_open(ws):
     # Subscribe to changes on "messages" table
@@ -2131,7 +2380,7 @@ conn.WriteJSON(map[string]interface{}{
 for {
     var msg map[string]interface{}
     conn.ReadJSON(&msg)
-    fmt.Printf("[%s] %v\\n", msg["type"], msg["record"])
+    fmt.Printf("[%s] %v\\n", msg["type"], msg["new"])
 }`,
       curl: `# Connect via websocat (WebSocket CLI tool)
 # Install: cargo install websocat
@@ -2145,15 +2394,14 @@ websocat "{{wsUrl}}"
     },
   },
   filter: {
-    label: "Filtered Subscribe",
+    label: "Choose Events",
     code: {
-      js: `// Subscribe with filters — only specific events/tables
+      js: `// Only some events, and only some tables
 ws.send(JSON.stringify({
   type: "subscribe",
   table: "orders",
   schema: "public",
   events: ["INSERT"],  // Only new orders
-  filter: "status=eq.pending",  // Only pending orders
 }))
 
 // Subscribe to multiple tables
@@ -2164,13 +2412,12 @@ for (const table of ["users", "orders", "payments"]) {
     events: ["INSERT", "UPDATE"],
   }))
 }`,
-      python: `# Subscribe with filters
+      python: `# Only some events
 ws.send(json.dumps({
     "type": "subscribe",
     "table": "orders",
     "schema": "public",
     "events": ["INSERT"],
-    "filter": "status=eq.pending",
 }))
 
 # Subscribe to multiple tables
@@ -2180,12 +2427,11 @@ for table in ["users", "orders", "payments"]:
         "table": table,
         "events": ["INSERT", "UPDATE"],
     }))`,
-      go: `// Subscribe with filter
+      go: `// Only some events
 conn.WriteJSON(map[string]interface{}{
     "type":   "subscribe",
     "table":  "orders",
     "events": []string{"INSERT"},
-    "filter": "status=eq.pending",
 })
 
 // Multiple subscriptions
@@ -2196,15 +2442,16 @@ for _, table := range []string{"users", "orders", "payments"} {
         "events": []string{"INSERT", "UPDATE"},
     })
 }`,
-      curl: `# Subscribe with filter (via websocat)
-echo '{"type":"subscribe","table":"orders","events":["INSERT"],"filter":"status=eq.pending"}' | \\
+      curl: `# Only some events (via websocat)
+echo '{"type":"subscribe","table":"orders","events":["INSERT"]}' | \\
   websocat "{{wsUrl}}"`,
     },
   },
   react: {
     label: "React Hook",
     code: {
-      js: `// Custom React hook for Truss Realtime
+      js: `// Never put a service_role key in the browser. Connect to a WebSocket on your own
+// server, which holds the key and passes on only what this user may see.
 import { useEffect, useRef, useState, useCallback } from "react"
 
 function useTrussRealtime(table, events = ["INSERT", "UPDATE", "DELETE"]) {
@@ -2213,7 +2460,7 @@ function useTrussRealtime(table, events = ["INSERT", "UPDATE", "DELETE"]) {
   const [connected, setConnected] = useState(false)
 
   useEffect(() => {
-    ws.current = new WebSocket("{{wsUrl}}")
+    ws.current = new WebSocket("wss://your-app.example.com/live")
 
     ws.current.onopen = () => {
       setConnected(true)
@@ -2223,9 +2470,9 @@ function useTrussRealtime(table, events = ["INSERT", "UPDATE", "DELETE"]) {
     ws.current.onmessage = (event) => {
       const data = JSON.parse(event.data)
       setRecords(prev => {
-        if (data.type === "INSERT") return [...prev, data.record]
-        if (data.type === "UPDATE") return prev.map(r => r.id === data.record.id ? data.record : r)
-        if (data.type === "DELETE") return prev.filter(r => r.id !== data.old_record.id)
+        if (data.type === "INSERT") return [...prev, data.new]
+        if (data.type === "UPDATE") return prev.map(r => r.id === data.new.id ? data.new : r)
+        if (data.type === "DELETE") return prev.filter(r => r.id !== data.old.id)
         return prev
       })
     }
@@ -2277,7 +2524,7 @@ class TrussRealtime:
 
 # Usage:
 rt = TrussRealtime("{{wsUrl}}")
-rt.on("messages", lambda d: print(f"[{d['type']}] {d['record']}"))
+rt.on("messages", lambda d: print(f"[{d['type']}] {d.get('new')}"))
 asyncio.run(rt.connect())`,
       go: `// Go: Realtime client with reconnection
 type RealtimeClient struct {
@@ -2703,6 +2950,7 @@ const MODULE_MAP = {
   storage:   { snippets: STORAGE_SNIPPETS },
   search:    { snippets: SEARCH_SNIPPETS },
   webhooks:  { snippets: WEBHOOKS_SNIPPETS },
+  queues:    { snippets: QUEUES_SNIPPETS },
   realtime:  { snippets: REALTIME_SNIPPETS },
   edge:      { snippets: EDGE_SNIPPETS },
 };

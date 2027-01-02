@@ -17,10 +17,20 @@ export function parseToolsets(value) {
   return [...new Set(names)];
 }
 
+/** Where a client without credentials is sent to sign in. Null when only API keys are accepted. */
+export function signInConfig(env) {
+  if (/^(0|false|no|off)$/i.test((env.TRUSS_MCP_OAUTH || "").trim())) return null;
+  let url;
+  try { url = new URL(env.TRUSS_PUBLIC_URL); } catch { return null; }
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (url.pathname !== "/" || !(url.protocol === "https:" || (url.protocol === "http:" && local))) return null;
+  return { url: `${url.origin}/mcp`, metadata: `${url.origin}/.well-known/oauth-protected-resource/mcp` };
+}
+
 export function envConfig(env = process.env) {
   const maxChars = Number(env.TRUSS_MCP_MAX_CHARS || 60_000);
   if (!Number.isInteger(maxChars) || maxChars < 1000) throw new Error("TRUSS_MCP_MAX_CHARS must be a whole number of at least 1000.");
-  return { readOnly: isTrue(env.TRUSS_MCP_READ_ONLY), toolsets: parseToolsets(env.TRUSS_MCP_TOOLSETS), maxChars };
+  return { signIn: signInConfig(env), readOnly: isTrue(env.TRUSS_MCP_READ_ONLY), toolsets: parseToolsets(env.TRUSS_MCP_TOOLSETS), maxChars };
 }
 
 export function narrow(base, { readOnly, toolsets } = {}) {
@@ -28,6 +38,7 @@ export function narrow(base, { readOnly, toolsets } = {}) {
   return { ...base, readOnly: base.readOnly || isTrue(readOnly), toolsets: base.toolsets.filter((t) => wanted.includes(t)) };
 }
 
-export function selectTools({ readOnly, toolsets }) {
-  return TOOLS.filter((t) => toolsets.includes(t.set) && (!readOnly || t.access === "read"));
+/** `routes` is set for agents that signed in through the browser: what their approval covers. */
+export function selectTools({ readOnly, toolsets, routes }) {
+  return TOOLS.filter((t) => toolsets.includes(t.set) && (!readOnly || t.access === "read") && (!routes || t.routes.every((r) => routes.includes(r))));
 }

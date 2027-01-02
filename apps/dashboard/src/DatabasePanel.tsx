@@ -55,7 +55,7 @@ SyntaxHighlighter.registerLanguage("java", java);
 import {
   DATABASE_NAV_SECTIONS,
   databaseIcon, formatBytes,
-  ERD_NODE_TYPES, InteractiveErd, apiFetch,
+  ERD_NODE_TYPES, InteractiveErd, IS_PLATFORM, apiFetch,
 } from "./types";
 import { VectorDocsCard } from "./panels/db/VectorDocsCard";
 import { RolesManager } from "./panels/db/RolesManager";
@@ -3845,7 +3845,7 @@ export function renderDatabaseMain(s: any): React.JSX.Element | null {
                 </div>
               </div>
               {consumptionHistory.length === 0 ? (
-                <div className="py-8 text-center text-xs text-slate-500">No usage snapshots yet. Snapshots are captured automatically on a schedule.</div>
+                <div className="py-8 text-center text-xs text-slate-500">{IS_PLATFORM ? "No usage snapshots yet. Snapshots are captured automatically on a schedule." : "Usage history is recorded on Truss Cloud only. The figures above are live."}</div>
               ) : (
                 <div className="space-y-4">
                   {/* DB size chart */}

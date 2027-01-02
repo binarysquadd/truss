@@ -1,0 +1,64 @@
+@font-face { font-family: "DM Sans"; font-weight: 400 700; font-display: swap; src: url("fonts/dm-sans.woff2") format("woff2"); }
+@font-face { font-family: "DM Serif Display"; font-weight: 400; font-display: swap; src: url("fonts/dm-serif-display.woff2") format("woff2"); }
+
+:root {
+  --md-text-font: "DM Sans";
+  --md-code-font: ui-monospace, SFMono-Regular, Menlo, Consolas;
+  --truss-serif: "DM Serif Display", Georgia, serif;
+}
+
+[data-md-color-scheme="default"] {
+  --md-default-bg-color: #faf9f6;
+  --md-default-fg-color: #1a1a1a;
+  --md-default-fg-color--light: #4b5563;
+  --md-primary-fg-color: #9f1239;
+  --md-primary-bg-color: #fff;
+  --md-accent-fg-color: #be123c;
+  --md-accent-fg-color--transparent: #9f12391a;
+  --md-typeset-a-color: #9f1239;
+  --md-code-bg-color: #f3f1ec;
+  --truss-mark: #9f1239;
+  --truss-rule: #ddd9d0;
+  --truss-beta-bg: #fef3c7;
+  --truss-beta-fg: #78350f;
+}
+
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color: #9f1239;
+  --md-primary-bg-color: #fff;
+  --md-accent-fg-color: #fda4af;
+  --md-accent-fg-color--transparent: #fda4af1f;
+  --md-typeset-a-color: #fda4af;
+  --truss-mark: #fb7185;
+  --truss-rule: #ffffff26;
+  --truss-beta-bg: #3b2f0b;
+  --truss-beta-fg: #fef3c7;
+}
+
+.md-logo svg { color: var(--truss-mark); fill: none; }
+
+.md-typeset h1 { font-family: var(--truss-serif); font-weight: 400; letter-spacing: 0; color: var(--md-default-fg-color); }
+.md-typeset h2 { font-weight: 700; }
+.md-typeset a:not(.md-button, .headerlink, .md-content__button) { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.18em; }
+.md-typeset table:not([class]) { font-size: 0.72rem; }
+
+.md-banner { background: var(--truss-beta-bg); color: var(--truss-beta-fg); }
+.md-banner .md-banner__inner { margin: 0 auto; padding: 0.35rem 0.8rem; font-size: 0.68rem; text-align: center; }
+.md-typeset .truss-beta { padding: 0.05rem 0.35rem; border-radius: 0.15rem; border: 1px solid currentColor; font-size: 0.6rem; }
+.md-banner.md-banner .md-typeset a, .md-banner .md-banner__inner a { color: inherit; }
+
+.truss-page-info { margin-top: 2.5rem; padding-top: 0.8rem; border-top: 1px solid var(--truss-rule); font-size: 0.68rem; color: var(--md-default-fg-color--light); }
+
+/* Home page */
+.md-typeset .truss-lead { max-width: 34rem; font-size: 1rem; line-height: 1.55; }
+.md-typeset .truss-demo { width: 100%; margin: 1.6rem 0; }
+.md-typeset .truss-demo video { display: block; width: 100%; height: auto; border: 1px solid var(--truss-rule); border-radius: 0.3rem; }
+.md-typeset .truss-demo figcaption { max-width: none; margin: 0.5rem 0 0; font-style: normal; font-size: 0.7rem; text-align: left; color: var(--md-default-fg-color--light); }
+
+@media (max-width: 44.9em) {
+  .md-typeset table:not([class]) :is(th, td) { min-width: 0; padding: 0.6em 0.7em; }
+}
+
+/* Long shell commands wrap, so no option is hidden off the right edge. */
+.md-typeset .language-bash pre > code { white-space: pre-wrap; overflow-wrap: anywhere; padding-right: 3em; }
+[data-md-color-scheme="slate"] .md-typeset h1 { color: #fff; }

@@ -1,121 +1,127 @@
+// Webhooks for sign-in events of the whole server. For server administrators only.
 import express from "express";
 import crypto from "node:crypto";
+import { z } from "zod";
 import { getPool } from "../lib/state.js";
-import { adminMiddleware } from "../lib/session.js";
+import { ensureInternalSchema, writeAuditLog } from "../lib/internal.js";
+import { serverAdmin } from "../lib/session.js";
 import { assertPublicUrl, fetchPublic } from "../lib/ssrf.js";
-
+import { decryptValue, encryptValue } from "./connections.js";
 import logger from "../lib/logger.js";
 
 const log = logger.child({ module: "auth-webhooks" });
 
 export const router = express.Router();
 
-// ---------------------------------------------------------------------------
-// Auth Webhooks — CRUD + test-fire
-// ---------------------------------------------------------------------------
+export const AUTH_EVENTS = ["auth.login", "auth.register", "auth.recovery", "auth.verification", "auth.logout"];
+const MAX_WEBHOOKS = 20;
+const keyOf = (tenantId) => `auth_webhooks_${tenantId}`;
 
-router.get("/api/auth/webhooks", adminMiddleware, async (req, res) => {
-  const tenantId = req.tenant?.id;
-  if (!tenantId) return res.status(401).json({ error: "Authentication required." });
+const webhookShape = z.object({
+  id: z.string().max(64).optional(),
+  name: z.string().trim().max(100).default(""),
+  url: z.string().trim().max(2000).pipe(z.url("Enter a full webhook URL.")),
+  secret: z.string().max(200).default(""),
+  events: z.array(z.enum(AUTH_EVENTS, "Unknown event.")).min(1, "Choose at least one event."),
+  enabled: z.boolean().default(true),
+});
+
+function parse(value) {
   try {
-    const pool = getPool();
-    const { rows } = await pool.query(
-      `SELECT value FROM truss_internal.billing_config WHERE key = $1 AND tenant_id IS NULL`,
-      [`auth_webhooks_${tenantId}`]
-    );
-    const webhooks = rows[0]?.value ? JSON.parse(rows[0].value) : [];
-    return res.json({ webhooks });
-  } catch (e) {
-    return res.status(500).json({ error: e instanceof Error ? e.message : "Failed to load auth webhooks" });
+    const list = JSON.parse(value || "[]");
+    // Webhooks saved before 0.5.1 have no id.
+    return Array.isArray(list) ? list.map((hook, i) => ({ ...hook, id: hook.id || `saved-${i}` })) : [];
+  } catch { return []; }
+}
+
+async function load(tenantId) {
+  await ensureInternalSchema();
+  const { rows } = await getPool().query(`select value from truss_internal.billing_config where key = $1 and tenant_id is null`, [keyOf(tenantId)]);
+  return parse(rows[0]?.value);
+}
+
+// The secret stays on the server; the console only learns that there is one.
+const shown = ({ secret, ...hook }) => ({ ...hook, secret: "", hasSecret: Boolean(secret) });
+
+const sign = (body, secret) => crypto.createHmac("sha256", decryptValue(secret)).update(body).digest("hex");
+
+const post = async (hook, body) => fetchPublic(hook.url, {
+  method: "POST", body,
+  headers: { "Content-Type": "application/json", ...(hook.secret ? { "X-Webhook-Signature": sign(body, hook.secret) } : {}) },
+});
+
+const fail = (res, err, what) => {
+  if (err instanceof z.ZodError) return res.status(400).json({ error: err.issues[0].message });
+  log.error({ err: err.message }, what);
+  return res.status(500).json({ error: what });
+};
+
+router.get("/api/auth/webhooks", serverAdmin, async (req, res) => {
+  try {
+    return res.json({ webhooks: (await load(req.tenant.id)).map(shown) });
+  } catch (err) {
+    return fail(res, err, "Failed to load auth webhooks.");
   }
 });
 
-router.put("/api/auth/webhooks", adminMiddleware, async (req, res) => {
-  const { webhooks } = req.body || {};
-  if (!Array.isArray(webhooks)) return res.status(400).json({ error: "webhooks array is required" });
-  const tenantId = req.tenant?.id;
-  if (!tenantId) return res.status(401).json({ error: "Authentication required." });
-  // Reject private/internal URLs at store time (SSRF defense-in-depth).
-  for (const hook of webhooks) {
-    if (!hook?.url) continue;
-    try { await assertPublicUrl(hook.url); }
-    catch (e) { return res.status(400).json({ error: `Invalid webhook url: ${e.message}` }); }
-  }
+router.put("/api/auth/webhooks", serverAdmin, async (req, res) => {
   try {
-    const pool = getPool();
-    await pool.query(
-      `INSERT INTO truss_internal.billing_config (key, value, tenant_id) VALUES ($1, $2, NULL)
-       ON CONFLICT (key) WHERE tenant_id IS NULL DO UPDATE SET value = $2, updated_at = now()`,
-      [`auth_webhooks_${tenantId}`, JSON.stringify(webhooks)]
-    );
-    return res.json({ ok: true });
-  } catch (e) {
-    return res.status(500).json({ error: e instanceof Error ? e.message : "Failed to save auth webhooks" });
-  }
-});
-
-router.post("/api/auth/webhooks/test", adminMiddleware, async (req, res) => {
-  const { url, secret, event } = req.body || {};
-  if (!url) return res.status(400).json({ error: "url is required" });
-  if (!req.tenant?.id) return res.status(401).json({ error: "Authentication required." });
-  try { await assertPublicUrl(url); } catch (e) { return res.status(400).json({ error: e.message }); }
-
-  const testEvent = event || "auth.login";
-  const payload = {
-    event: testEvent,
-    timestamp: new Date().toISOString(),
-    data: {
-      identity_id: "00000000-0000-0000-0000-000000000000",
-      email: "test@example.com",
-      traits: { email: "test@example.com", name: "Test User" },
-      method: "password",
-    },
-  };
-
-  const headers = { "Content-Type": "application/json" };
-  if (secret) {
-    const sig = crypto.createHmac("sha256", secret).update(JSON.stringify(payload)).digest("hex");
-    headers["X-Webhook-Signature"] = sig;
-  }
-
-  try {
-    const resp = await fetchPublic(url, { method: "POST", headers, body: JSON.stringify(payload) });
-    return res.json({ ok: true, status: resp.status });
-  } catch (e) {
-    return res.status(502).json({ error: e instanceof Error ? e.message : "Webhook request failed" });
-  }
-});
-
-// ---------------------------------------------------------------------------
-// fireAuthWebhooks — fire-and-forget delivery to auth webhooks
-// ---------------------------------------------------------------------------
-
-export function fireAuthWebhooks(tenantId, event, payload, pool) {
-  if (!pool) return;
-  pool.query(
-    `SELECT value FROM truss_internal.billing_config WHERE key = $1`,
-    [`auth_webhooks_${tenantId}`]
-  ).then(({ rows }) => {
-    if (!rows[0]?.value) return;
-    let webhooks;
-    try { webhooks = JSON.parse(rows[0].value); } catch { return; }
-    if (!Array.isArray(webhooks)) return;
-
-    const body = JSON.stringify({ event, timestamp: new Date().toISOString(), data: payload });
-
-    for (const hook of webhooks) {
-      if (!hook.enabled || !hook.url) continue;
-      if (!hook.events || !hook.events.includes(event)) continue;
-
-      const headers = { "Content-Type": "application/json" };
-      if (hook.secret) {
-        headers["X-Webhook-Signature"] = crypto.createHmac("sha256", hook.secret).update(body).digest("hex");
-      }
-
-      // SSRF guard at DELIVERY time (not just /test): a stored url could point at
-      // cloud metadata / internal hosts and this fires on every auth event.
-      fetchPublic(hook.url, { method: "POST", headers, body })
-        .catch((err) => log.warn({ webhook: hook.name, url: hook.url, event, err: err?.message }, "Auth webhook delivery skipped/failed"));
+    const { webhooks } = z.object({ webhooks: z.array(webhookShape, "webhooks must be a list.").max(MAX_WEBHOOKS, `At most ${MAX_WEBHOOKS} webhooks.`) }).parse(req.body);
+    for (const { url } of webhooks) {
+      try { await assertPublicUrl(url); } catch (err) { return res.status(400).json({ error: `Invalid webhook url: ${err.message}` }); }
     }
-  }).catch((err) => log.warn({ tenantId, event, err: err?.message }, "Failed to load auth webhooks for delivery"));
+    const saved = new Map((await load(req.tenant.id)).map((hook) => [hook.id, hook]));
+    const next = webhooks.map((hook) => {
+      const before = saved.get(hook.id);
+      // A stored secret only stays with the address it was made for.
+      const secret = hook.secret ? encryptValue(hook.secret) : before?.url === hook.url ? before.secret || "" : "";
+      return { ...hook, id: before ? hook.id : crypto.randomUUID(), secret };
+    });
+    await getPool().query(
+      `insert into truss_internal.billing_config (key, value, tenant_id) values ($1, $2, null)
+       on conflict (key) where tenant_id is null do update set value = $2, updated_at = now()`,
+      [keyOf(req.tenant.id), JSON.stringify(next)]
+    );
+    await writeAuditLog(req.tenant.email || req.tenant.id, "admin.auth_webhooks.update", "settings", null, { count: next.length }, req.tenant.id);
+    return res.json({ ok: true, webhooks: next.map(shown) });
+  } catch (err) {
+    return fail(res, err, "Failed to save auth webhooks.");
+  }
+});
+
+router.post("/api/auth/webhooks/test", serverAdmin, async (req, res) => {
+  try {
+    const { id, url, secret, event } = z.object({
+      id: z.string().max(64).optional(), url: z.url("url is required").max(2000), secret: z.string().max(200).default(""), event: z.enum(AUTH_EVENTS, "Unknown event.").default("auth.login"),
+    }).parse(req.body);
+    try { await assertPublicUrl(url); } catch (err) { return res.status(400).json({ error: err.message }); }
+    const saved = secret ? null : (await load(req.tenant.id)).find((hook) => hook.id === id && hook.url === url);
+    const body = JSON.stringify({
+      event, timestamp: new Date().toISOString(), test: true,
+      data: { identity_id: "00000000-0000-0000-0000-000000000000", email: "test@example.com" },
+    });
+    try {
+      const answer = await post({ url, secret: secret || saved?.secret }, body);
+      return res.json({ ok: answer.status >= 200 && answer.status < 300, status: answer.status });
+    } catch (err) {
+      return res.status(502).json({ error: err instanceof Error ? err.message : "Webhook request failed" });
+    }
+  } catch (err) {
+    return fail(res, err, "Webhook test failed.");
+  }
+});
+
+/** Tells every webhook that asked for this event. Never waits and never throws. */
+export function fireAuthWebhooks(event, data) {
+  const deliver = async () => {
+    const { rows } = await getPool().query(
+      `select c.value from truss_internal.billing_config c join truss_internal.tenants t on c.key = 'auth_webhooks_' || t.id
+       where c.tenant_id is null and t.status = 'active'`);
+    const body = JSON.stringify({ event, timestamp: new Date().toISOString(), data });
+    for (const hook of rows.flatMap((row) => parse(row.value))) {
+      if (!hook.enabled || !hook.url || !hook.events?.includes(event)) continue;
+      post(hook, body).catch((err) => log.warn({ webhook: hook.name, event, err: err?.message }, "auth webhook was not delivered"));
+    }
+  };
+  if (getPool()) deliver().catch((err) => log.warn({ event, err: err?.message }, "could not load auth webhooks"));
 }

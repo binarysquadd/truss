@@ -11,7 +11,7 @@
   <a href="https://docs.truss.binarysquad.org"><b>Docs</b></a> ·
   <a href="docs/INSTALL.md"><b>Install</b></a> ·
   <a href="docs/FEATURES.md">Features</a> ·
-  <a href="https://truss.binarysquad.org">Truss Cloud</a> ·
+  <a href="https://truss.binarysquad.org">Website</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
@@ -39,14 +39,15 @@ plain Postgres, on your own machines.
 
 | | |
 |---|---|
-| **Database** | A read-only SQL editor, schema browser and diagrams, instant REST API, row-level security, full-text search, vectors (with a Postgres that has pgvector), branches and scheduled backups |
+| **Database** | A read-only SQL editor, schema browser and diagrams, instant REST API, row-level security, full-text search, vectors, branches and scheduled backups |
 | **Authentication** | Email and password, password recovery, social sign-in, passkeys and multi-factor |
 | **Permissions** | Fine-grained, relationship-based access control, for questions like "can this person edit this document?" |
 | **OAuth2 / OIDC** | Let other apps sign in with yours |
 | **Storage** | S3-compatible buckets, with links that expire |
-| **Realtime and webhooks** | Row changes sent to browsers and to your own services |
+| **Queues** | Background jobs on your Postgres: retries, ordering, a list of failed jobs, and sending in the same transaction as your data |
+| **Realtime and webhooks** | Row changes sent to browsers and to your own services, with retries |
 | **Everyday extras** | Cache, feature flags, an API gateway, API keys and audit logs |
-| **AI agents** | An MCP server with 40 tools, so Claude or Cursor can work with your backend within limits you set |
+| **AI agents** | An MCP server with 48 tools, so Claude or Cursor can work with your backend. You approve each agent in the browser and choose what it may do |
 
 ## Why teams pick it
 
@@ -61,17 +62,17 @@ plain Postgres, on your own machines.
 
 ## Get started
 
-On an Intel or AMD machine with Docker installed, one command brings up the whole stack:
+One Linux server with about 4 GB of memory runs all of it. Point a domain at the server, then:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/binarysquadd/truss/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/binarysquadd/truss/main/install.sh | sh -s -- --domain app.example.com
 ```
 
-Then open `http://localhost:3000`. The [install guide](docs/INSTALL.md) covers your first sign-in,
-Kubernetes, and what to set before going live.
+It installs Docker if it is missing, makes the secrets, gets a certificate and shows your login. No domain?
+Use `--domain auto`. On your own computer, leave the option out and open `http://localhost:3000`.
 
-> The published images are for Intel/AMD (`linux/amd64`) only for now. They do not run on ARM machines
-> such as Apple Silicon Macs, AWS Graviton or Raspberry Pi.
+Later, `./truss backup`, `./truss update` and `./truss restore` look after it. The
+[install guide](docs/INSTALL.md) covers Kubernetes, and what to set before going live.
 
 ## How it works
 
@@ -85,11 +86,10 @@ Truss stands on [PostgreSQL](https://www.postgresql.org), [Ory](https://www.ory.
 [RustFS](https://rustfs.com), [Valkey](https://valkey.io) and [flagd](https://flagd.dev). We are
 grateful to the people who build them.
 
-## Self-hosted or managed
+## One edition
 
-This repository is the complete self-hosted edition: one organization, project and environment per
-install, with every feature above. If you would rather not run it yourself,
-[Truss Cloud](https://truss.binarysquad.org) is the managed version with multiple organizations.
+This repository is the complete product, with every feature above. There is no paid plan and no hosted
+version. Each install has one organization, project and environment.
 
 ## Learn more
 

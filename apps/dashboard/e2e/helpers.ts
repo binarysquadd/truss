@@ -21,7 +21,7 @@ export async function loadDashboard(page: Page) {
 }
 
 // Platform tabs that may be under a collapsible group
-const PLATFORM_LABELS = ["api", "permissions", "realtime", "webhooks", "search", "oauth2", "routes", "feature flags"];
+const PLATFORM_LABELS = ["api", "permissions", "realtime", "queues", "webhooks", "search", "oauth2", "api gateway", "feature flags"];
 
 /** Click a Pane A navigation item by its visible text label. */
 export async function navigateTo(page: Page, label: string) {

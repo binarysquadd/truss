@@ -1,7 +1,9 @@
+import { signupAllowed } from "./signup.js";
+import { isInstanceAdmin } from "./admin.js";
 import crypto from "node:crypto";
 import { getPool, getPoolForDatabase } from "./state.js";
 import { getTenantDbName, provisionTenantDatabase, dataTenantId, ensureTenantDatabase } from "./tenant-db.js";
-import { logLogin, logSecurityEvent } from "./observability.js";
+import { closeSessionClients } from "./realtime.js";
 import { ensureInternalSchema, writeAuditLog } from "./internal.js";
 import { generateApiKey } from "./api-keys.js";
 import { encryptValue } from "../routes/connections.js";
@@ -30,7 +32,6 @@ function sanitizeError(error) {
 
 const KRATOS_PUBLIC_URL = process.env.KRATOS_PUBLIC_URL || "http://127.0.0.1:4433";
 let AUTH_REQUIRED = process.env.TRUSS_AUTH_REQUIRED !== "false"; // default true
-const ADMIN_IDENTITY_IDS = (process.env.TRUSS_ADMIN_IDENTITY_IDS || "").split(",").map(s => s.trim()).filter(Boolean);
 
 // Safety: force auth on in production even if TRUSS_AUTH_REQUIRED=false
 if (!AUTH_REQUIRED && process.env.NODE_ENV === "production") {
@@ -57,11 +58,29 @@ export function invalidateSessionCache(sessionToken) {
   if (sessionToken) sessionCache.delete(sessionToken);
 }
 
+/** Forgets a person on this server at once, instead of when their cached session runs out. */
+export function forgetIdentity(identityId) {
+  for (const [token, { tenant }] of sessionCache) {
+    if (tenant.identityId !== identityId) continue;
+    sessionCache.delete(token);
+    closeSessionClients(token);
+  }
+}
+
+/** Shows a changed name at once in sessions that are already open. */
+export function updateCachedTenant(tenantId, changes) {
+  for (const { tenant } of sessionCache.values()) if (tenant.id === tenantId) Object.assign(tenant, changes);
+}
+
+/** The session token in our cookie, or null. */
+export function sessionTokenOf(req) {
+  const match = (req.headers.cookie || "").split(";").map(c => c.trim()).find(c => c.startsWith("truss_session="));
+  return match ? match.split("=").slice(1).join("=") : null;
+}
+
+/** The signed-in person, or null. Throws when the sign-in service or the database cannot answer. */
 export async function verifySession(req) {
-  // Extract truss_session token from our cookie
-  const cookieHeader = req.headers.cookie || "";
-  const match = cookieHeader.split(";").map(c => c.trim()).find(c => c.startsWith("truss_session="));
-  const sessionToken = match ? match.split("=").slice(1).join("=") : null;
+  const sessionToken = sessionTokenOf(req);
   if (!sessionToken) return null;
 
   // Check cache
@@ -74,6 +93,7 @@ export async function verifySession(req) {
       headers: { "x-session-token": sessionToken },
       signal: AbortSignal.timeout(5000),
     });
+    if (resp.status >= 500) throw new Error(`Kratos answered ${resp.status}`);
     if (!resp.ok) return null;
 
     const session = await resp.json();
@@ -85,31 +105,37 @@ export async function verifySession(req) {
     const pool = getPool();
     if (!pool) return null;
 
-    let result = await pool.query(
+    const findTenant = () => pool.query(
       `SELECT id, identity_id, email, display_name, plan, is_admin, status FROM truss_internal.tenants WHERE identity_id = $1`,
       [identityId]
     );
+    let result = await findTenant();
 
     if (result.rows.length === 0) {
       // Auto-provision tenant on first login. Single-instance core has no plans/trials.
-      const isAdmin = ADMIN_IDENTITY_IDS.includes(identityId) || session.identity?.metadata_public?.truss_admin === true;
+      const isAdmin = isInstanceAdmin(false, identityId, session.identity);
       const initialPlan = "business";
       result = await pool.query(
         `INSERT INTO truss_internal.tenants (identity_id, email, display_name, is_admin, plan)
-         VALUES ($1, $2, $3, $4, $5) RETURNING id, identity_id, email, display_name, plan, is_admin`,
+         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (identity_id) DO NOTHING RETURNING id, identity_id, email, display_name, plan, is_admin`,
         [identityId, email, email.split("@")[0], isAdmin, initialPlan]
       );
-      // Insert default billing config for new tenant
-      const tenantId = result.rows[0].id;
-      await pool.query(
-        `INSERT INTO truss_internal.billing_config (key, value, tenant_id) VALUES ('plan', $2, $1) ON CONFLICT DO NOTHING`,
-        [tenantId, initialPlan]
-      );
+      if (result.rows.length === 0) {
+        // Another of this person's first requests made the account, and sets up its defaults.
+        result = await findTenant();
+      } else {
+        // Insert default billing config for new tenant
+        const tenantId = result.rows[0].id;
+        await pool.query(
+          `INSERT INTO truss_internal.billing_config (key, value, tenant_id) VALUES ('plan', $2, $1) ON CONFLICT DO NOTHING`,
+          [tenantId, initialPlan]
+        );
 
-      // Auto-provision default org + project (fire-and-forget, don't block login)
-      autoProvisionDefaults(tenantId, email, pool).catch(err => {
-        log.warn({ err: err.message, tenantId }, "failed to auto-provision defaults for new tenant");
-      });
+        // Auto-provision default org + project (fire-and-forget, don't block login)
+        autoProvisionDefaults(tenantId, email, pool).catch(err => {
+          log.warn({ err: err.message, tenantId }, "failed to auto-provision defaults for new tenant");
+        });
+      }
     }
 
     // Update last_login_at
@@ -125,25 +151,16 @@ export async function verifySession(req) {
       email: tenant.email,
       displayName: tenant.display_name,
       plan: tenant.plan,
-      isAdmin: tenant.is_admin || ADMIN_IDENTITY_IDS.includes(tenant.identity_id) || session.identity?.metadata_public?.truss_admin === true,
+      isAdmin: isInstanceAdmin(tenant.is_admin, tenant.identity_id, session.identity),
     };
 
     // Cache
     sessionCache.set(sessionToken, { tenant: tenantInfo, expiresAt: Date.now() + CACHE_TTL_MS });
 
-    // Log successful login (fire-and-forget)
-    const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.ip || "";
-    const ua = req.headers["user-agent"] || "";
-    logLogin(tenantInfo.id, identityId, ip, ua, true);
-
     return tenantInfo;
   } catch (err) {
     log.error({ err: err.message }, "session verification error");
-    // Log failed login attempt
-    const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.ip || "";
-    logLogin(null, null, ip, req.headers["user-agent"] || "", false);
-    logSecurityEvent("failed_login", { error: err.message }, ip, null);
-    return null;
+    throw err;
   }
 }
 
@@ -259,7 +276,7 @@ async function autoProvisionDefaults(tenantId, email, pool) {
 
 // Exempt paths that don't need auth
 // Paths that skip auth entirely (login/register must be reachable without a session)
-const EXEMPT_PATHS = ["/api/health", "/api/auth/login", "/api/auth/register", "/api/auth/recovery", "/api/billing/webhook", "/api/sample-app/demo"];
+const EXEMPT_PATHS = ["/api/health", "/api/auth/login", "/api/auth/register", "/api/auth/recovery", "/api/auth/verification", "/api/billing/webhook", "/api/sample-app/demo"];
 
 export function sessionMiddleware(req, res, next) {
   // Skip auth for exempt paths
@@ -306,20 +323,27 @@ export function sessionMiddleware(req, res, next) {
   verifySession(req).then(tenant => {
     if (!tenant) {
       // /api/auth/session should return 401 gracefully, not block
-      if (req.path === "/api/auth/session") return res.status(401).json({ error: "Not authenticated" });
+      if (req.path === "/api/auth/session") return res.status(401).json({ error: "Not authenticated", signupEnabled: signupAllowed() });
       return res.status(401).json({ error: "Authentication required. Please log in." });
     }
     req.tenant = tenant;
     next();
   }).catch(() => {
-    if (req.path === "/api/auth/session") return res.status(401).json({ error: "Not authenticated" });
-    res.status(401).json({ error: "Authentication required." });
+    // Not a 401: the dashboard would sign the person out because of a short outage.
+    res.status(503).json({ error: "The sign-in service is not available. Please try again." });
   });
 }
 
 export function adminMiddleware(req, res, next) {
   // Demo users get read-only admin access — demoWriteProtection blocks mutations separately
   if (!req.tenant?.isAdmin && !req.tenant?.isDemo) return res.status(403).json({ error: "Admin access required." });
+  next();
+}
+
+/** For everything that touches other people's accounts. Demo visitors get past adminMiddleware, but never this. */
+export function serverAdmin(req, res, next) {
+  if (!req.tenant) return res.status(401).json({ error: "Authentication required. Please log in." });
+  if (!req.tenant.isAdmin || req.tenant.isDemo || req.apiKey) return res.status(403).json({ error: "Admin access required." });
   next();
 }
 
@@ -430,7 +454,7 @@ function requirePermission(...abilities) {
 // Resolves the tenant's dedicated database pool and attaches it to req.tenantPool.
 
 const SKIP_TENANT_POOL_PREFIXES = [
-  "/api/auth/", "/api/billing/", "/api/admin/", "/api/orgs/",
+  "/api/auth/", "/api/billing/", "/api/admin/", "/api/orgs/", "/api/invites/",
   "/api/settings/", "/api/dev/", "/api/health",
 ];
 

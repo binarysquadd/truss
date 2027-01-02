@@ -1,0 +1,266 @@
+#!/bin/sh
+# Day-to-day commands for a Truss install. install.sh puts this next to your env file.
+set -eu
+
+HERE=$(cd "$(dirname "$(readlink "$0" 2>/dev/null || echo "$0")")" && pwd)
+cd "$HERE"
+COMPOSE=docker-compose.selfhosted.yml
+ENVFILE=.env.selfhosted
+INSTALLER=https://raw.githubusercontent.com/binarysquadd/truss/main/install.sh
+
+say() { printf '\033[0;36m=>\033[0m %s\n' "$1"; }
+die() { printf '\033[0;31merror:\033[0m %s\n' "$1" >&2; exit 1; }
+
+usage() {
+  cat <<TEXT
+Usage: truss <command>
+
+  status                 what is running, and the address
+  logs [service]         follow the logs
+  start | stop | restart
+  password               the first admin password
+  domain <name>          serve on your domain with automatic HTTPS
+  domain auto            the same with a free name made from this server's address (sslip.io)
+  domain off             back to http://localhost
+  gateway <name>         serve the API gateway on a second domain name, or off
+  set NAME=value ...     change settings and apply them
+  backup [file]          save the database, files and secrets in one file
+  restore <file>         replace everything with a backup
+  update [version]       back up, then move to the newest release
+  uninstall              remove the containers, keep the data
+  uninstall --delete-data
+  compose ...            any docker compose command
+
+Folder: $HERE
+TEXT
+}
+
+find_docker() {
+  DOCKER=docker
+  if ! docker info >/dev/null 2>&1; then
+    if [ "$(id -u)" != 0 ] && command -v sudo >/dev/null 2>&1 && sudo docker info >/dev/null 2>&1; then DOCKER="sudo docker"
+    else die "Docker is not running, or you may not use it."; fi
+  fi
+}
+dc() {
+  if $DOCKER compose version >/dev/null 2>&1; then $DOCKER compose -f "$COMPOSE" --env-file "$ENVFILE" "$@"
+  else docker-compose -f "$COMPOSE" --env-file "$ENVFILE" "$@"; fi
+}
+
+get() { sed -n "s/^$1=//p" "$ENVFILE" | tail -1 | sed "s/^'\(.*\)'\$/\1/; s/^\"\(.*\)\"\$/\1/"; }
+
+# put NAME VALUE: replaces the line, or adds it. An empty value removes it.
+put() {
+  case "$1" in '' | [0-9]* | *[!A-Z0-9_]*) die "'$1' is not a setting name." ;; esac
+  case "$2" in
+    *"'"* | *"
+"*) die "the value of $1 cannot contain a single quote or a line break." ;;
+    *[!A-Za-z0-9_./:@%+,=-]*) line="$1='$2'" ;;
+    *) line="$1=$2" ;;
+  esac
+  (umask 077; grep -v "^$1=" "$ENVFILE" > "$ENVFILE.new" || true; [ -z "$2" ] || printf '%s\n' "$line" >> "$ENVFILE.new")
+  mv "$ENVFILE.new" "$ENVFILE"
+}
+
+# profile NAME on|off: changes the list of optional parts.
+profile() {
+  list=$(get COMPOSE_PROFILES | tr ',' '\n' | grep -vx "$1" || true)
+  if [ "$2" = on ]; then list="$list
+$1"; fi
+  put COMPOSE_PROFILES "$(printf '%s\n' "$list" | sed '/^$/d' | paste -sd, -)"
+}
+
+url() { u=$(get TRUSS_PUBLIC_URL); echo "${u:-http://localhost:3000}"; }
+
+public_ip() { curl -4 -fsS -m 10 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | sed -n 's/^ip=//p'; }
+address_of() {
+  if command -v getent >/dev/null 2>&1; then getent ahostsv4 "$1" | awk '{print $1; exit}'
+  elif command -v dig >/dev/null 2>&1; then dig +short A "$1" | tail -1; fi
+}
+
+set_domain() {
+  name=$1
+  if [ "$name" = off ]; then
+    for k in TRUSS_DOMAIN TRUSS_GATEWAY_DOMAIN HYDRA_ISSUER_URL TRUST_PROXY_HOPS; do put "$k" ""; done
+    port=$(get TRUSS_PORT); put TRUSS_PUBLIC_URL "http://localhost:${port:-3000}"
+    profile https off
+    return
+  fi
+  grep -q '^  caddy:' "$COMPOSE" || die "this release has no built-in HTTPS. Update first: ./truss update"
+  if [ "$name" = auto ]; then
+    ip=$(public_ip); [ -n "$ip" ] || die "could not find the public IPv4 address of this server. Give a domain name instead."
+    name="$(echo "$ip" | tr . -).sslip.io"
+    say "Using the free name $name"
+  fi
+  name=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | sed 's|^https*://||; s|/.*$||')
+  case "$name" in *.*) ;; *) die "'$name' is not a domain name." ;; esac
+  case "$name" in *[!a-z0-9.-]*) die "'$name' is not a domain name. Leave out the port." ;; esac
+  put TRUSS_DOMAIN "$name"
+  put TRUSS_PUBLIC_URL "https://$name"
+  put HYDRA_ISSUER_URL "https://$name"
+  put TRUST_PROXY_HOPS 2
+  put TRUSS_BIND 127.0.0.1
+  profile https on
+}
+
+check_dns() {
+  name=$(get TRUSS_DOMAIN); ip=$(public_ip); found=$(address_of "$name")
+  if [ -z "$found" ]; then say "$name has no DNS record yet. Add an A record that points to ${ip:-this server}. HTTPS starts by itself once it works."
+  elif [ -n "$ip" ] && [ "$found" != "$ip" ]; then say "$name points to $found, and this server is $ip. That is fine behind a proxy such as Cloudflare. Otherwise correct the DNS record."; fi
+}
+
+# Waits until the API answers through the dashboard, then until the public address does.
+wait_ready() {
+  port=$(get TRUSS_PORT); host=$(get TRUSS_BIND)
+  case "$host" in '' | 0.0.0.0) host=127.0.0.1 ;; esac
+  printf 'Waiting for Truss to be ready '
+  tries=0
+  until curl -fsS -m 5 "http://$host:${port:-3000}/api/health" >/dev/null 2>&1; do
+    tries=$((tries + 1))
+    if [ "$tries" -gt "${TRUSS_WAIT:-100}" ]; then
+      echo; dc ps -a; echo; dc logs --tail=15 truss-api
+      die "Truss did not become ready. The lines above usually say why. See all logs with: ./truss logs"
+    fi
+    printf .; sleep 3
+  done
+  echo " ready"
+  [ -n "$(get TRUSS_DOMAIN)" ] || return 0
+  case ",$(get COMPOSE_PROFILES)," in *,https,*) ;; *) return 0 ;; esac
+  printf 'Waiting for the HTTPS certificate '
+  tries=0
+  until curl -fsS -m 10 "$(url)/api/health" >/dev/null 2>&1; do
+    tries=$((tries + 1))
+    if [ "$tries" -gt "${TRUSS_WAIT_HTTPS:-30}" ]; then
+      echo
+      say "Truss runs, but $(url) does not answer yet. Check these, then wait a minute:"
+      echo "   1. The DNS record of $(get TRUSS_DOMAIN) points to this server."
+      echo "   2. Your hosting provider's firewall lets ports 80 and 443 in."
+      echo "   3. Certificate messages: ./truss logs caddy"
+      return 0
+    fi
+    printf .; sleep 3
+  done
+  echo " ready"
+}
+
+up() { dc up -d --remove-orphans; wait_ready; }
+
+confirm() {
+  printf '%s\nType %s to go on: ' "$1" "$2"
+  read -r answer || answer=
+  [ "$answer" = "$2" ] || die "stopped. Nothing was changed."
+}
+
+backup() {
+  out=${1:-}
+  if [ -z "$out" ]; then mkdir -p backups; chmod 700 backups; out="backups/truss-$(date +%Y%m%d-%H%M%S).tar.gz"; fi
+  [ ! -e "$out" ] || die "$out already exists."
+  tmp=$(mktemp -d "$HERE/.backup.XXXXXX"); chmod 700 "$tmp"; trap 'rm -rf "$tmp"' EXIT
+  say "Saving the database"
+  dc exec -T postgres pg_dumpall -U truss > "$tmp/database.sql"
+  tail -5 "$tmp/database.sql" | grep -q 'database cluster dump complete' || die "the database copy is not complete. No backup was made."
+  say "Saving the files"
+  $DOCKER cp "$(dc ps -aq rustfs)":/data - > "$tmp/files.tar"
+  tar -tf "$tmp/files.tar" >/dev/null || die "the copy of the files is not complete. No backup was made."
+  cp "$ENVFILE" "$tmp/env"
+  (umask 077; tar -C "$tmp" -czf "$out" database.sql files.tar env)
+  rm -rf "$tmp"; trap - EXIT
+  say "Saved $out ($(du -h "$out" | awk '{print $1}')). It contains your secrets, so keep it private, and keep a copy on another machine."
+}
+
+restore() {
+  file=${1:-}; [ -f "$file" ] || die "give the backup file: ./truss restore backups/truss-....tar.gz"
+  file=$(cd "$(dirname "$file")" && pwd)/$(basename "$file")
+  tar -tzf "$file" 2>/dev/null | grep -qx database.sql || die "$file is not a Truss backup."
+  project=$(get COMPOSE_PROJECT_NAME); project=${project:-truss}
+  confirm "This replaces all data of the install '$project' in $HERE with the backup." restore
+  if [ -n "$(dc ps -q postgres)" ]; then say "Saving the current state first"; backup; fi
+  tmp=$(mktemp -d "$HERE/.restore.XXXXXX"); chmod 700 "$tmp"; trap 'rm -rf "$tmp"' EXIT
+  tar -C "$tmp" -xzf "$file"
+  dc down --remove-orphans
+  for v in truss_postgres_data truss_rustfs_data; do $DOCKER volume rm "${project}_$v" >/dev/null 2>&1 || true; done
+  # This machine keeps its name, ports, address and Postgres image. Every secret comes from the backup.
+  keep='COMPOSE_PROJECT_NAME|COMPOSE_PROFILES|TRUSS_PORT|TRUSS_OAUTH_PORT|TRUSS_MCP_PORT|TRUSS_BIND|TRUSS_DOMAIN|TRUSS_GATEWAY_DOMAIN|TRUSS_GATEWAY_PORT|TRUSS_FLAGD_PORT|TRUSS_PUBLIC_URL|HYDRA_ISSUER_URL|TRUST_PROXY_HOPS|TRUSS_POSTGRES_IMAGE'
+  cp "$ENVFILE" "$ENVFILE.before-restore"
+  (umask 077; { grep -vE "^($keep)=" "$tmp/env" || true; grep -E "^($keep)=" "$ENVFILE" || true; } > "$ENVFILE.new")
+  mv "$ENVFILE.new" "$ENVFILE"
+  say "Restoring the database"
+  dc up -d --wait postgres
+  dc exec -T postgres psql -q -U truss -d postgres < "$tmp/database.sql" > /dev/null 2> "$tmp/errors" || true
+  if grep 'ERROR' "$tmp/errors" | grep -vq 'already exists'; then
+    grep 'ERROR' "$tmp/errors" | grep -v 'already exists' | head -10 >&2
+    die "the database was not restored completely. Your backup file and $ENVFILE.before-restore are unchanged."
+  fi
+  say "Restoring the files"
+  dc create rustfs
+  $DOCKER cp - "$(dc ps -aq rustfs)":/ < "$tmp/files.tar"
+  dc run --rm --no-deps -T -u root --entrypoint chown rustfs -R rustfs /data
+  rm -rf "$tmp"; trap - EXIT
+  up
+  say "Restored. People sign in with the accounts from the backup."
+  echo "    Queues and webhooks wait, so that nothing is sent twice. Open Queues in the console to start them."
+}
+
+[ -f "$ENVFILE" ] || die "$HERE has no $ENVFILE."
+cmd=${1:-help}; [ $# -eq 0 ] || shift
+case "$cmd" in help | -h | --help) usage; exit ;; esac
+# "configure" changes the env file only, so it needs no Docker. install.sh uses it.
+if [ "$cmd" = configure ]; then set_domain "$1"; exit; fi
+find_docker
+case "$cmd" in
+  status) dc ps; echo; echo "Address: $(url)" ;;
+  logs) dc logs -f --tail=100 "$@" ;;
+  start) up ;;
+  stop) dc stop ;;
+  restart) dc restart "$@"; wait_ready ;;
+  wait) wait_ready ;;
+  password)
+    p=$(get TRUSS_BOOTSTRAP_ADMIN_PASSWORD); [ -n "$p" ] || p=$(dc exec -T truss-api cat backups/initial-admin-password)
+    echo "$p"; echo "This is the first password. If you changed it in the console, use that one." >&2 ;;
+  domain)
+    [ $# -eq 1 ] || die "give a domain name, auto or off."
+    set_domain "$1"
+    [ "$1" = off ] || check_dns
+    up; say "Truss is at $(url)" ;;
+  gateway)
+    [ $# -eq 1 ] || die "give a domain name, or off."
+    if [ "$1" = off ]; then put TRUSS_GATEWAY_DOMAIN ""
+    else
+      [ -n "$(get TRUSS_DOMAIN)" ] || die "set up HTTPS first: ./truss domain app.example.com"
+      case "$1" in *[!a-z0-9.-]* | *[!.]*..* | .*) die "'$1' is not a domain name." ;; *.*) ;; *) die "'$1' is not a domain name." ;; esac
+      [ "$1" != "$(get TRUSS_DOMAIN)" ] || die "the gateway needs another name than the console."
+      put TRUSS_GATEWAY_DOMAIN "$1"
+    fi
+    up ;;
+  set)
+    [ $# -gt 0 ] || die "give at least one NAME=value."
+    for pair in "$@"; do
+      case "$pair" in *=*) ;; *) die "'$pair' is not NAME=value." ;; esac
+      case "${pair%%=*}" in
+        ENCRYPTION_KEY | DB_PASSWORD | COMPOSE_PROJECT_NAME | KRATOS_CIPHER_SECRET | HYDRA_SECRETS_SYSTEM | TRUSS_POSTGRES_IMAGE)
+          die "${pair%%=*} cannot be changed on an install that has data." ;;
+      esac
+    done
+    for pair in "$@"; do put "${pair%%=*}" "${pair#*=}"; done
+    up ;;
+  backup) backup "$@" ;;
+  restore) restore "$@" ;;
+  update)
+    backup
+    say "Downloading the installer"
+    script=$(curl -fsSL "$INSTALLER") || die "could not download the installer."
+    if [ -n "${1:-}" ]; then TRUSS_VERSION=${1#v}; export TRUSS_VERSION; fi
+    printf '%s\n' "$script" | TRUSS_DIR="$HERE" sh -s -- --yes ;;
+  uninstall)
+    project=$(get COMPOSE_PROJECT_NAME); project=${project:-truss}
+    if [ "${1:-}" = --delete-data ]; then
+      confirm "This deletes the database, files and certificates of '$project' for good. Files in $HERE stay." "$project"
+      dc --profile mcp --profile https down -v --remove-orphans
+      say "Deleted. Your env file and backups are still in $HERE."
+    else
+      dc --profile mcp --profile https down --remove-orphans
+      say "Removed the containers. Your data is kept. Start again with: ./truss start"
+    fi ;;
+  compose) dc "$@" ;;
+  *) usage >&2; exit 1 ;;
+esac

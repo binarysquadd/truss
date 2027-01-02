@@ -798,8 +798,9 @@ curl -X POST ${tokenEndpoint} \\
 
 // ─── CreateClientModal (also used for editing) ──────────────────────────────
 
-function CreateClientModal({ apiBaseUrl, onClose, onClientCreated, editClient }: {
+function CreateClientModal({ apiBaseUrl, isAdmin, onClose, onClientCreated, editClient }: {
   apiBaseUrl: string;
+  isAdmin: boolean;
   onClose: () => void;
   onClientCreated: () => void;
   editClient?: any;
@@ -828,7 +829,7 @@ function CreateClientModal({ apiBaseUrl, onClose, onClientCreated, editClient }:
       scope,
       audience: audience.split(",").map(a => a.trim()).filter(Boolean),
       token_endpoint_auth_method: tokenAuth,
-      skip_consent: skipConsent,
+      ...(isAdmin ? { skip_consent: skipConsent } : {}),
     };
     const url = isEdit
       ? `${apiBaseUrl}/api/hydra/clients/${encodeURIComponent(editClient.client_id)}`
@@ -903,10 +904,10 @@ function CreateClientModal({ apiBaseUrl, onClose, onClientCreated, editClient }:
               <option value="none">none (public client)</option>
             </select>
           </div>
-          <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+          {isAdmin && <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
             <input type="checkbox" checked={skipConsent} onChange={e => setSkipConsent(e.target.checked)} className="accent-accent-500" />
             Skip consent screen (first-party apps)
-          </label>
+          </label>}
         </div>
         <div className="flex gap-2 pt-2">
           <button onClick={onClose} className="flex-1 rounded border border-slate-700 px-3 py-2 text-xs text-slate-300 hover:bg-slate-800">Cancel</button>
@@ -1020,8 +1021,8 @@ export function renderOAuth2Main(s: any): React.JSX.Element | null {
 
   return (
     <div className="min-h-0 flex-1 overflow-auto p-4">
-      {showCreateClientModal && <CreateClientModal apiBaseUrl={apiBaseUrl} onClose={() => setShowCreateClientModal(false)} onClientCreated={loadHydraClients} />}
-      {editingHydraClient && <CreateClientModal apiBaseUrl={apiBaseUrl} editClient={editingHydraClient} onClose={() => setEditingHydraClient(null)} onClientCreated={loadHydraClients} />}
+      {showCreateClientModal && <CreateClientModal apiBaseUrl={apiBaseUrl} isAdmin={Boolean(s.permissions?.isAdmin)} onClose={() => setShowCreateClientModal(false)} onClientCreated={loadHydraClients} />}
+      {editingHydraClient && <CreateClientModal apiBaseUrl={apiBaseUrl} isAdmin={Boolean(s.permissions?.isAdmin)} editClient={editingHydraClient} onClose={() => setEditingHydraClient(null)} onClientCreated={loadHydraClients} />}
       <div className="rounded border border-slate-800 bg-slate-900/40 p-4">
         {/* Health bar */}
         <div className="mb-4 flex items-center justify-between">

@@ -24,28 +24,22 @@ test.describe.serial("API Keys", () => {
   test("Create API key", async ({ page }) => {
     await loadDashboard(page);
     const res = await apiCall(page, "POST", "/api/keys", {
-      name: keyName,
-      role: "anon",
+      label: keyName,
+      keyType: "anon",
     });
     expect(res.status, "should not be 403 (forbidden)").not.toBe(403);
     expect(res.status, "should not be 401 (unauthorized)").not.toBe(401);
-    expect([200, 201, 500, 502]).toContain(res.status);
-
-    if (res.status === 200 || res.status === 201) {
-      const body = res.body as Record<string, unknown>;
-      // The response should contain the secret/key shown once
-      const hasSecret = "key" in body || "secret" in body;
-      expect(hasSecret, "response should contain key or secret field").toBe(true);
-      // Store the id for later tests
-      createdKeyId = (body.id as string) ?? null;
-    }
+    expect([200, 201]).toContain(res.status);
+    const body = res.body as { key: { id: string }; secret: string };
+    expect(body.secret, "the secret is shown once").toMatch(/^truss_/);
+    createdKeyId = body.key.id;
   });
 
   test("Create key without CSRF fails", async ({ page }) => {
     await loadDashboard(page);
     const res = await apiCallNoCsrf(page, "POST", "/api/keys", {
-      name: `no-csrf-${Date.now()}`,
-      role: "anon",
+      label: `no-csrf-${Date.now()}`,
+      keyType: "anon",
     });
     expect(res.status, "missing CSRF should be rejected with 403").toBe(403);
   });
@@ -62,7 +56,7 @@ test.describe.serial("API Keys", () => {
         | undefined;
       if (keys && createdKeyId) {
         const found = keys.some(
-          (k) => k.name === keyName || k.id === createdKeyId,
+          (k) => k.label === keyName || k.id === createdKeyId,
         );
         expect(found, `key "${keyName}" should appear in the list`).toBe(true);
       }
@@ -88,7 +82,7 @@ test.describe.serial("API Keys", () => {
     expect(res.status, "missing CSRF should be rejected with 403").toBe(403);
   });
 
-  test("Revoked key no longer in list", async ({ page }) => {
+  test("Revoked key is listed as revoked", async ({ page }) => {
     test.skip(!createdKeyId, "No key id from create step — skipping verification");
 
     await loadDashboard(page);
@@ -96,16 +90,7 @@ test.describe.serial("API Keys", () => {
     expect(res.status, "should not be 403 (forbidden)").not.toBe(403);
     expect(res.status, "should not be 401 (unauthorized)").not.toBe(401);
 
-    if (res.status === 200) {
-      const keys = (Array.isArray(res.body) ? res.body : (res.body as Record<string, unknown>)?.keys) as
-        | Array<Record<string, unknown>>
-        | undefined;
-      if (keys) {
-        const found = keys.some(
-          (k) => k.name === keyName || k.id === createdKeyId,
-        );
-        expect(found, `key "${keyName}" should NOT appear after revocation`).toBe(false);
-      }
-    }
+    const { keys } = res.body as { keys: { id: string; revoked: boolean }[] };
+    expect(keys.find((k) => k.id === createdKeyId)?.revoked).toBe(true);
   });
 });

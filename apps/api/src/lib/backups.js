@@ -146,7 +146,7 @@ export function startBackupScheduler() {
 // ─── Moving tables from the main database into the organization's own one ───
 // Before 0.5 the console wrote to the main database while API keys used the organization's.
 
-const SYSTEM_SCHEMAS = ["truss_internal", "keto", "hydra", "auth", "storage"];
+const SYSTEM_SCHEMAS = ["truss_internal", "truss_queue", "truss_queue_engine", "keto", "hydra", "auth", "storage"];
 // Accounts live in the main database's public schema (Ory Kratos).
 const ACCOUNT_TABLES = [
   "continuity_containers", "courier_message_dispatches", "courier_messages", "identities", "identity_credential_identifiers",
@@ -175,6 +175,13 @@ async function listTables(pool) {
   );
   return rows;
 }
+
+/** pg_dump options that leave out accounts, permissions and settings kept in the main database. */
+export const skipSystemTables = async (pool) => [
+  ...SYSTEM_SCHEMAS.flatMap((s) => ["-N", s]),
+  ...[...(await accountTablesIn(pool)), "pgmigrations"].flatMap((t) => ["-T", `public.${t}`]),
+  "-T", "public.pgmigrations_id_seq",
+];
 
 /** Tables still in the main database that the console no longer shows. */
 export async function tablesToMove(dbName) {
@@ -212,11 +219,7 @@ export async function moveTables(dbName) {
   const { rows: [{ db: mainDb }] } = await source.query("select current_database() as db");
   await mkdir(BACKUP_DIR, { recursive: true });
   const filePath = path.join(BACKUP_DIR, `move_${dbName}_${Date.now()}.sql`);
-  const skip = [
-    ...SYSTEM_SCHEMAS.flatMap((s) => ["-N", s]),
-    ...[...(await accountTablesIn(source)), "pgmigrations"].flatMap((t) => ["-T", `public.${t}`]),
-    "-T", "public.pgmigrations_id_seq",
-  ];
+  const skip = await skipSystemTables(source);
   try {
     await runPgTool("pg_dump", source, mainDb, ["-F", "p", "--no-publications", "--no-subscriptions", ...skip, "-f", filePath]);
     await runPgTool("psql", source, dbName, ["-X", "-q", "-v", "ON_ERROR_STOP=1", "--single-transaction", "-f", filePath]);

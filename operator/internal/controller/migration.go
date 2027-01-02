@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"strings"
 
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -33,6 +34,9 @@ import (
 )
 
 const migrationBackoffLimit int32 = 3
+
+// migratedVersionAnnotation is on the api Deployment, and names the version its database was migrated for.
+const migratedVersionAnnotation = "truss.binarysquad.org/migrated-version"
 
 var nonNameChars = regexp.MustCompile(`[^a-z0-9]+`)
 
@@ -103,6 +107,14 @@ func (r *TrussInstanceReconciler) ensureMigrationJob(ctx context.Context, ti *ap
 	job := &batchv1.Job{}
 	err := r.Get(ctx, client.ObjectKey{Namespace: ti.Namespace, Name: name}, job)
 	if apierrors.IsNotFound(err) {
+		// Kubernetes removes the finished Job after its TTL. An api that already runs this version was migrated for it.
+		rolled, rerr := r.apiRuns(ctx, ti, ti.Spec.Version)
+		if rerr != nil {
+			return migrationResult{}, rerr
+		}
+		if rolled {
+			return migrationResult{done: true, msg: "migrations applied for version " + ti.Spec.Version}, nil
+		}
 		dj, derr := r.desiredMigrationJob(ti)
 		if derr != nil {
 			return migrationResult{}, derr
@@ -126,4 +138,14 @@ func (r *TrussInstanceReconciler) ensureMigrationJob(ctx context.Context, ti *ap
 		return migrationResult{failed: true, msg: "migration job failed for version " + ti.Spec.Version}, nil
 	}
 	return migrationResult{msg: "migration job running for version " + ti.Spec.Version}, nil
+}
+
+// apiRuns reports whether the api Deployment was already switched to a version, which only happens after its migration.
+func (r *TrussInstanceReconciler) apiRuns(ctx context.Context, ti *appsv1alpha1.TrussInstance, version string) (bool, error) {
+	dep := &appsv1.Deployment{}
+	err := r.Get(ctx, client.ObjectKey{Namespace: ti.Namespace, Name: ti.Name + "-api"}, dep)
+	if err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return dep.Annotations[migratedVersionAnnotation] == version, nil
 }

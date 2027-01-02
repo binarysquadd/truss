@@ -4,6 +4,7 @@ import { writeAuditLog, ensureInternalSchema } from "../lib/internal.js";
 import logger from "../lib/logger.js";
 import { trackFeature } from "../lib/observability.js";
 import { buildFlagdUrl } from "../lib/config-helpers.js";
+import { FLAGD_CONFIG_PATH, buildFlagdConfig, flagdKey, hasTargeting, resolveRule, servedVariant, syncFlagdFile, toFlagdFlag, variantsObject } from "../lib/flagd-config.js";
 
 const log = logger.child({ module: "flags" });
 
@@ -14,10 +15,14 @@ const FLAGD_URL = buildFlagdUrl(FLAGD_HOST, FLAGD_PORT, process.env.FLAGD_URL);
 
 // ─── Module-level state ───
 const tablesEnsuredPools = new WeakSet();
-let lastSyncPayload = null;
 let lastSyncTime = null;
+let lastSyncError = null;
 
 const DEFAULT_ENVIRONMENTS = ["development", "staging", "production"];
+// The dashboard reads and sends the percentage as rollout.percentage
+const ROLLOUT_SQL = `json_build_object('percentage', COALESCE(
+  (SELECT e.rollout_pct FROM truss_internal.flag_environments e
+   WHERE e.flag_key = f.flag_key AND e.tenant_id = f.tenant_id AND e.environment = 'production'), 100)) AS rollout`;
 
 // ─── Ensure feature flag tables ───
 async function ensureFlagTables(pool) {
@@ -89,59 +94,94 @@ async function ensureFlagTables(pool) {
   tablesEnsuredPools.add(pool);
 }
 
-// ─── Build flagd-compatible config JSON ───
-async function buildFlagdConfig(pool, tenantId) {
-  const { rows: flags } = await pool.query(
-    `SELECT * FROM truss_internal.feature_flags WHERE tenant_id = $1 ORDER BY flag_key`,
-    [tenantId]
-  );
-  const { rows: segments } = await pool.query(
-    `SELECT * FROM truss_internal.flag_segments WHERE tenant_id = $1 ORDER BY segment_key`,
-    [tenantId]
-  );
-
-  // Build $evaluators from segments
-  const evaluators = {};
-  for (const seg of segments) {
-    evaluators[seg.segment_key] = {
-      rules: seg.rules || [],
-    };
-  }
-
-  // Build flags object
-  const flagsObj = {};
-  for (const flag of flags) {
-    flagsObj[flag.flag_key] = {
-      state: flag.state,
-      variants: flag.variants || {},
-      defaultVariant: flag.default_variant || "off",
-      ...(flag.targeting && Array.isArray(flag.targeting) && flag.targeting.length > 0
-        ? { targeting: { if: flag.targeting } }
-        : {}),
-      ...(flag.metadata && Object.keys(flag.metadata).length > 0
-        ? { metadata: flag.metadata }
-        : {}),
-    };
-  }
-
-  return {
-    $schema: "https://flagd.dev/schema/v0/flags.json",
-    ...(Object.keys(evaluators).length > 0 ? { $evaluators: evaluators } : {}),
-    flags: flagsObj,
-  };
-}
-
-// ─── Sync flags to flagd (store config + optional push) ───
+// ─── Sync flags to flagd ───
+// Without FLAGD_CONFIG_PATH there is no file to write, so this only checks that the config builds.
 async function syncToFlagd(pool, tenantId) {
   try {
-    const config = await buildFlagdConfig(pool, tenantId);
-    lastSyncPayload = config;
+    const { content, skipped } = FLAGD_CONFIG_PATH ? await syncFlagdFile(pool) : await buildFlagdConfig(pool, tenantId);
     lastSyncTime = new Date().toISOString();
-    log.info({ tenantId, flagCount: Object.keys(config.flags).length }, "flag config synced");
-    return config;
+    lastSyncError = null;
+    const flagCount = Object.keys(content.flags).filter((key) => !FLAGD_CONFIG_PATH || key.startsWith(flagdKey(tenantId, ""))).length;
+    log.info({ tenantId, flagCount }, "flag config synced");
+    return { flagCount, skipped: skipped.filter((f) => f.tenantId === tenantId).map(({ flagKey, reason }) => ({ flagKey, reason })) };
   } catch (err) {
     log.error({ err: err.message, tenantId }, "failed to sync flags to flagd");
-    throw err;
+    lastSyncError = err.code || "unknown error";
+    throw new Error(`The change is saved, but flagd did not receive it (${lastSyncError}). Truss tries again every 30 seconds.`, { cause: err });
+  }
+}
+
+/** Runs at startup and every 30 seconds: covers a failed write and changes made on another API server. */
+export async function refreshFlagd() {
+  const pool = getPool();
+  if (!FLAGD_CONFIG_PATH || !pool) return;
+  try {
+    await ensureFlagTables(pool);
+    await syncFlagdFile(pool);
+    lastSyncTime = new Date().toISOString();
+    lastSyncError = null;
+  } catch (err) {
+    lastSyncError = err.code || "unknown error";
+    log.error({ err: err.message }, "failed to sync flags to flagd");
+  }
+}
+
+// What is wrong with a flag or segment that is about to be saved, or null. Checked only when flagd reads our file.
+function problemWith(check) {
+  if (!FLAGD_CONFIG_PATH) return null;
+  try { check(); return null; } catch (err) { return err.message; }
+}
+const flagProblem = (flag) => problemWith(() => toFlagdFlag(flag, null));
+
+// ─── Evaluate one flag: ask flagd first, fall back to Postgres ───
+async function evaluateFlag(pool, tenantId, flag, context) {
+  const flagKey = flag.flag_key;
+  try {
+    const targetingKey = context.targetingKey || context.userId || context.user_id;
+    const flagdRes = await fetch(`${FLAGD_URL}/flagd.evaluation.v1.Service/${resolveEndpoint(flag.flag_type || "boolean")}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(FLAGD_CONFIG_PATH
+        ? { flagKey: flagdKey(tenantId, flagKey), context: targetingKey ? { ...context, targetingKey: String(targetingKey) } : context }
+        : { flagKey, context }),
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!flagdRes.ok) throw new Error(`flagd returned ${flagdRes.status}`);
+    return await flagdRes.json();
+  } catch {
+    // Fallback: evaluate from Postgres directly
+    const variants = variantsObject(typeof flag.variants === "string" ? JSON.parse(flag.variants) : (flag.variants || {}));
+    const defaultVariant = flag.default_variant || Object.keys(variants)[0] || "off";
+    const isEnabled = flag.state === "ENABLED";
+
+    // Check rollout percentage from environments
+    let rolloutPct = 100;
+    try {
+      const envResult = await pool.query(
+        `SELECT rollout_pct FROM truss_internal.flag_environments WHERE flag_key = $1 AND environment = 'production' AND tenant_id = $2`,
+        [flagKey, tenantId]
+      );
+      if (envResult.rows.length > 0) rolloutPct = envResult.rows[0].rollout_pct;
+    } catch {}
+
+    // Apply rollout: hash targetingKey to get deterministic 0-100 value
+    let passesRollout = true;
+    if (isEnabled && rolloutPct < 100) {
+      const targetingKey = context.targetingKey || context.userId || context.user_id || "anonymous";
+      const hash = Array.from(targetingKey + flagKey).reduce((h, c) => ((h << 5) - h + c.charCodeAt(0)) | 0, 0);
+      passesRollout = (Math.abs(hash) % 100) < rolloutPct;
+    }
+
+    // Only flagd can read targeting rules. Without its answer nobody gets the targeted variant.
+    const unanswered = Boolean(FLAGD_CONFIG_PATH) && isEnabled && hasTargeting(flag);
+    const resolvedVariant = isEnabled && passesRollout && !unanswered ? servedVariant(variants, defaultVariant) : defaultVariant;
+    return {
+      value: variants[resolvedVariant] ?? null,
+      variant: resolvedVariant,
+      reason: !isEnabled ? "DISABLED" : unanswered ? "ERROR" : !passesRollout ? "ROLLOUT" : "STATIC",
+      flagKey,
+      metadata: { source: "postgres-fallback", rolloutPct },
+    };
   }
 }
 
@@ -205,7 +245,7 @@ router.get("/api/flags", async (req, res) => {
           FROM truss_internal.flag_environments e
           WHERE e.flag_key = f.flag_key AND e.tenant_id = f.tenant_id),
           '[]'::json
-        ) AS environments
+        ) AS environments, ${ROLLOUT_SQL}
        FROM truss_internal.feature_flags f ${where}
        ORDER BY f.created_at DESC`,
       params
@@ -224,7 +264,7 @@ router.get("/api/flags/config", async (req, res) => {
   try {
     await ensureFlagTables(pool);
     const tenantId = req.tenant?.id || null;
-    const config = await buildFlagdConfig(pool, tenantId);
+    const { content: config } = await buildFlagdConfig(pool, tenantId);
     res.setHeader("Content-Type", "application/json");
     return res.json(config);
   } catch (e) {
@@ -279,6 +319,8 @@ router.post("/api/flags/segments", async (req, res) => {
   const rules = req.body?.rules || [];
   if (!segmentKey) return res.status(400).json({ error: "segmentKey is required" });
   if (!/^[a-zA-Z0-9._-]+$/.test(segmentKey)) return res.status(400).json({ error: "segmentKey must be alphanumeric (dashes, dots, underscores allowed)" });
+  const problem = problemWith(() => resolveRule(rules, null));
+  if (problem) return res.status(400).json({ error: problem });
   try {
     await ensureFlagTables(pool);
     const tenantId = req.tenant?.id || null;
@@ -313,6 +355,8 @@ router.put("/api/flags/segments/:key", async (req, res) => {
     const name = req.body?.name !== undefined ? String(req.body.name).trim() : existing.rows[0].name;
     const description = req.body?.description !== undefined ? String(req.body.description).trim() : existing.rows[0].description;
     const rules = req.body?.rules !== undefined ? req.body.rules : existing.rows[0].rules;
+    const problem = problemWith(() => resolveRule(rules, null));
+    if (problem) return res.status(400).json({ error: problem });
     const { rows } = await pool.query(
       `UPDATE truss_internal.flag_segments SET name = $1, description = $2, rules = $3, updated_at = now()
        WHERE segment_key = $4 AND tenant_id = $5 RETURNING *`,
@@ -385,6 +429,8 @@ router.get("/api/flags/status", async (req, res) => {
       connected,
       flagdUrl: FLAGD_URL,
       lastSync: lastSyncTime,
+      syncError: lastSyncError,
+      keyPrefix: FLAGD_CONFIG_PATH ? flagdKey(req.tenant?.id, "") : "",
       flagCount,
       segmentCount,
     });
@@ -401,8 +447,8 @@ router.post("/api/flags/sync", async (req, res) => {
   try {
     await ensureFlagTables(pool);
     const tenantId = req.tenant?.id || null;
-    const config = await syncToFlagd(pool, tenantId);
-    return res.json({ ok: true, lastSync: lastSyncTime, flagCount: Object.keys(config.flags).length });
+    const { flagCount, skipped } = await syncToFlagd(pool, tenantId);
+    return res.json({ ok: true, lastSync: lastSyncTime, flagCount, skipped });
   } catch (e) {
     log.error({ err: e.message }, "failed to force sync");
     return res.status(500).json({ error: e.message });
@@ -438,7 +484,7 @@ router.get("/api/flags/activity", async (req, res) => {
 });
 
 // GET /api/flags/sdk-snippets — SDK code snippets
-router.get("/api/flags/sdk-snippets", async (_req, res) => {
+router.get("/api/flags/sdk-snippets", async (req, res) => {
   const snippets = {
     javascript: `import { OpenFeature } from '@openfeature/web-sdk';
 import { FlagdWebProvider } from '@openfeature/flagd-web-provider';
@@ -563,7 +609,8 @@ function MyComponent() {
   return showFeature ? <NewFeature /> : <OldFeature />;
 }`,
   };
-  return res.json({ snippets });
+  const prefix = FLAGD_CONFIG_PATH && req.tenant?.id ? flagdKey(req.tenant.id, "") : "";
+  return res.json({ snippets: Object.fromEntries(Object.entries(snippets).map(([name, code]) => [name, code.replace(/(["'])(my-feature|variant-flag)\1/g, `$1${prefix}$2$1`)])) });
 });
 
 // POST /api/flags/evaluate — proxy evaluation to flagd
@@ -584,59 +631,7 @@ router.post("/api/flags/evaluate", async (req, res) => {
     );
     if (flagRows.length === 0) return res.status(404).json({ error: `Flag '${flagKey}' not found` });
     const flag = flagRows[0];
-    const flagType = flag.flag_type || "boolean";
-
-    let result;
-
-    // Try flagd first, fall back to Postgres-based evaluation
-    try {
-      const endpoint = resolveEndpoint(flagType);
-      const flagdRes = await fetch(`${FLAGD_URL}/flagd.evaluation.v1.Service/${endpoint}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ flagKey, context }),
-        signal: AbortSignal.timeout(3000),
-      });
-      if (flagdRes.ok) {
-        result = await flagdRes.json();
-      } else {
-        throw new Error(`flagd returned ${flagdRes.status}`);
-      }
-    } catch {
-      // Fallback: evaluate from Postgres directly
-      const variants = typeof flag.variants === "string" ? JSON.parse(flag.variants) : (flag.variants || {});
-      const defaultVariant = flag.default_variant || Object.keys(variants)[0] || "off";
-      const isEnabled = flag.state === "ENABLED";
-
-      // Check rollout percentage from environments
-      let rolloutPct = 100;
-      try {
-        const envResult = await pool.query(
-          `SELECT rollout_pct FROM truss_internal.flag_environments WHERE flag_key = $1 AND environment = 'production' AND tenant_id = $2`,
-          [flagKey, tenantId]
-        );
-        if (envResult.rows.length > 0) rolloutPct = envResult.rows[0].rollout_pct;
-      } catch {}
-
-      // Apply rollout: hash targetingKey to get deterministic 0-100 value
-      let passesRollout = true;
-      if (isEnabled && rolloutPct < 100) {
-        const targetingKey = context.targetingKey || context.userId || context.user_id || "anonymous";
-        const hash = Array.from(targetingKey + flagKey).reduce((h, c) => ((h << 5) - h + c.charCodeAt(0)) | 0, 0);
-        passesRollout = (Math.abs(hash) % 100) < rolloutPct;
-      }
-
-      const resolvedVariant = (isEnabled && passesRollout)
-        ? (Object.keys(variants).find(k => k !== defaultVariant) || defaultVariant)
-        : defaultVariant;
-      result = {
-        value: variants[resolvedVariant] ?? null,
-        variant: resolvedVariant,
-        reason: !isEnabled ? "DISABLED" : !passesRollout ? "ROLLOUT" : "STATIC",
-        flagKey,
-        metadata: { source: "postgres-fallback", rolloutPct },
-      };
-    }
+    const result = await evaluateFlag(pool, tenantId, flag, context);
 
     trackFeature(tenantId, "flags", "evaluate");
     // Log evaluation
@@ -679,55 +674,7 @@ router.post("/api/flags/evaluate/bulk", async (req, res) => {
     const evaluations = flagKeys.map(async (key) => {
       const flag = flagMap[key];
       if (!flag) { results[key] = { error: "Flag not found" }; return; }
-      const flagType = flag.flag_type || "boolean";
-      try {
-        const endpoint = resolveEndpoint(flagType);
-        const flagdRes = await fetch(`${FLAGD_URL}/flagd.evaluation.v1.Service/${endpoint}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ flagKey: key, context }),
-          signal: AbortSignal.timeout(3000),
-        });
-        if (flagdRes.ok) {
-          results[key] = await flagdRes.json();
-        } else {
-          throw new Error("flagd unavailable");
-        }
-      } catch {
-        // Fallback: Postgres-based evaluation
-        const variants = typeof flag.variants === "string" ? JSON.parse(flag.variants) : (flag.variants || {});
-        const defaultVariant = flag.default_variant || Object.keys(variants)[0] || "off";
-        const isEnabled = flag.state === "ENABLED";
-
-        // Check rollout percentage from environments
-        let rolloutPct = 100;
-        try {
-          const envResult = await pool.query(
-            `SELECT rollout_pct FROM truss_internal.flag_environments WHERE flag_key = $1 AND environment = 'production' AND tenant_id = $2`,
-            [key, tenantId]
-          );
-          if (envResult.rows.length > 0) rolloutPct = envResult.rows[0].rollout_pct;
-        } catch {}
-
-        // Apply rollout: hash targetingKey to get deterministic 0-100 value
-        let passesRollout = true;
-        if (isEnabled && rolloutPct < 100) {
-          const targetingKey = context.targetingKey || context.userId || context.user_id || "anonymous";
-          const hash = Array.from(targetingKey + key).reduce((h, c) => ((h << 5) - h + c.charCodeAt(0)) | 0, 0);
-          passesRollout = (Math.abs(hash) % 100) < rolloutPct;
-        }
-
-        const resolvedVariant = (isEnabled && passesRollout)
-          ? (Object.keys(variants).find(k => k !== defaultVariant) || defaultVariant)
-          : defaultVariant;
-        results[key] = {
-          value: variants[resolvedVariant] ?? null,
-          variant: resolvedVariant,
-          reason: !isEnabled ? "DISABLED" : !passesRollout ? "ROLLOUT" : "STATIC",
-          flagKey: key,
-          metadata: { source: "postgres-fallback", rolloutPct },
-        };
-      }
+      results[key] = await evaluateFlag(pool, tenantId, flag, context);
     });
     await Promise.all(evaluations);
 
@@ -826,7 +773,7 @@ router.get("/api/flags/:key", async (req, res) => {
           FROM truss_internal.flag_environments e
           WHERE e.flag_key = f.flag_key AND e.tenant_id = f.tenant_id),
           '[]'::json
-        ) AS environments
+        ) AS environments, ${ROLLOUT_SQL}
        FROM truss_internal.feature_flags f
        WHERE f.flag_key = $1 AND f.tenant_id = $2`,
       [req.params.key, tenantId]
@@ -846,13 +793,7 @@ router.post("/api/flags", async (req, res) => {
   const name = String(req.body?.name || flagKey).trim();
   const description = String(req.body?.description || "").trim();
   const flagType = String(req.body?.flagType || req.body?.flag_type || req.body?.type || "boolean").trim();
-  let variants = req.body?.variants || (flagType === "boolean" ? { on: true, off: false } : { on: "on", off: "off" });
-  // Support array format [{key, value}] from dashboard — convert to object {key: value}
-  if (Array.isArray(variants)) {
-    const obj = {};
-    for (const v of variants) { if (v.key) obj[v.key] = v.value; }
-    variants = obj;
-  }
+  const variants = variantsObject(req.body?.variants || (flagType === "boolean" ? { on: true, off: false } : { on: "on", off: "off" }));
   const defaultVariant = String(req.body?.defaultVariant || "off").trim();
   const targeting = req.body?.targeting || [];
   const metadata = req.body?.metadata || {};
@@ -861,6 +802,8 @@ router.post("/api/flags", async (req, res) => {
   if (!flagKey) return res.status(400).json({ error: "flagKey is required" });
   if (!/^[a-zA-Z0-9._-]+$/.test(flagKey)) return res.status(400).json({ error: "flagKey must be alphanumeric (dashes, dots, underscores allowed)" });
   if (!["boolean", "string", "number", "object"].includes(flagType)) return res.status(400).json({ error: "flagType must be boolean, string, number, or object" });
+  const problem = flagProblem({ flag_type: flagType, variants, default_variant: defaultVariant, targeting, state: "ENABLED" });
+  if (problem) return res.status(400).json({ error: problem });
 
   try {
     await ensureFlagTables(pool);
@@ -928,12 +871,15 @@ router.put("/api/flags/:key", async (req, res) => {
     const name = req.body?.name !== undefined ? String(req.body.name).trim() : old.name;
     const description = req.body?.description !== undefined ? String(req.body.description).trim() : old.description;
     const flagType = req.body?.flagType !== undefined ? String(req.body.flagType).trim() : old.flag_type;
-    const variants = req.body?.variants !== undefined ? req.body.variants : old.variants;
+    const variants = req.body?.variants !== undefined ? variantsObject(req.body.variants) : old.variants;
     const defaultVariant = req.body?.defaultVariant !== undefined ? String(req.body.defaultVariant).trim() : old.default_variant;
     const targeting = req.body?.targeting !== undefined ? req.body.targeting : old.targeting;
     const metadata = req.body?.metadata !== undefined ? req.body.metadata : old.metadata;
     const tags = req.body?.tags !== undefined ? req.body.tags : old.tags;
     const state = req.body?.state !== undefined ? String(req.body.state).toUpperCase() : old.state;
+    const rolloutPct = Number(req.body?.rollout?.percentage ?? NaN);
+    const problem = flagProblem({ flag_type: flagType, variants, default_variant: defaultVariant, targeting, state });
+    if (problem) return res.status(400).json({ error: problem });
 
     const { rows } = await pool.query(
       `UPDATE truss_internal.feature_flags
@@ -942,6 +888,13 @@ router.put("/api/flags/:key", async (req, res) => {
        WHERE flag_key = $10 AND tenant_id = $11 RETURNING *`,
       [name, description, flagType, JSON.stringify(variants), defaultVariant, JSON.stringify(targeting), JSON.stringify(metadata), tags, state, req.params.key, tenantId]
     );
+    if (Number.isFinite(rolloutPct)) {
+      await pool.query(
+        `INSERT INTO truss_internal.flag_environments (flag_key, environment, rollout_pct, tenant_id) VALUES ($1, 'production', $2, $3)
+         ON CONFLICT (flag_key, environment, tenant_id) DO UPDATE SET rollout_pct = $2, updated_at = now()`,
+        [req.params.key, Math.min(100, Math.max(0, rolloutPct)), tenantId]
+      );
+    }
 
     await syncToFlagd(pool, tenantId);
     writeAuditLog("dashboard", "flag.updated", "feature_flag", req.params.key, { name, state, flagType }, tenantId);

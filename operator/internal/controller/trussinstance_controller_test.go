@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -83,6 +84,7 @@ var _ = Describe("TrussInstance Controller", func() {
 
 		It("gates on missing deps, applies the api workload once ready, then finalizes on delete", func() {
 			ti := &appsv1alpha1.TrussInstance{}
+			dep := &appsv1.Deployment{}
 
 			By("first reconcile adds the finalizer")
 			reconcileOnce()
@@ -133,6 +135,26 @@ var _ = Describe("TrussInstance Controller", func() {
 			Expect(meta.IsStatusConditionTrue(ti.Status.Conditions, condReady)).To(BeTrue())
 
 			By("reconcile is idempotent (SSA re-apply is a no-op)")
+			reconcileOnce()
+
+			By("a finished migration Job that Kubernetes cleans up is not run again")
+			job := &batchv1.Job{}
+			jobKey := types.NamespacedName{Name: migrationJobName(ti), Namespace: resourceNamespace}
+			Expect(k8sClient.Get(ctx, jobKey, job)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground))).To(Succeed())
+			reconcileOnce()
+			Expect(errors.IsNotFound(k8sClient.Get(ctx, jobKey, job))).To(BeTrue())
+			Expect(k8sClient.Get(ctx, key, ti)).To(Succeed())
+			Expect(ti.Status.Phase).To(Equal(phaseReady))
+
+			By("a new version migrates before its api rolls out")
+			ti.Spec.Version = "0.3.0"
+			Expect(k8sClient.Update(ctx, ti)).To(Succeed())
+			reconcileOnce()
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: migrationJobName(ti), Namespace: resourceNamespace}, job)).To(Succeed())
+			Expect(k8sClient.Get(ctx, apiKey, dep)).To(Succeed())
+			Expect(dep.Spec.Template.Spec.Containers[0].Image).To(HaveSuffix(":0.2.0"))
+			finishMigration(ctx, key)
 			reconcileOnce()
 
 			By("SSA heals drift on owned fields")

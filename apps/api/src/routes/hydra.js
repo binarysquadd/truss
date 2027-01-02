@@ -2,7 +2,7 @@ import express from "express";
 import { HYDRA_ADMIN_URL, HYDRA_PUBLIC_URL, KRATOS_PUBLIC_URL, getPool } from "../lib/state.js";
 import { hydraAdminRequest } from "../lib/hydra.js";
 import { fetchWithTimeout } from "../lib/helpers.js";
-import { upsertSettingsKey } from "../lib/internal.js";
+import { upsertSettingsKey, writeAuditLog } from "../lib/internal.js";
 import logger from "../lib/logger.js";
 import { trackFeature } from "../lib/observability.js";
 
@@ -39,6 +39,17 @@ function clientBelongsToTenant(client, tenantId) {
 function injectTenantMetadata(body, tenantId) {
   const existing = body.metadata && typeof body.metadata === "object" ? body.metadata : {};
   return { ...body, metadata: { ...existing, tenant_id: tenantId } };
+}
+
+/** An app that skips the consent page signs in everyone on this server without asking them. */
+const skipsConsent = (client) => {
+  const meta = typeof client?.metadata === "string" ? (() => { try { return JSON.parse(client.metadata); } catch { return {}; } })() : client?.metadata;
+  return Boolean(client?.skip_consent || client?.skip_logout_consent || meta?.skip_consent);
+};
+function mayChangeClient(req, res, existing) {
+  if (!skipsConsent(req.body) || skipsConsent(existing) || (req.tenant.isAdmin && !req.tenant.isDemo)) return true;
+  res.status(403).json({ error: "Only a server administrator can let an app skip the consent page." });
+  return false;
 }
 
 // ─── Health (cached 30s) — no tenant scoping needed ───
@@ -124,7 +135,7 @@ router.get("/api/hydra/clients/:id", async (req, res) => {
 });
 
 router.post("/api/hydra/clients", async (req, res) => {
-  if (!requireTenant(req, res)) return;
+  if (!requireTenant(req, res) || !mayChangeClient(req, res)) return;
   try {
     const tenantId = getTenantId(req);
     const body = injectTenantMetadata(req.body, tenantId);
@@ -132,13 +143,7 @@ router.post("/api/hydra/clients", async (req, res) => {
       method: "POST",
       body,
     });
-    // Audit log
-    try {
-      await getPool().query(
-        `INSERT INTO truss_internal.audit_logs (action, actor, resource, meta) VALUES ($1, $2, $3, $4)`,
-        ["hydra.client.create", tenantId, `client:${client.client_id}`, JSON.stringify({ client_name: req.body.client_name, grant_types: req.body.grant_types })]
-      );
-    } catch { /* best-effort */ }
+    await writeAuditLog("dashboard", "hydra.client.create", "oauth_client", client.client_id, { client_name: req.body.client_name, grant_types: req.body.grant_types }, tenantId);
     log.info({ clientId: client.client_id, clientName: req.body.client_name }, "OAuth2 client created");
     trackFeature(req.tenant?.id || null, "hydra", "client.create");
     return res.status(201).json(client);
@@ -157,18 +162,14 @@ router.put("/api/hydra/clients/:id", async (req, res) => {
     if (!clientBelongsToTenant(existing, tenantId)) {
       return res.status(404).json({ error: "Client not found." });
     }
+    if (!mayChangeClient(req, res, existing)) return;
     // Ensure tenant_id stays in metadata even if caller omits it
     const body = injectTenantMetadata(req.body, tenantId);
     const client = await hydraAdminRequest(`/admin/clients/${encodeURIComponent(req.params.id)}`, {
       method: "PUT",
       body,
     });
-    try {
-      await getPool().query(
-        `INSERT INTO truss_internal.audit_logs (action, actor, resource, meta) VALUES ($1, $2, $3, $4)`,
-        ["hydra.client.update", tenantId, `client:${req.params.id}`, JSON.stringify({ client_name: req.body.client_name })]
-      );
-    } catch { /* best-effort */ }
+    await writeAuditLog("dashboard", "hydra.client.update", "oauth_client", req.params.id, { client_name: req.body.client_name }, tenantId);
     return res.json(client);
   } catch (e) {
     return res.status(400).json({ error: e instanceof Error ? e.message : "Failed to update client." });
@@ -187,12 +188,7 @@ router.delete("/api/hydra/clients/:id", async (req, res) => {
     await hydraAdminRequest(`/admin/clients/${encodeURIComponent(req.params.id)}`, {
       method: "DELETE",
     });
-    try {
-      await getPool().query(
-        `INSERT INTO truss_internal.audit_logs (action, actor, resource, meta) VALUES ($1, $2, $3, $4)`,
-        ["hydra.client.delete", tenantId, `client:${req.params.id}`, "{}"]
-      );
-    } catch { /* best-effort */ }
+    await writeAuditLog("dashboard", "hydra.client.delete", "oauth_client", req.params.id, {}, tenantId);
     log.info({ clientId: req.params.id }, "OAuth2 client deleted");
     return res.json({ ok: true });
   } catch (e) {
@@ -216,12 +212,7 @@ router.post("/api/hydra/clients/:id/secret", async (req, res) => {
       method: "PUT",
       body: { ...existing, client_secret: "" },
     });
-    try {
-      await getPool().query(
-        `INSERT INTO truss_internal.audit_logs (action, actor, resource, meta) VALUES ($1, $2, $3, $4)`,
-        ["hydra.client.secret_rotated", tenantId, `client:${req.params.id}`, "{}"]
-      );
-    } catch { /* best-effort */ }
+    await writeAuditLog("dashboard", "hydra.client.secret_rotated", "oauth_client", req.params.id, {}, tenantId);
     log.info({ clientId: req.params.id }, "OAuth2 client secret rotated");
     return res.json({ client_id: updated.client_id, client_secret: updated.client_secret });
   } catch (e) {
@@ -399,12 +390,7 @@ router.patch("/api/hydra/clients/:id/token-config", async (req, res) => {
       body: update,
     });
 
-    try {
-      await getPool().query(
-        `INSERT INTO truss_internal.audit_logs (action, actor, resource, meta) VALUES ($1, $2, $3, $4)`,
-        ["hydra.client.token_config", tenantId, `client:${req.params.id}`, JSON.stringify({ access_token_ttl, refresh_token_ttl, id_token_ttl })]
-      );
-    } catch { /* best-effort */ }
+    await writeAuditLog("dashboard", "hydra.client.token_config", "oauth_client", req.params.id, { access_token_ttl, refresh_token_ttl, id_token_ttl }, tenantId);
 
     return res.json(updated);
   } catch (e) {

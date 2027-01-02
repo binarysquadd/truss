@@ -22,10 +22,16 @@ const HINTS = {
   503: "That service is not configured on this Truss instance.",
 };
 
-function instructions({ readOnly, toolsets }) {
+const AGENT_HINTS = {
+  401: "This sign-in has expired or was removed. The user has to connect again.",
+  403: "The user did not allow this when they connected you. They can connect again with other permissions.",
+};
+
+function instructions({ readOnly, toolsets, project }) {
   return [
     "Truss is a self-hosted Postgres backend with auth, storage, webhooks and more.",
     toolsets.includes("database") && "Call truss_database_schema before writing SQL.",
+    project && `The user approved this connection for the project "${project}". You see only the tools they allowed. Creating or changing tables is not possible.`,
     readOnly
       ? "This connection is read-only: no tool can change data."
       : "Before any tool that changes or removes something, tell the user exactly what will change and get their approval.",
@@ -46,7 +52,7 @@ export function buildServer(api, config = envConfig()) {
     const r = await api.request(method, path, opts);
     if (r.ok) return r.data;
     const detail = r.data?.error || "Request failed.";
-    const extra = [r.data?.hint, HINTS[r.status]].filter(Boolean).join(" ");
+    const extra = [r.data?.hint, (config.routes && AGENT_HINTS[r.status]) || HINTS[r.status]].filter(Boolean).join(" ");
     throw new Error(`HTTP ${r.status}: ${detail}${extra ? ` ${extra}` : ""}`);
   };
 
@@ -69,11 +75,14 @@ export function buildServer(api, config = envConfig()) {
 
   const resource = (uri, data) => ({ contents: [{ uri: uri.href, mimeType: "application/json", text: clip(data, config.maxChars) }] });
   const json = (description) => ({ description, mimeType: "application/json" });
-  if (config.toolsets.includes("platform")) {
+  const can = (toolset, route) => config.toolsets.includes(toolset) && (!config.routes || config.routes.includes(route));
+  if (can("platform", "GET /v1/status")) {
     server.registerResource("status", "truss://status", json("Platform status snapshot"), async (uri) => resource(uri, await call("GET", "/v1/status")));
+  }
+  if (can("platform", "GET /v1/modules")) {
     server.registerResource("modules", "truss://modules", json("Features available on this instance"), async (uri) => resource(uri, await call("GET", "/v1/modules")));
   }
-  if (config.toolsets.includes("database")) {
+  if (can("database", "GET /v1/database/schema")) {
     server.registerResource("schema", "truss://schema", json("Full database schema"), async (uri) => resource(uri, await call("GET", "/v1/database/schema")));
     server.registerResource("table", new ResourceTemplate("truss://table/{schema}/{table}", { list: undefined }), json("One table's definition"),
       async (uri, { schema, table }) => resource(uri, await call("GET", `/v1/database/tables/${encodeURIComponent(schema)}/${encodeURIComponent(table)}`)));

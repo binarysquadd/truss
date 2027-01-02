@@ -18,13 +18,9 @@ test.describe.serial("Organization Management", () => {
       name: `E2E Test Org ${slug}`,
       slug,
     });
-    expect([401, 403]).not.toContain(res.status);
-
-    // Store org ID if creation succeeded
-    if (res.status >= 200 && res.status < 300 && res.body) {
-      const body = res.body as Record<string, unknown>;
-      createdOrgId = (body.id ?? body.org_id ?? (body as any).data?.id) as string | null;
-    }
+    // An install holds one organization, so a second one is refused with 402.
+    expect([201, 402]).toContain(res.status);
+    if (res.status === 201) createdOrgId = (res.body as { id: string }).id;
   });
 
   test("Create org without CSRF fails", async ({ page }) => {
@@ -38,38 +34,21 @@ test.describe.serial("Organization Management", () => {
 
   test("List members", async ({ page }) => {
     await loadDashboard(page);
+    // On a new install only the sample users belong to an organization.
+    await page.context().addCookies([{ name: "truss_dev_tenant", value: "dev-alice", url: new URL("/", page.url()).href }]);
 
-    // If we didn't get an org ID from creation, list orgs to find one
-    if (!createdOrgId) {
-      const listRes = await apiCall(page, "GET", "/api/orgs");
-      if (listRes.status >= 200 && listRes.status < 300 && Array.isArray(listRes.body)) {
-        const orgs = listRes.body as Array<Record<string, unknown>>;
-        if (orgs.length > 0) {
-          createdOrgId = (orgs[0].id ?? orgs[0].org_id) as string;
-        }
-      }
-    }
-
-    // Skip if we still have no org to query
-    if (!createdOrgId) {
-      test.skip();
-      return;
-    }
-
-    const res = await apiCall(page, "GET", `/api/orgs/${createdOrgId}/members`);
-    expect([401, 403]).not.toContain(res.status);
+    const { orgs } = (await apiCall(page, "GET", "/api/orgs")).body as { orgs: { id: string }[] };
+    expect(orgs.length).toBeGreaterThan(0);
+    const res = await apiCall(page, "GET", `/api/orgs/${orgs[0].id}/members`);
+    expect(res.status).toBe(200);
   });
 
   test("Delete org", async ({ page }) => {
     await loadDashboard(page);
 
-    if (!createdOrgId) {
-      test.skip();
-      return;
-    }
-
+    test.skip(!createdOrgId, "This install already had its organization, and it is not ours to delete");
     const res = await apiCall(page, "DELETE", `/api/orgs/${createdOrgId}`);
-    expect([401, 403]).not.toContain(res.status);
+    expect(res.status).toBe(200);
   });
 
   test("Delete org without CSRF fails", async ({ page }) => {

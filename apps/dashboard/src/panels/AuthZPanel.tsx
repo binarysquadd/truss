@@ -460,6 +460,7 @@ export function renderAuthZMain(s: any): React.JSX.Element | null {
     copyText,
   } = s;
 
+  const isAdmin = Boolean(s.permissions?.isAdmin);
   if (primaryNav !== "authz") return null;
 
   const subjectDisplay = (t: typeof ketoTuples[0]) =>
@@ -492,6 +493,7 @@ export function renderAuthZMain(s: any): React.JSX.Element | null {
   return (
     <div className={`min-h-0 flex-1 p-4 ${authzView === "graph" ? "flex flex-col" : "overflow-auto"}`}>
       {/* Assign Role Modal */}
+      {s.ketoError && <p role="alert" className="mb-3 rounded border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">{s.ketoError}</p>}
       {showAssignModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm" onClick={() => setShowAssignModal(false)}>
           <div className="w-full max-w-md rounded-lg border border-slate-700 bg-slate-900 p-5 shadow-xl" onClick={e => e.stopPropagation()}>
@@ -500,7 +502,7 @@ export function renderAuthZMain(s: any): React.JSX.Element | null {
             <div className="space-y-2">
               <div>
                 <label className="mb-1 block text-[10px] uppercase tracking-widest text-slate-500">Subject (Kratos User)</label>
-                <input value={assignSearch} onChange={e => setAssignSearch(e.target.value)} placeholder="Search by email..." className="mb-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-200 placeholder:text-slate-600" />
+                <input value={assignSearch} onChange={e => { setAssignSearch(e.target.value); if (!isAdmin) setAssignSubjectId(e.target.value.trim()); }} aria-label="Subject" placeholder={isAdmin ? "Search by email..." : "Identity ID"} className="mb-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-200 placeholder:text-slate-600" />
                 <div className="max-h-32 overflow-auto rounded border border-slate-800 bg-slate-950">
                   {authIdentities.filter((i: any) => {
                     const email = String(i.traits?.email || i.traits?.username || "");
@@ -515,7 +517,7 @@ export function renderAuthZMain(s: any): React.JSX.Element | null {
                       <span className="block truncate text-[10px] text-slate-500">{i.id}</span>
                     </button>
                   ))}
-                  {authIdentities.length === 0 && <p className="p-2 text-[10px] text-slate-500">No users loaded. Open Authentication → Users first.</p>}
+                  {authIdentities.length === 0 && <p className="p-2 text-[10px] text-slate-500">{isAdmin ? (s.authUsersError || (s.isAuthUsersLoading ? "Loading users..." : "No user found.")) : "Enter the user's identity ID. GET /v1/auth/identities lists them."}</p>}
                 </div>
               </div>
               <div className="grid grid-cols-3 gap-2">
@@ -561,7 +563,8 @@ export function renderAuthZMain(s: any): React.JSX.Element | null {
             />
             {importTuplesResult && (
               <div className={`mt-2 rounded px-3 py-2 text-xs ${importTuplesResult.failed === -1 ? "bg-red-500/10 text-red-300 border border-red-500/30" : "bg-emerald-500/10 text-emerald-300 border border-emerald-500/30"}`}>
-                {importTuplesResult.failed === -1 ? "Invalid JSON — must be an array of tuple objects." : `Imported ${importTuplesResult.imported}, failed ${importTuplesResult.failed}.`}
+                {importTuplesResult.failed === -1 ? importTuplesResult.message : `Imported ${importTuplesResult.imported}, failed ${importTuplesResult.failed}.`}
+                {(importTuplesResult.errors || []).slice(0, 10).map((e: any) => <p key={e.row}>Entry {e.row}: {e.error}</p>)}
               </div>
             )}
             <div className="mt-4 flex justify-end gap-2">
@@ -743,7 +746,7 @@ export function renderAuthZMain(s: any): React.JSX.Element | null {
             {whoCanAccessResult && (
               <div className="space-y-3">
                 <div className="flex items-center gap-2 text-xs text-slate-400">
-                  <span>{whoCanAccessResult.accessMap.length} subject{whoCanAccessResult.accessMap.length !== 1 ? "s" : ""} with access to</span>
+                  <span>{whoCanAccessResult.accessMap.length} subject{whoCanAccessResult.accessMap.length !== 1 ? "s" : ""} with access to</span>{whoCanAccessResult.truncated && <span className="text-amber-300">(only the first 1000)</span>}
                   <span className="font-mono text-slate-200">{whoCanAccessNs}:{whoCanAccessObj}</span>
                 </div>
                 {whoCanAccessResult.accessMap.length === 0 ? (
@@ -796,7 +799,7 @@ export function renderAuthZMain(s: any): React.JSX.Element | null {
                 <button onClick={() => { setShowImportTuplesModal(true); setImportTuplesJson(""); setImportTuplesResult(null); }} className="truss-btn rounded border border-slate-700 px-2 py-1 text-[10px] text-slate-300 hover:bg-slate-800" title="Import tuples from JSON">
                   <UploadSimple size={13} /> Import
                 </button>
-                <button onClick={() => { setShowAssignModal(true); setAssignSearch(""); setAssignSubjectId(""); }} className="truss-btn rounded border border-accent-600 bg-accent-600/20 px-2 py-1 text-[10px] text-accent-300 hover:bg-accent-600/30" title="Assign role to user">
+                <button onClick={() => { setShowAssignModal(true); setAssignSearch(""); setAssignSubjectId(""); if (isAdmin) s.loadAuthUsers(); }} className="truss-btn rounded border border-accent-600 bg-accent-600/20 px-2 py-1 text-[10px] text-accent-300 hover:bg-accent-600/30" title="Assign role to user">
                   <Plus size={13} /> Assign Role
                 </button>
                 <button onClick={() => loadKetoTuples()} disabled={isKetoLoading} className="truss-btn rounded border border-slate-700 px-3 py-1 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-40">
@@ -809,7 +812,7 @@ export function renderAuthZMain(s: any): React.JSX.Element | null {
             {selectedTupleIndices.size > 0 && (
               <div className="mb-3 flex items-center gap-3 rounded border border-amber-500/30 bg-amber-500/5 px-3 py-2">
                 <span className="text-xs text-amber-300">{selectedTupleIndices.size} tuple{selectedTupleIndices.size !== 1 ? "s" : ""} selected</span>
-                <button onClick={bulkDeleteTuples} disabled={isBulkDeletingTuples} className="truss-btn rounded border border-red-500/40 px-2 py-1 text-[10px] text-red-300 hover:bg-red-500/10 disabled:opacity-40">
+                <button onClick={() => window.confirm(`Delete ${selectedTupleIndices.size} relation tuple(s)?`) && bulkDeleteTuples()} disabled={isBulkDeletingTuples} className="truss-btn rounded border border-red-500/40 px-2 py-1 text-[10px] text-red-300 hover:bg-red-500/10 disabled:opacity-40">
                   {isBulkDeletingTuples ? <span className="truss-spinner" /> : <Trash size={12} />} Delete Selected
                 </button>
                 <button onClick={() => setSelectedTupleIndices(new Set())} className="text-[10px] text-slate-400 hover:text-slate-200">Clear selection</button>
@@ -875,7 +878,7 @@ export function renderAuthZMain(s: any): React.JSX.Element | null {
                         </td>
                         <td className="px-2 py-1.5 font-mono text-accent-400">{subjectDisplay(t)}</td>
                         <td className="px-2 py-1.5">
-                          <button onClick={() => deleteKetoTuple(t)} className="rounded p-1 text-slate-500 hover:bg-red-500/20 hover:text-red-400" title="Delete tuple">
+                          <button onClick={() => window.confirm("Delete this relation tuple?") && deleteKetoTuple(t)} className="rounded p-1 text-slate-500 hover:bg-red-500/20 hover:text-red-400" title="Delete tuple">
                             <Trash size={13} />
                           </button>
                         </td>
@@ -1113,6 +1116,7 @@ export function renderAuthZMain(s: any): React.JSX.Element | null {
 export function renderAuthZPaneB(s: any): React.JSX.Element | null {
   const { primaryNav, authzView, setAuthzView } = s;
 
+  const isAdmin = Boolean(s.permissions?.isAdmin);
   if (primaryNav !== "authz") return null;
 
   const authzNavItems: Array<{ id: AuthzView; icon: React.ReactNode; label: string }> = [

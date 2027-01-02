@@ -51,3 +51,72 @@ jobs:
       - name: Operator kind e2e
         working-directory: operator
         run: bash hack/e2e-kind.sh
+
+  install:
+    name: One-command install (${{ matrix.os }}, ${{ matrix.parts }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, parts: fresh second }
+          - { os: ubuntu-24.04-arm, parts: fresh second }
+          - { os: ubuntu-24.04, parts: upgrade }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the upgrade starts from a published tag
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check what the installer writes
+        run: hack/test-install.sh dash
+      - name: Install from this checkout and use it
+        run: hack/e2e-compose-install.sh ${{ matrix.parts }}
+
+  suites:
+    name: Full stack (${{ matrix.part }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [integration, auth, browser]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - if: matrix.part == 'browser'
+        run: npx playwright install --with-deps chromium
+      - run: hack/e2e-suites.sh ${{ matrix.part }}
+
+  kubernetes:
+    name: Install and upgrade with ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Helm, script: hack/e2e-helm-install-kind.sh }
+          - { name: the operator, script: operator/hack/e2e-install-kind.sh }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: operator/go.mod
+      - uses: azure/setup-helm@v4
+      - uses: azure/setup-kubectl@v4
+      - uses: helm/kind-action@v1
+        with:
+          install_only: true
+      - run: ${{ matrix.script }}

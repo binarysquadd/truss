@@ -1,140 +1,140 @@
+import net from "node:net";
 import nodemailer from "nodemailer";
 import { getPool } from "./state.js";
 import { getSettingsConfig } from "./internal.js";
+import { emailOff } from "./recovery.js";
+import { assertPublicHost, publicLookup } from "./ssrf.js";
+import { decryptValue } from "../routes/connections.js";
 import logger from "./logger.js";
 
 const log = logger.child({ module: "email" });
 
 let _transporter = null;
-let _lastConfigHash = null;
+let _transporterKey = null;
 
-/**
- * Build a config hash to detect when SMTP settings change (so we recreate the transporter).
- */
-function configHash(cfg) {
-  return `${cfg.smtp_host}:${cfg.smtp_port}:${cfg.smtp_user}:${cfg.smtp_from}`;
+/** The console's address, without a slash at the end. */
+export const PUBLIC_URL = (process.env.TRUSS_PUBLIC_URL || process.env.TRUSS_DASHBOARD_URL || "http://localhost:5173").trim().replace(/\/+$/, "");
+
+/** Mail server settings: the SMTP_* variables, or what an administrator saved in the console. Null when there are none. */
+async function smtpSettings(env = process.env) {
+  const saved = await getSettingsConfig(null);
+  const senderName = (env.SMTP_SENDER_NAME || "").trim() || saved.project_name || "Truss";
+  const host = (env.SMTP_HOST || "").trim();
+  if (host) {
+    return {
+      source: "server", senderName, host, port: Number(env.SMTP_PORT || 587),
+      user: (env.SMTP_USER || "").trim(), pass: (env.SMTP_PASS || "").trim(),
+      from: (env.SMTP_FROM || "").trim() || `noreply@${host}`, plain: env.SMTP_STARTTLS === "false",
+    };
+  }
+  if (!saved.smtp_host) return null;
+  return {
+    source: "console", senderName, host: saved.smtp_host, port: Number(saved.smtp_port || 587),
+    user: saved.smtp_user || "", pass: saved.smtp_pass ? decryptValue(saved.smtp_pass) : "",
+    from: saved.smtp_from || `noreply@${saved.smtp_host}`, plain: false,
+  };
 }
 
-/**
- * Lazy-init nodemailer transporter. Reads SMTP config from:
- *   1. Environment variables (SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM)
- *   2. billing_config keys (smtp_host, smtp_port, smtp_user, smtp_pass, smtp_from)
- * Env vars take precedence. Returns null if SMTP is not configured.
- */
-export async function getTransporter() {
-  // Try env vars first
-  const envHost = (process.env.SMTP_HOST || "").trim();
-  const envUser = (process.env.SMTP_USER || "").trim();
+/** Opens a connection to a mail server saved in the console, and refuses an address inside our own network. */
+function publicSocket({ host, port }, callback) {
+  assertPublicHost(host).then(() => {
+    const socket = net.connect({ host, port, lookup: publicLookup, timeout: 10_000 });
+    const failed = (err) => { socket.destroy(); callback(err); };
+    socket.once("error", failed);
+    socket.once("timeout", () => failed(new Error("The mail server did not answer")));
+    socket.once("connect", () => {
+      socket.removeListener("error", failed);
+      socket.setTimeout(0);
+      socket.removeAllListeners("timeout");
+      callback(null, { connection: socket });
+    });
+  }, callback);
+}
 
-  let host, port, user, pass, from;
-
-  if (envHost) {
-    host = envHost;
-    port = Number(process.env.SMTP_PORT || 587);
-    user = envUser;
-    pass = (process.env.SMTP_PASS || "").trim();
-    from = (process.env.SMTP_FROM || "").trim() || `noreply@${host}`;
-  } else {
-    // Fall back to billing_config
-    const cfg = await getSettingsConfig(null);
-    host = cfg.smtp_host || "";
-    port = Number(cfg.smtp_port || 587);
-    user = cfg.smtp_user || "";
-    pass = cfg.smtp_pass || "";
-    from = cfg.smtp_from || "";
-
-    if (!host || !user) return null;
-  }
-
-  const hash = configHash({ smtp_host: host, smtp_port: port, smtp_user: user, smtp_from: from });
-
-  // Reuse existing transporter if config hasn't changed
-  if (_transporter && _lastConfigHash === hash) return _transporter;
-
+function transporterFor(settings) {
+  const key = JSON.stringify(settings);
+  if (_transporter && _transporterKey === key) return _transporter;
+  _transporter?.close();
+  const { source, host, port, user, pass, plain } = settings;
   _transporter = nodemailer.createTransport({
-    host,
-    port,
-    secure: port === 465,
-    auth: pass ? { user, pass } : undefined,
-    pool: true,
-    maxConnections: 1,
-    maxMessages: 50,
-    rateDelta: 2000,
-    rateLimit: 5,
+    host, port, secure: port === 465, requireTLS: port !== 465 && !plain, ignoreTLS: plain,
+    auth: user ? { user, pass } : undefined,
+    pool: true, maxConnections: 1, maxMessages: 50, rateDelta: 2000, rateLimit: 5,
+    connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 30_000,
+    ...(source === "console" ? { getSocket: publicSocket } : {}),
   });
-  _transporter._smtpFrom = from;
-  _lastConfigHash = hash;
+  _transporterKey = key;
   return _transporter;
 }
 
-/**
- * Check if SMTP is configured (without creating a transporter).
- */
-export async function isEmailConfigured() {
-  const envHost = (process.env.SMTP_HOST || "").trim();
-  if (envHost) return true;
-
-  const cfg = await getSettingsConfig(null);
-  return Boolean(cfg.smtp_host && cfg.smtp_user);
+/** Whether mail can be sent, who set it up, and whether Ory Kratos sends its mail through us. */
+export async function emailStatus(env = process.env) {
+  const settings = await smtpSettings(env);
+  return { configured: Boolean(settings), source: settings?.source || null, kratosUsesTemplates: Boolean(env.KRATOS_COURIER_SECRET) };
 }
 
-/**
- * Send an email. Returns { success, messageId } or { success: false, error }.
- */
-// Reply-to address (override via SMTP_REPLY_TO).
-const REPLY_TO = process.env.SMTP_REPLY_TO || "support@example.com";
-// Sender identity — override via SMTP_SENDER_NAME / SMTP_FROM.
-const SENDER_NAME = process.env.SMTP_SENDER_NAME || "Truss";
-const SENDER_EMAIL = process.env.SMTP_FROM || "noreply@example.com";
+export const isEmailConfigured = async () => (await emailStatus()).configured;
 
+/** True when Ory Kratos certainly cannot send a code by email. */
+export async function kratosEmailOff(env = process.env) {
+  if (!emailOff(env)) return false;
+  const { configured, kratosUsesTemplates } = await emailStatus(env);
+  return !(configured && kratosUsesTemplates);
+}
+
+/** Sends an email. Answers { success, messageId } or { success: false, error }, and never throws. */
 export async function sendEmail({ to, subject, text, html, replyTo }) {
   try {
-    const transporter = await getTransporter();
-    if (!transporter) {
-      return { success: false, error: "SMTP not configured." };
-    }
-
-    const mailOpts = {
-      from: `${SENDER_NAME} <${SENDER_EMAIL}>`,
-      replyTo: replyTo || REPLY_TO,
-      to,
-      subject,
-      text,
-      html,
+    const settings = await smtpSettings();
+    if (!settings) return { success: false, error: "Email is not set up.", final: true };
+    const message = {
+      from: { name: settings.senderName, address: settings.from },
+      replyTo: replyTo || process.env.SMTP_REPLY_TO || undefined,
+      to, subject, text, html,
     };
     let info;
     try {
-      info = await transporter.sendMail(mailOpts);
+      info = await transporterFor(settings).sendMail(message);
     } catch (firstErr) {
-      // Retry once after 3s delay (handles "too many clients" transient errors)
-      if (firstErr.message?.includes("421") || firstErr.message?.includes("Too many")) {
-        log.warn({ err: firstErr.message }, "Email send retry in 3s");
-        await new Promise(r => setTimeout(r, 3000));
-        info = await transporter.sendMail(mailOpts);
-      } else {
-        throw firstErr;
-      }
+      if (!firstErr.message?.includes("421") && !firstErr.message?.includes("Too many")) throw firstErr;
+      log.warn({ err: firstErr.message }, "Email send retry in 3s");
+      await new Promise((r) => setTimeout(r, 3000));
+      info = await transporterFor(settings).sendMail(message);
     }
-
     return { success: true, messageId: info.messageId };
   } catch (err) {
     log.error({ err: err.message }, "Email send error");
-    return { success: false, error: err.message };
+    // Wrong login details or a refused address will not get better by trying again.
+    return { success: false, error: err.message, final: err.code === "EAUTH" || err.responseCode >= 500 };
   }
 }
 
-/**
- * Reset cached transporter (call after SMTP settings change).
- */
-export function resetTransporter() {
-  _transporter = null;
-  _lastConfigHash = null;
+// ─── Notification choices, one set per person ───
+
+export const NOTIFICATIONS = { security: true, team: true };
+
+export async function notificationChoices(tenantId) {
+  const { rows } = await getPool().query(`select value from truss_internal.billing_config where key = 'notifications' and tenant_id = $1`, [tenantId]);
+  let saved = {};
+  try { saved = JSON.parse(rows[0]?.value || "{}"); } catch { /* use the defaults */ }
+  return Object.fromEntries(Object.entries(NOTIFICATIONS).map(([k, on]) => [k, typeof saved[k] === "boolean" ? saved[k] : on]));
+}
+
+/** Emails a person about something that happened, unless they turned that kind off. */
+export async function notify(tenantId, kind, { subject, lines }) {
+  try {
+    const { rows: [person] } = await getPool().query(`select email from truss_internal.tenants where id = $1 and status = 'active'`, [tenantId]);
+    if (!person?.email?.includes("@") || !(await isEmailConfigured()) || !(await notificationChoices(tenantId))[kind]) return;
+    await sendNotice(person.email, subject, lines);
+  } catch (err) {
+    log.warn({ err: err.message, tenantId, kind }, "could not send a notification");
+  }
 }
 
 // ─── Email templates ───
 
 const SIG_TEXT = "The Truss Team";
-const DASHBOARD_URL = process.env.TRUSS_DASHBOARD_URL || "http://localhost:5173";
+const DASHBOARD_URL = PUBLIC_URL;
 const SITE_URL = process.env.TRUSS_SITE_URL || "https://github.com/binarysquadd/truss";
 const DOCS_URL = process.env.TRUSS_DOCS_URL || SITE_URL;
 
@@ -150,7 +150,7 @@ const LOGO_SVG = `<svg viewBox="0 0 32 26" width="24" height="20" fill="none" xm
   <circle cx="16" cy="22" r="2.5" fill="#9f1239"/><circle cx="30" cy="22" r="2.5" fill="#9f1239"/>
 </svg>`;
 
-const escapeHtml = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+export const escapeHtml = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 // Template tag that escapes every value, except markup built by this same tag.
 export function html(strings, ...values) {
@@ -165,7 +165,7 @@ function htmlBtn(text, href) {
   return html`<a href="${href}" style="display: inline-block; padding: 12px 28px; background: #9f1239; color: #ffffff; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; margin: 8px 0;">${text}</a>`;
 }
 
-function htmlWrap(inner) {
+export function htmlWrap(inner, { reply = true } = {}) {
   return `
 <!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
@@ -178,8 +178,7 @@ function htmlWrap(inner) {
   <!-- Card -->
   <div style="background: #ffffff; border-radius: 12px; padding: 32px; border: 1px solid #e2e8f0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #1e293b; font-size: 15px; line-height: 1.65;">
     ${inner}
-    <!-- Reply note -->
-    <p style="color: #94a3b8; font-size: 13px; margin-top: 20px;">You can reply to this email \u2014 I read every one.</p>
+${reply ? `<p style="color: #94a3b8; font-size: 13px; margin-top: 20px;">You can reply to this email \u2014 I read every one.</p>` : ""}
   </div>
   <!-- Signature -->
   <div style="text-align: center; margin-top: 24px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 13px; color: #64748b;">
@@ -215,58 +214,6 @@ export async function sendBillingAlert({ to, tenantEmail, planName, metric, curr
     <p>Just a heads up \u2014 your <strong>${metric}</strong> usage hit <strong>${pct}%</strong> of your <strong>${planName}</strong> limit.</p>
     <p>Current: <strong>${currentValue}</strong><br>Limit: <strong>${limitValue}</strong></p>
     <p>Not urgent yet, but worth keeping an eye on. You can add a booster ($5/mo) or upgrade your plan if you need more room.</p>
-  `);
-
-  return sendEmail({ to, subject, text, html: markup });
-}
-
-export async function sendWelcomeEmail({ to, displayName }) {
-  const name = displayName || "there";
-  const subject = "Welcome to Truss";
-  const text = [
-    `Hey ${name},`,
-    "",
-    "Thanks for setting up Truss. You've got the full stack running \u2014 database, auth, storage, permissions, the works.",
-    "",
-    "If you hit any snags, just reply here.",
-    "",
-    `You can reply to this email \u2014 I read every one.`,
-    "",
-    SIG_TEXT,
-  ].join("\n");
-
-  const markup = htmlWrap(html`
-    <p>Hey ${name},</p>
-    <p>Thanks for setting up Truss. You've got the full stack running \u2014 database, auth, storage, permissions, the works.</p>
-    <p>If you hit any snags, just reply here.</p>
-  `);
-
-  return sendEmail({ to, subject, text, html: markup });
-}
-
-export async function sendInviteEmail({ to, orgName, inviterName, inviteToken }) {
-  const inviter = inviterName || "Someone";
-  const subject = `${inviter} invited you to ${orgName}`;
-  const text = [
-    "Hey,",
-    "",
-    `${inviter} wants you on ${orgName} in Truss.`,
-    "",
-    `Your invite token: ${inviteToken}`,
-    "",
-    "Log in and accept to join the team.",
-    "",
-    `You can reply to this email \u2014 I read every one.`,
-    "",
-    SIG_TEXT,
-  ].join("\n");
-
-  const markup = htmlWrap(html`
-    <p>Hey,</p>
-    <p>${inviter} wants you on <strong>${orgName}</strong> in Truss.</p>
-    <p>Your invite token:</p>
-    <p style="font-family: monospace; background: #f1f5f9; padding: 12px 16px; border-radius: 6px;">${inviteToken}</p>
-    <p>Log in and accept to join the team.</p>
   `);
 
   return sendEmail({ to, subject, text, html: markup });
@@ -408,71 +355,11 @@ export async function sendTrialExpired({ to, displayName, billingUrl = "" }) {
 
 // ─── Security notifications ───
 
-export async function sendPasswordResetByAdmin({ to, displayName }) {
-  const name = displayName || "there";
-  const subject = "Your password was reset";
-  const text = [
-    `Hey ${name},`,
-    "",
-    "An admin reset your password. You'll need to set a new one on your next login.",
-    "",
-    "If you didn't expect this, reply to this email immediately.",
-    "",
-    SIG_TEXT,
-  ].join("\n");
+// ─── Notices about an account ───
 
-  const markup = htmlWrap(html`
-    <p>Hey ${name},</p>
-    <p>An admin reset your password. You'll need to set a new one on your next login.</p>
-    <p>If you didn't expect this, reply to this email immediately.</p>
-  `);
-
-  return sendEmail({ to, subject, text, html: markup });
-}
-
-export async function sendAccountBanned({ to, displayName }) {
-  const name = displayName || "there";
-  const subject = "Your account has been suspended";
-  const text = [
-    `Hey ${name},`,
-    "",
-    "Your Truss account has been suspended by an administrator.",
-    "",
-    "If you think this is a mistake, reply to this email and I'll look into it.",
-    "",
-    SIG_TEXT,
-  ].join("\n");
-
-  const markup = htmlWrap(html`
-    <p>Hey ${name},</p>
-    <p>Your Truss account has been suspended by an administrator.</p>
-    <p>If you think this is a mistake, reply to this email and I'll look into it.</p>
-  `);
-
-  return sendEmail({ to, subject, text, html: markup });
-}
-
-export async function sendSessionsRevoked({ to, displayName }) {
-  const name = displayName || "there";
-  const subject = "Your sessions were revoked";
-  const text = [
-    `Hey ${name},`,
-    "",
-    "All your active sessions were just revoked \u2014 you'll need to log in again on all devices.",
-    "",
-    "If this wasn't you, reply to this email right away.",
-    "",
-    SIG_TEXT,
-  ].join("\n");
-
-  const markup = htmlWrap(html`
-    <p>Hey ${name},</p>
-    <p>All your active sessions were just revoked \u2014 you'll need to log in again on all devices.</p>
-    <p>If this wasn't you, reply to this email right away.</p>
-  `);
-
-  return sendEmail({ to, subject, text, html: markup });
-}
+/** A plain notice. Never throws. */
+export const sendNotice = (to, subject, lines) =>
+  sendEmail({ to, subject, text: lines.join("\n\n"), html: htmlWrap(lines.map((line) => String(html`<p>${line}</p>`)).join(""), { reply: false }) });
 
 export async function sendPaymentFailed({ to, displayName, graceDays = 7 }) {
   const name = displayName || "there";
@@ -573,32 +460,6 @@ export async function sendPaymentConfirmation(to, name, amountCents) {
     <p>Hey ${name || "there"},</p>
     <p>We received your payment of <strong>$${amount}</strong>. Thank you for using Truss!</p>
     <p>View your invoices in the <a href="${DASHBOARD_URL}" style="color: #9f1239;">billing dashboard</a>.</p>
-  `);
-
-  return sendEmail({ to, subject, text, html: markup });
-}
-
-export async function sendApiKeyNotification({ to, displayName, action, keyLabel, keyPrefix }) {
-  const name = displayName || "there";
-  const verb = action === "created" ? "created" : "revoked";
-  const label = keyLabel || keyPrefix || "unnamed";
-  const subject = `API key ${verb}: ${label}`;
-  const text = [
-    `Hey ${name},`,
-    "",
-    `An API key was ${verb} on your account: ${label}${keyPrefix ? ` (${keyPrefix}...)` : ""}.`,
-    "",
-    "If this wasn't you, check your account security and reply to this email.",
-    "",
-    `You can reply to this email \u2014 I read every one.`,
-    "",
-    SIG_TEXT,
-  ].join("\n");
-
-  const markup = htmlWrap(html`
-    <p>Hey ${name},</p>
-    <p>An API key was <strong>${verb}</strong> on your account: <strong>${label}</strong>${keyPrefix ? ` (${keyPrefix}...)` : ""}.</p>
-    <p>If this wasn't you, check your account security and reply to this email.</p>
   `);
 
   return sendEmail({ to, subject, text, html: markup });

@@ -4,70 +4,75 @@ To install, follow the [install guide](../docs/INSTALL.md#docker-compose). This 
 afterwards. Run the commands in the folder that holds `docker-compose.selfhosted.yml` and
 `.env.selfhosted`.
 
-To keep the commands short:
-
-```bash
-alias truss='docker compose -f docker-compose.selfhosted.yml --env-file .env.selfhosted'
-```
-
 ## Everyday commands
 
+`install.sh` puts a small `truss` command in the folder:
+
 ```bash
-truss ps                      # what is running
-truss logs -f truss-api       # follow the logs of one service
-truss restart truss-api       # restart one service
-truss up -d                   # apply a change to the env file
-truss down                    # stop everything; your data is kept
+./truss status                          # what is running, and the address
+./truss logs truss-api                  # follow the logs of one service
+./truss domain app.example.com          # your domain, with automatic HTTPS
+./truss gateway api.example.com         # the API gateway, on a second name
+./truss set SMTP_HOST=smtp.example.com  # change settings and apply them
+./truss stop                            # stop everything; your data is kept
+./truss help                            # all commands
 ```
 
-## Update
+Installed by hand? Download the command next to your Compose file:
 
 <!-- x-release-please-start-version -->
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/binarysquadd/truss/v0.5.0/docker-compose.selfhosted.yml
-truss up -d
+curl -fsSL https://raw.githubusercontent.com/binarysquadd/truss/v0.5.0/selfhosted/truss -o truss && chmod +x truss
 ```
 <!-- x-release-please-end -->
 
-Each release's Compose file names the matching images, so the two always go together.
+For anything else, `./truss compose ...` runs Docker Compose with the right files.
 
-Database migrations run on start. Take a backup first.
+## Update
+
+```bash
+./truss update
+```
+
+It saves a backup, moves to the newest release and waits until it answers. Your env file stays as it is.
+An install from before this command existed gets it when you run `install.sh` again from the folder above.
+
+**From 0.5.0 or older:** signing out did not end the session on the server. End all of them once after
+updating, and everybody signs in again:
+
+```bash
+./truss compose exec postgres psql -U truss -c 'UPDATE sessions SET active = false'
+```
+
+To go back, run `./truss update 0.5.0` with the release you want. Your data still works. 0.5.0 and older
+have no `truss` command, so keep the file.
 
 ## Back up and restore
 
-Scheduled backups are in the console under **Database**. For a copy of every database outside Truss:
-
 ```bash
-truss exec -T postgres pg_dumpall -U truss | gzip > truss-$(date +%Y%m%d).sql.gz
-docker cp "$(truss ps -q rustfs)":/data ./files-backup
+./truss backup
+./truss restore backups/truss-20270102-120000.tar.gz
 ```
 
-Keep `.env.selfhosted` with them: saved connection passwords cannot be read without its
-`ENCRYPTION_KEY`. To restore, start only Postgres on a fresh install and load the file. Two
-"already exists" messages, for `truss`, are expected.
-
-```bash
-truss up -d postgres
-gunzip -c truss-20260101.sql.gz | truss exec -T postgres psql -U truss -d postgres
-truss up -d
-```
+A backup is one file with every database, the stored files and your secrets, so keep it private and copy it
+to another machine. `restore` replaces everything in the install. It also works on a new server: install
+there first, then restore. Scheduled backups of single databases are in the console under **Database**.
 
 ## Optional parts
 
-- **MCP server for AI agents:** `truss --profile mcp up -d`, then connect to
-  `http://localhost:8765/mcp`.
+- **MCP server for AI agents:** on in new installs through `COMPOSE_PROFILES=mcp` in `.env.selfhosted`.
+  In an older install, add that line and run `./truss start`. Agents connect at `/mcp` on your public URL
+  and you approve them in the browser. `TRUSS_MCP_OAUTH=false` accepts only API keys.
 - **Monitoring:** see the
   [observability guide](https://docs.truss.binarysquad.org/guides/observability/).
 
-## Use your own address
+## Behind your own proxy
 
-Set `TRUSS_PUBLIC_URL=https://truss.example.com` in `.env.selfhosted`, then send traffic to port
-3000. With Caddy, which also gets the certificate:
+`./truss domain` is the easy way. If another web server already uses ports 80 and 443, set the address and
+send traffic to port 3000. The second setting makes request limits count each visitor, not your proxy.
 
-```
-truss.example.com {
-    reverse_proxy localhost:3000
-}
+```bash
+./truss set TRUSS_PUBLIC_URL=https://app.example.com TRUST_PROXY_HOPS=2
 ```
 
 ## Connect a database tool

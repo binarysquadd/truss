@@ -9,48 +9,6 @@ export const router = express.Router();
 
 // ─── Feature: Auth social login config ───
 
-router.post("/api/auth/providers/config", adminMiddleware, async (req, res) => {
-  const pool = getPool();
-  if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
-  const { providerId, clientId, clientSecret, enabled } = req.body || {};
-  if (!providerId) return res.status(400).json({ error: "providerId is required." });
-  try {
-    await ensureInternalSchema();
-    const configKey = `oidc_${providerId}`;
-    const configValue = JSON.stringify({
-      provider: providerId,
-      client_id: clientId || "",
-      client_secret: clientSecret || "",
-      enabled: enabled !== false,
-      updated_at: new Date().toISOString(),
-    });
-    const tenantId = req.tenant?.id || null;
-    await upsertSettingsKey(configKey, configValue, tenantId);
-    return res.json({ ok: true, provider: providerId });
-  } catch (error) {
-    return res.status(500).json({ error: error instanceof Error ? error.message : "Failed to save provider config." });
-  }
-});
-
-router.get("/api/auth/providers/config", async (req, res) => {
-  const pool = getPool();
-  if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
-  try {
-    await ensureInternalSchema();
-    const tenantId = req.tenant?.id || null;
-    const result = tenantId
-      ? await pool.query(`select key, value from truss_internal.billing_config where key like 'oidc_%' and (tenant_id = $1 OR tenant_id IS NULL)`, [tenantId])
-      : await pool.query(`select key, value from truss_internal.billing_config where key like 'oidc_%' and tenant_id IS NULL`);
-    const configs = {};
-    for (const row of result.rows) {
-      const id = row.key.replace("oidc_", "");
-      try { configs[id] = JSON.parse(row.value); } catch { configs[id] = {}; }
-    }
-    return res.json({ configs });
-  } catch (error) {
-    return res.status(500).json({ error: error instanceof Error ? error.message : "Failed to load provider configs." });
-  }
-});
 
 // ─── Feature: Auth audit logs ───
 
@@ -60,6 +18,7 @@ router.get("/api/auth/audit-logs", async (req, res) => {
   const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 200);
   const offset = Math.max(Number(req.query.offset) || 0, 0);
   const action = req.query.action ? String(req.query.action).trim() : null;
+  const search = req.query.search ? String(req.query.search).trim() : null;
   const since = req.query.since ? String(req.query.since).trim() : null;
   const range = req.query.range ? String(req.query.range).trim() : null;
   try {
@@ -68,8 +27,12 @@ router.get("/api/auth/audit-logs", async (req, res) => {
     const tenantId = req.tenant?.id || null;
     let where = "WHERE 1=1";
     const params = [];
-    params.push(tenantId); where += ` AND tenant_id = $${params.length}`;
+    // Every server administrator sees what the others did to accounts and server settings.
+    const seesAdmin = Boolean(req.tenant?.isAdmin && !req.tenant.isDemo);
+    const visible = `(tenant_id = $1${seesAdmin ? " OR action LIKE 'admin.%'" : ""})`;
+    params.push(tenantId); where += ` AND ${visible}`;
     if (action) { params.push(action); where += ` AND action = $${params.length}`; }
+    if (search) { params.push(`%${search.replace(/[\\%_]/g, "\\$&")}%`); where += ` AND concat_ws(' ', actor, resource_type, resource_id) ILIKE $${params.length}`; }
     if (since) { params.push(since); where += ` AND created_at >= $${params.length}::timestamptz`; }
     if (range) {
       const rangeMap = { "24h": "1 day", "7d": "7 days", "30d": "30 days" };
@@ -85,7 +48,7 @@ router.get("/api/auth/audit-logs", async (req, res) => {
     );
 
     // Distinct actions for filter dropdown (scoped to tenant)
-    const actionsResult = await pool.query(`SELECT DISTINCT action FROM truss_internal.audit_logs WHERE action IS NOT NULL AND tenant_id = $1 ORDER BY action`, [tenantId]);
+    const actionsResult = await pool.query(`SELECT DISTINCT action FROM truss_internal.audit_logs WHERE action IS NOT NULL AND ${visible} ORDER BY action`, [tenantId]);
     const distinct_actions = actionsResult.rows.map(r => r.action);
 
     return res.json({ logs: result.rows, total: countResult.rows[0]?.total || 0, distinct_actions, limit, offset });
@@ -97,13 +60,14 @@ router.get("/api/auth/audit-logs", async (req, res) => {
 router.post("/api/auth/audit-logs", async (req, res) => {
   const pool = getPool();
   if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
-  const { action, actor, resource_type, resource_id, payload } = req.body || {};
-  if (!action) return res.status(400).json({ error: "action is required." });
+  const { action, resource_type, resource_id, payload } = req.body || {};
+  if (typeof action !== "string" || !action || action.length > 100) return res.status(400).json({ error: "action is required." });
+  if (action.startsWith("admin.")) return res.status(400).json({ error: "Actions that start with admin. are written by the server only." });
   try {
     await ensureInternalSchema();
     await pool.query(
       `insert into truss_internal.audit_logs (action, actor, resource_type, resource_id, payload, tenant_id) values ($1, $2, $3, $4, $5, $6)`,
-      [action, actor || "system", resource_type || "auth", resource_id || null, payload ? JSON.stringify(payload) : "{}", req.tenant?.id || null]
+      [action, req.tenant?.email || req.tenant?.id || "system", resource_type || "auth", resource_id || null, payload ? JSON.stringify(payload) : "{}", req.tenant?.id || null]
     );
     return res.status(201).json({ ok: true });
   } catch (error) {
@@ -476,16 +440,15 @@ router.get("/api/performance/index-advisor", async (req, res) => {
         s.relname as table_name,
         s.indexrelname as index_name,
         s.idx_scan,
-        pg_relation_size(i.indexrelid) as index_size_bytes,
+        pg_relation_size(s.indexrelid) as index_size_bytes,
         ix.indisunique as is_unique,
         ix.indisprimary as is_primary
       from pg_stat_user_indexes s
       join pg_index ix on ix.indexrelid = s.indexrelid
-      join pg_indexes i on i.indexname = s.indexrelname and i.schemaname = s.schemaname
       where s.idx_scan = 0
         and ix.indisprimary = false
         and ix.indisunique = false
-      order by pg_relation_size(i.indexrelid) desc
+      order by pg_relation_size(s.indexrelid) desc
       limit 100
     `);
 
@@ -625,10 +588,11 @@ router.get("/api/rls/tables", async (req, res) => {
   if (!pool) return res.status(500).json({ error: "DATABASE_URL is not set." });
   try {
     const result = await pool.query(`
-      SELECT schemaname, tablename, rowsecurity, forcerowsecurity
-      FROM pg_tables
-      WHERE schemaname NOT IN ('pg_catalog', 'information_schema', 'truss_internal')
-      ORDER BY schemaname, tablename
+      SELECT n.nspname AS schemaname, c.relname AS tablename, c.relrowsecurity AS rowsecurity, c.relforcerowsecurity AS forcerowsecurity
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.relkind IN ('r', 'p') AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'truss_internal')
+      ORDER BY 1, 2
     `);
     return res.json({ tables: result.rows });
   } catch (error) {
@@ -748,7 +712,9 @@ router.get("/api/rls/matrix/:schema/:table", async (req, res) => {
   try {
     // Get RLS status for the table
     const rlsStatus = await pool.query(
-      `SELECT rowsecurity, forcerowsecurity FROM pg_tables WHERE schemaname = $1 AND tablename = $2`,
+      `SELECT c.relrowsecurity AS rowsecurity, c.relforcerowsecurity AS forcerowsecurity
+       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r', 'p')`,
       [schema, table]
     );
     const rlsEnabled = rlsStatus.rows[0]?.rowsecurity === true;
@@ -791,8 +757,8 @@ router.get("/api/rls/matrix/:schema/:table", async (req, res) => {
       const roleName = role.rolname;
       const access = {};
       for (const cmd of commands) {
-        // Superusers bypass RLS (unless forcerowsecurity is on)
-        if (role.rolsuper && !forceRls) {
+        // Superusers bypass RLS, also when it is forced
+        if (role.rolsuper) {
           access[cmd] = { allowed: true, reason: "superuser" };
           continue;
         }

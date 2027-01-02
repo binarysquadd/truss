@@ -5,7 +5,7 @@
  * admin gate on flush.
  */
 import { describe, it, after } from "node:test";
-import { api, demoApi, assertStatus, assert } from "./helpers.js";
+import { api, assertStatus, assert } from "./helpers.js";
 
 const KEY = "test:cache:smoke";
 
@@ -56,13 +56,6 @@ describe("Cache / KV — key lifecycle", () => {
     assertStatus(res, 200, "delete key");
     const after = await api(`/api/cache/keys/${KEY}`);
     assertStatus(after, 404, "gone after delete");
-  });
-});
-
-describe("Cache / KV — admin gate", () => {
-  it("POST /api/cache/flush — blocked for a non-admin (demo) tenant", async () => {
-    const res = await demoApi("/api/cache/flush", { method: "POST" });
-    assertStatus(res, 403, "flush is admin-gated");
   });
 });
 

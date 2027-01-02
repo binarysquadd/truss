@@ -8,11 +8,11 @@ set -euo pipefail
 
 CLUSTER="${CLUSTER:-truss-e2e}"
 NS=default
-VERSION=e2e
+VERSION="${TAG:-e2e}"   # SKIP_BUILD=1: the api image with that tag already exists
 here="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$here"
 
-KUBECONFIG_FILE="$(mktemp)"
+KUBECONFIG_FILE="${E2E_KUBECONFIG:-$(mktemp)}"
 export KUBECONFIG="$KUBECONFIG_FILE"
 MGR_PID=""
 
@@ -30,7 +30,7 @@ kind create cluster --name "$CLUSTER" --wait 120s
 
 say "build manager + api image, install CRD"
 # The api image is built from source because the operator runs its migrations in a real Job.
-docker build -q -t "ghcr.io/binarysquadd/truss-api:$VERSION" -f ../apps/api/Dockerfile ../apps/api >/dev/null &
+[[ -n "${SKIP_BUILD:-}" ]] || docker build -q -t "ghcr.io/binarysquadd/truss-api:$VERSION" -f ../apps/api/Dockerfile ../apps/api >/dev/null &
 IMAGE_PID=$!
 make build >/dev/null
 make install

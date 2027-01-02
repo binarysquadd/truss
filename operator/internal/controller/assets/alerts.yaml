@@ -63,6 +63,40 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "More than half of Truss webhook deliveries are failing"
+      - alert: TrussQueueFallingBehind
+        expr: max by (database, queue) (truss_queue_oldest_waiting_seconds{queue!~"truss-webhook-.*"}) > 900
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "The oldest message in queue {{ $labels.queue }} has waited more than 15 minutes. Its workers are too slow or not running"
+      - alert: TrussQueueDeadMessages
+        expr: max by (database, queue) (delta(truss_queue_messages{state="dead",queue!~"truss-webhook-.*"}[15m])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "Queue {{ $labels.queue }} has new dead messages: every attempt failed"
+      - alert: TrussQueueMessagesExpired
+        expr: max by (database, queue) (increase(truss_queue_expired_messages[1h])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "Messages in queue {{ $labels.queue }} were not picked up before their time limit"
+      - alert: TrussQueueUrlTurnedOff
+        expr: max by (database, queue) (truss_queue_push_state{queue!~"truss-webhook-.*"}) == 2
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Queue {{ $labels.queue }} stopped sending to its URL, and its messages are waiting"
+      - alert: TrussQueueChecksStopped
+        expr: min by (database) (truss_queue_last_check_age_seconds) > 120
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "The queues of database {{ $labels.database }} have not been checked for 2 minutes, so retries and time limits do not run"
+      - alert: TrussQueuesOnHold
+        expr: max by (database) (truss_queue_on_hold) == 1
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "The queues of the restored database {{ $labels.database }} wait for a decision in the console"
   # From the Truss operator, for a Postgres it manages. Quiet on every other install.
   - name: truss-operator.database
     rules:

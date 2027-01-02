@@ -152,6 +152,10 @@ func apiEnv(ti *appsv1alpha1.TrussInstance) []corev1.EnvVar {
 	if ti.Spec.Backup.Enabled && ti.Spec.Dependencies.Postgres.Mode == "managed" {
 		env = append(env, corev1.EnvVar{Name: "TRUSS_INSTANCE", Value: ti.Namespace + "/" + ti.Name})
 	}
+	// A restored database holds messages its original may have handled, so queues wait for a decision.
+	if r := ti.Spec.Restore; r != nil {
+		env = append(env, corev1.EnvVar{Name: "TRUSS_RESTORED_FROM", Value: r.From + "@" + r.TargetTime})
+	}
 	// Activates the app's OpenTelemetry export (traces + OTLP metric/log push). Without it
 	// the app still serves /metrics and stdout logs; it just pushes nothing.
 	if ti.Spec.Observability.OTLPEndpoint != "" {
@@ -273,6 +277,8 @@ func applyPodTemplateOverride(base corev1.PodTemplateSpec, override *runtime.Raw
 		if err != nil {
 			return base, err
 		}
+		// A fresh value: decoding over the old one mixes the fields of list entries that moved.
+		out = corev1.PodTemplateSpec{}
 		if err := json.Unmarshal(merged, &out); err != nil {
 			return base, err
 		}
@@ -352,7 +358,7 @@ func (r *TrussInstanceReconciler) desiredAPIDeployment(ti *appsv1alpha1.TrussIns
 	}
 	dep := &appsv1.Deployment{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
-		ObjectMeta: metav1.ObjectMeta{Name: ti.Name + "-api", Namespace: ti.Namespace, Labels: labels},
+		ObjectMeta: metav1.ObjectMeta{Name: ti.Name + "-api", Namespace: ti.Namespace, Labels: labels, Annotations: map[string]string{migratedVersionAnnotation: ti.Spec.Version}},
 		Spec: appsv1.DeploymentSpec{
 			Replicas: &replicas,
 			Selector: &metav1.LabelSelector{MatchLabels: labels},

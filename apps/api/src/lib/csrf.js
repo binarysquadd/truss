@@ -5,6 +5,9 @@ const CSRF_EXEMPT_PATHS = [
   "/api/auth/login",
   "/api/auth/register",
   "/api/auth/logout",
+  // The code from the email or link proves who is asking; these use no cookie and may be a first visit.
+  "/api/auth/recovery/complete",
+  "/api/auth/verification",
   "/api/billing/webhook",
   // Only exempt dev tenant switcher outside production
   ...(process.env.NODE_ENV !== "production" ? ["/api/dev/switch-tenant"] : []),

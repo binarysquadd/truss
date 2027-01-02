@@ -126,20 +126,20 @@ spec:
           command: ["/bin/sh", "-ec"]
           args:
             - |
-              # Email is on when SMTP_HOST is set. Each byte is encoded, so any password fits in the address.
-              set -- serve all --config /etc/kratos/kratos.yml
-              if [ -n "$SMTP_HOST" ]; then
-                encode() { printf %s "$1" | od -An -v -tx1 | tr -d ' \n' | sed 's/../%&/g'; }
-                port="${SMTP_PORT:-587}" scheme=smtp query=
-                if [ "$port" = 465 ]; then scheme=smtps; fi
-                if [ "$SMTP_STARTTLS" = false ]; then query='?disable_starttls=true'; fi
-                login=
-                if [ -n "$SMTP_USER" ]; then login="$(encode "$SMTP_USER"):$(encode "$SMTP_PASS")@"; fi
-                export COURIER_SMTP_CONNECTION_URI="$scheme://$login$SMTP_HOST:$port/$query"
-                export COURIER_SMTP_FROM_ADDRESS="${SMTP_FROM:-noreply@$SMTP_HOST}"
-                set -- "$@" --watch-courier
-              fi
-              exec kratos "$@"
+              # Emails go through the Truss API, which knows the mail server and the wording.
+              token="$(printf %s "courier:$SECRETS_COOKIE" | sha256sum | cut -d' ' -f1)"
+              cat >/tmp/courier.yml <<YAML
+              courier:
+                delivery_strategy: http
+                message_retries: 60
+                http:
+                  request_config:
+                    url: http://truss-api:8787/internal/courier
+                    method: POST
+                    body: base64://ZnVuY3Rpb24oY3R4KSBjdHg=
+                    auth: { type: api_key, config: { in: header, name: x-courier-token, value: "$token" } }
+              YAML
+              exec kratos serve all --config /etc/kratos/kratos.yml --config /tmp/courier.yml --watch-courier
           securityContext:
             allowPrivilegeEscalation: false
             runAsNonRoot: true
@@ -152,13 +152,7 @@ spec:
               valueFrom: { secretKeyRef: { name: truss-secrets, key: kratos-cookie-secret } }
             - name: SECRETS_CIPHER
               valueFrom: { secretKeyRef: { name: truss-secrets, key: kratos-cipher-secret } }
-            - { name: SMTP_HOST, value: {{ .Values.smtp.host | quote }} }
-            - { name: SMTP_PORT, value: {{ .Values.smtp.port | quote }} }
-            - { name: SMTP_USER, value: {{ .Values.smtp.user | quote }} }
-            - { name: SMTP_FROM, value: {{ .Values.smtp.from | quote }} }
-            - name: SMTP_PASS
-              valueFrom: { secretKeyRef: { name: {{ .Values.smtp.existingSecret | default "truss-secrets" }}, key: smtp-password } }
-            - { name: SMTP_STARTTLS, value: {{ .Values.smtp.startTls | quote }} }
+            - { name: SELFSERVICE_FLOWS_REGISTRATION_ENABLED, value: {{ include "truss.defaultOn" .Values.allowSignup | quote }} }
           ports: [{ containerPort: 4433 }, { containerPort: 4434 }]
           readinessProbe: { httpGet: { path: /admin/health/ready, port: 4434 }, initialDelaySeconds: 5, periodSeconds: 10 }
           volumeMounts: [{ name: config, mountPath: /etc/kratos }]

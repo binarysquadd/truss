@@ -18,25 +18,35 @@ import logger from "./lib/logger.js";
 import { API_PORT, getActiveDatabaseUrl, getPool, consumptionMetrics } from "./lib/state.js";
 import { maskConnectionString } from "./lib/helpers.js";
 import { ensureInternalSchema } from "./lib/internal.js";
-import { realtimeClients, tenantChannels, bootstrapRealtimeListener, presenceJoin, presenceLeave, presenceDisconnect, presenceHeartbeat } from "./lib/realtime.js";
-import { sessionMiddleware, verifySession, resolveOrg, resolveEnvironment, resolveTenantPool } from "./lib/session.js";
+import { realtimeClients, clientChannels, subscribeClient, unsubscribeClient, closeRevokedKeyClients, closeEndedSessionClients, bootstrapRealtimeListener, syncRealtime, presenceJoin, presenceLeave, presenceDisconnect, presenceHeartbeat } from "./lib/realtime.js";
+import { sessionMiddleware, sessionTokenOf, verifySession, resolveOrg, resolveEnvironment, resolveTenantPool } from "./lib/session.js";
 import { bootstrapAdmin } from "./lib/bootstrap-admin.js";
+import { warnIfKratosAllowsSignup } from "./lib/signup.js";
 import { csrfMiddleware } from "./lib/csrf.js";
 import { resolveApiKey } from "./lib/api-keys.js";
 import { requestLogger, globalErrorHandler, cleanupOldLogs } from "./lib/observability.js";
 import { metricsMiddleware, metricsHandler } from "./lib/metrics.js";
 import { seedDevTenants } from "./lib/dev-tenants.js";
-import { setupTenantRls } from "./lib/tenant-db.js";
+import { ensureTenantDatabase, setupTenantRls } from "./lib/tenant-db.js";
+import { refreshGatewayRules } from "./lib/gateway-rules.js";
 import swaggerUi from "swagger-ui-express";
 import { openApiBase } from "./docs/openapi-base.js";
-// NOTE: `express-rate-limit` must be installed: npm i express-rate-limit
-import rateLimit from "express-rate-limit";
+import { clientIp, createRateLimits, trustedProxyHops } from "./lib/rate-limits.js";
+import { cleanupAgents } from "./lib/agent-oauth.js";
+import { dropStaleAgentLogins } from "./lib/agent-db.js";
+import { removeGrant } from "./lib/agent-access.js";
+import { stopEngines, syncEngines } from "./lib/queue-engine.js";
+import { startPush, stopPush } from "./lib/queue-push.js";
+import { endPulls } from "./lib/queues.js";
 
 // ─── Route modules ───
 import { startBackupScheduler } from "./lib/backups.js";
 import { router as sqlRoutes } from "./routes/sql.js";
+import { router as agentRoutes, mcpProxy, oauthRouter } from "./routes/agents.js";
 import { router as clientApiRoutes } from "./routes/client-api.js";
-import { router as authRoutes } from "./routes/auth.js";
+import { courier, router as authRoutes } from "./routes/auth.js";
+import { router as authAdminRoutes } from "./routes/auth-admin.js";
+import { router as settingsRoutes } from "./routes/settings.js";
 import { router as authWebhookRoutes } from "./routes/auth-webhooks.js";
 import { router as storageRoutes } from "./routes/storage.js";
 import { router as branchesRoutes } from "./routes/branches.js";
@@ -57,10 +67,11 @@ import { router as connectionsRoutes } from "./routes/connections.js";
 import { router as orgsRoutes } from "./routes/orgs.js";
 import { router as sampleAppRoutes } from "./routes/sample-app.js";
 import { router as configRoutes } from "./routes/config.js";
-import { router as flagsRoutes } from "./routes/flags.js";
+import { router as flagsRoutes, refreshFlagd } from "./routes/flags.js";
 import { router as cacheRoutes } from "./routes/cache.js";
 import { router as integrationsRoutes } from "./routes/integrations.js";
 import { router as extensionsRoutes } from "./routes/extensions.js";
+import { router as queuesRoutes } from "./routes/queues.js";
 import { router as environmentsRoutes } from "./routes/environments.js";
 
 // ─── Startup security validation ───
@@ -79,7 +90,7 @@ const app = express();
 // the real client IP — otherwise express-rate-limit buckets every client under the
 // proxy IP (one attacker locks out all logins) and X-Forwarded-For is unverifiable.
 // Default 1 hop; set TRUST_PROXY_HOPS to match your proxy chain (0 = don't trust).
-app.set("trust proxy", Number(process.env.TRUST_PROXY_HOPS ?? 1));
+app.set("trust proxy", trustedProxyHops());
 
 // ─── Cloud overlay hook (open-core composition) ───
 // OSS builds have no ./cloud/ module, so this is a no-op and the app runs as the
@@ -112,6 +123,12 @@ app.use(helmet({
   contentSecurityPolicy: false, // API serves JSON, not HTML — CSP not applicable
   crossOriginEmbedderPolicy: false, // Would break Swagger UI
 }));
+
+// See lib/rate-limits.js for who is counted how.
+const limits = createRateLimits();
+
+// The MCP server reads the request itself, so this comes before body parsing.
+app.all("/mcp", limits.data, mcpProxy);
 
 // Signed storage links authorize themselves, so they skip cookies, body parsing and CSRF.
 app.use(signedStorageProxy);
@@ -263,6 +280,10 @@ app.use((req, res, next) => {
   next();
 });
 
+// ─── Browser sign-in for AI agents (no cookies, so before the session check) ───
+app.post("/internal/courier", courier);
+app.use(oauthRouter(limits));
+
 // ─── Cloud pre-session middleware (e.g. demo-tenant resolver in truss-cloud) ───
 cloudHooks.preSession.forEach((m) => app.use(m));
 
@@ -309,9 +330,6 @@ if (process.env.NODE_ENV === "production") {
 
 // ─── API Documentation (OpenAPI / Swagger UI) ───
 const swaggerCustomCss = `
-  /* ── Fonts ── */
-  @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
-
   /* ── Base / Dark Theme ── */
   html, body { background: #0c1222 !important; }
   .swagger-ui { font-family: 'DM Sans', -apple-system, sans-serif; color: #e2e8f0; }
@@ -510,54 +528,31 @@ app.use("/v1/docs", swaggerUi.serve, swaggerUi.setup(openApiBase, {
 app.get("/v1/openapi.json", (_req, res) => res.json(openApiBase));
 
 // ─── Rate limiting ───
-// Opt-out for test runs: a full smoke suite fires hundreds of requests from one IP
-// and would otherwise trip these limits. NEVER set this in production.
-const RATE_LIMIT_DISABLED = process.env.TRUSS_DISABLE_RATE_LIMIT === "true";
-
-const generalLimiter = rateLimit({
-  windowMs: 60 * 1000, // 1 minute
-  max: 200,            // 200 requests per minute per IP
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: "Too many requests. Please try again later." },
-  skip: () => RATE_LIMIT_DISABLED,
-});
-
-const strictLimiter = rateLimit({
-  windowMs: 60 * 1000, // 1 minute
-  max: 30,             // 30 requests per minute per IP for expensive operations
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: "Too many requests. Please try again later." },
-  skip: () => RATE_LIMIT_DISABLED,
-});
-
-const adminLimiter = rateLimit({
-  windowMs: 60 * 1000, // 1 minute
-  max: 30,             // 30 requests per minute per IP for admin endpoints
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: "Too many admin requests. Please try again later." },
-  skip: (req) => RATE_LIMIT_DISABLED || req.method === "GET", // only limit state-changing admin operations
-});
-
-app.use("/api/", generalLimiter);
-app.use("/v1/", generalLimiter);
-app.use("/api/admin/", adminLimiter);
-app.post("/api/sql/query", strictLimiter);
-app.post("/api/backups/snapshot", strictLimiter);
-app.post("/api/branches", strictLimiter);
-app.post("/api/webhooks/:id/test", strictLimiter);
-app.post("/api/webhooks/:id/replay/:logId", strictLimiter);
-app.post("/api/auth/register", strictLimiter);
-app.post("/api/auth/recovery", strictLimiter);
-app.post("/api/auth/login/magic-link", strictLimiter);
+// The console and the data API have separate budgets.
+app.use("/api/", limits.console);
+app.use("/v1/", limits.data);
+app.use("/api/admin/", limits.admin);
+app.post("/api/sql/query", limits.expensive);
+app.post("/api/backups/snapshot", limits.expensive);
+app.post("/api/branches", limits.expensive);
+app.post("/api/webhooks/:id/test", limits.expensive);
+app.post("/api/webhooks/:id/replay/:logId", limits.expensive);
+app.post("/api/auth/register", limits.credentials);
+app.post("/api/auth/recovery", limits.credentials);
+app.post("/api/auth/login/magic-link", limits.credentials);
+app.post("/api/auth/recovery/complete", limits.credentials);
+app.post("/api/auth/verification", limits.credentials);
+app.post("/api/settings/test-email", limits.expensive);
+app.post("/api/settings/export", limits.expensive);
 
 // ─── Mount routes ───
 app.use(sqlRoutes);
 app.use(clientApiRoutes);
+app.use(agentRoutes);
 app.use(authRoutes);
 app.use(authWebhookRoutes);
+app.use(authAdminRoutes);
+app.use(settingsRoutes);
 app.use(storageRoutes);
 app.use(branchesRoutes);
 app.use(featuresRoutes);
@@ -570,6 +565,7 @@ app.use(searchRoutes);
 app.use(advisorRoutes);
 app.use(v1DiagnosticsRoutes);
 app.use(webhooksRoutes);
+app.use(queuesRoutes);
 app.use(projectsRoutes);
 app.use(environmentsRoutes);
 app.use(hydraRoutes);
@@ -606,7 +602,7 @@ httpServer.on("upgrade", async (req, socket, head) => {
   }
 
   // Per-IP WebSocket connection limit
-  const wsIp = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.socket.remoteAddress || "unknown";
+  const wsIp = clientIp(req);
   const wsIpCount = wsConnectionsPerIp.get(wsIp) || 0;
   if (wsIpCount >= WS_MAX_PER_IP) {
     socket.write("HTTP/1.1 429 Too Many Connections\r\n\r\n");
@@ -636,19 +632,21 @@ httpServer.on("upgrade", async (req, socket, head) => {
   }
 
   try {
-    // Check for API key in query string
+    // Check for API key in the apikey header or query string
     // NOTE: API keys in query strings may appear in server access logs and proxy logs.
     // This is a known limitation of the WebSocket protocol — the browser upgrade request
     // does not support custom headers, so query params are the only option for client-side WS auth.
     const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
-    const apiKeyParam = url.searchParams.get("apikey");
+    const apiKeyParam = req.headers.apikey || url.searchParams.get("apikey");
     if (apiKeyParam) {
       const key = await resolveApiKey(apiKeyParam);
-      if (key) {
+      if (key?.tenantId) {
+        const keyDbName = await ensureTenantDatabase(key.dataTenantId);
         wss.handleUpgrade(req, socket, head, (ws) => {
           ws._authMode = "apikey";
           ws._apiKey = key;
-          ws.tenantId = key.tenant_id || null;
+          ws._keyDbName = keyDbName || null;
+          ws.tenantId = key.tenantId;
           trackWsIp(ws);
           wss.emit("connection", ws, req);
         });
@@ -661,6 +659,7 @@ httpServer.on("upgrade", async (req, socket, head) => {
     if (tenant) {
       wss.handleUpgrade(req, socket, head, (ws) => {
         ws._authMode = "session";
+        ws._sessionToken = sessionTokenOf(req);
         ws._tenant = tenant;
         ws.tenantId = tenant.id || null;
         trackWsIp(ws);
@@ -695,12 +694,21 @@ httpServer.on("upgrade", async (req, socket, head) => {
 
 wss.on("connection", (ws) => {
   realtimeClients.add(ws);
-  ws.send(JSON.stringify({ type: "connected", channels: tenantChannels(ws.tenantId), ts: new Date().toISOString() }));
+  ws.send(JSON.stringify({ type: "connected", channels: clientChannels(ws), ts: new Date().toISOString() }));
 
   ws.on("message", (raw) => {
     try {
       const msg = JSON.parse(raw);
       switch (msg.type) {
+        case "subscribe":
+          subscribeClient(ws, msg);
+          break;
+        case "unsubscribe":
+          unsubscribeClient(ws, msg);
+          break;
+        case "unsubscribe_all":
+          ws._channels?.clear();
+          break;
         case "presence_join":
           if (msg.channel && msg.user_id)
             presenceJoin(ws, String(msg.channel).slice(0, 128), String(msg.user_id).slice(0, 128), msg.meta || {});
@@ -759,17 +767,34 @@ ensureInternalSchema().then(async () => {
     logger.info(`Realtime WebSocket at ws://localhost:${API_PORT}/realtime`);
     bootstrapRealtimeListener();
     // First-boot default admin (no-op if any identity already exists)
-    bootstrapAdmin();
+    bootstrapAdmin().then(warnIfKratosAllowsSignup).catch(() => {});
     startBackupScheduler();
+    refreshFlagd();
+    refreshGatewayRules();
+    const startQueues = () => syncEngines().catch((err) => logger.warn({ err: err.message }, "could not start queues, trying again"));
+    startQueues();
+    startPush();
+    setInterval(() => {
+      startQueues();
+      refreshFlagd();
+      refreshGatewayRules();
+      closeRevokedKeyClients().catch((err) => logger.warn({ err: err.message }, "could not check realtime keys"));
+      closeEndedSessionClients();
+      syncRealtime();
+    }, 30_000).unref();
     // Clean up old logs daily (24h interval)
-    cleanupOldLogs();
-    setInterval(cleanupOldLogs, 24 * 60 * 60 * 1000);
+    const cleanup = () => {
+      cleanupOldLogs();
+      cleanupAgents(removeGrant).then(dropStaleAgentLogins).catch((err) => logger.warn({ err: err.message }, "could not clean up connected agents"));
+    };
+    cleanup();
+    setInterval(cleanup, 24 * 60 * 60 * 1000);
   });
 
   // ─── Graceful shutdown ───
   // On SIGTERM (Docker stop / Coolify redeploy):
   // 1. Stop accepting new connections
-  // 2. Let in-flight requests finish (up to 10s)
+  // 2. Let in-flight requests finish (up to 15s)
   // 3. Close DB pool + WebSocket connections
   // 4. Exit cleanly
   let shuttingDown = false;
@@ -784,9 +809,13 @@ ensureInternalSchema().then(async () => {
   const shutdown = (signal) => {
     shuttingDown = true;
     logger.info({ signal }, "Graceful shutdown initiated — draining connections...");
+    endPulls();
+    const queuesStopped = stopPush().catch((err) => logger.warn({ err: err.message }, "queue deliveries did not stop cleanly"));
     // Stop accepting new connections
-    httpServer.close(() => {
+    httpServer.close(async () => {
       logger.info("HTTP server closed — all connections drained");
+      await queuesStopped;
+      await stopEngines();
       // Close DB pool
       const pool = getPool();
       if (pool) pool.end().catch(() => {});
@@ -796,11 +825,11 @@ ensureInternalSchema().then(async () => {
     for (const ws of realtimeClients) {
       try { ws.close(1001, "Server shutting down"); } catch {}
     }
-    // Force exit after 10s if connections don't drain
+    // Force exit if connections don't drain. Push delivery alone may take 8 seconds.
     setTimeout(() => {
-      logger.warn("Forced shutdown after 10s timeout");
+      logger.warn("Forced shutdown after 15s timeout");
       process.exit(1);
-    }, 10_000).unref();
+    }, 15_000).unref();
   };
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));

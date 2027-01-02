@@ -17,7 +17,7 @@ function fmtTtl(ttl: number): string {
 }
 
 // ── Main panel ──────────────────────────────────────────────────────────────
-function CacheMainInner({ apiBaseUrl, cacheView }: { apiBaseUrl: string; cacheView: string }) {
+function CacheMainInner({ apiBaseUrl, cacheView, isAdmin }: { apiBaseUrl: string; cacheView: string; isAdmin: boolean }) {
   const [status, setStatus] = useState<any>(null);
   const [keys, setKeys] = useState<KeyItem[]>([]);
   const [cursor, setCursor] = useState<string>("0");
@@ -79,7 +79,7 @@ function CacheMainInner({ apiBaseUrl, cacheView }: { apiBaseUrl: string; cacheVi
   }, [apiBaseUrl, form, loadKeys, loadStatus]);
 
   useEffect(() => { loadStatus(); }, [loadStatus]);
-  useEffect(() => { if (cacheView === "browser") loadKeys(true); if (cacheView === "stats") loadInfo(); /* eslint-disable-next-line */ }, [cacheView]);
+  useEffect(() => { if (!isAdmin) return; if (cacheView === "browser") loadKeys(true); if (cacheView === "stats") loadInfo(); /* eslint-disable-next-line */ }, [cacheView, isAdmin]);
 
   // Header: connection + headline stats
   const header = (
@@ -117,6 +117,8 @@ valkey-cli -a "$VALKEY_PASSWORD" INCR ratelimit:ip:1.2.3.4`}</code></pre>
       </div>
     );
   }
+
+  if (!isAdmin) return <div className="p-4">{header}<p className="text-sm text-slate-400">Everyone on this server shares the cache, so only server administrators can see its keys and statistics.</p></div>;
 
   if (cacheView === "stats") {
     return (
@@ -225,7 +227,7 @@ function CachePaneBInner({ cacheView, setCacheView }: { cacheView: string; setCa
 
 export function renderCacheMain(s: any): React.JSX.Element | null {
   if (s.primaryNav !== "cache") return null;
-  return <CacheMainInner apiBaseUrl={s.apiBaseUrl} cacheView={s.cacheView} />;
+  return <CacheMainInner apiBaseUrl={s.apiBaseUrl} cacheView={s.cacheView} isAdmin={Boolean(s.permissions?.isAdmin)} />;
 }
 
 export function renderCachePaneB(s: any): React.JSX.Element | null {

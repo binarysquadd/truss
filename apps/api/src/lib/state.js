@@ -21,7 +21,6 @@ export const KRATOS_PUBLIC_URL = (process.env.KRATOS_PUBLIC_URL || "").trim();
 export const KRATOS_ADMIN_URL = (process.env.KRATOS_ADMIN_URL || "").trim();
 export const KRATOS_IDENTITY_SCHEMA_ID = (process.env.KRATOS_IDENTITY_SCHEMA_ID || "default").trim();
 export const KRATOS_ADMIN_TOKEN = (process.env.KRATOS_ADMIN_TOKEN || "").trim();
-export const KRATOS_OIDC_PROVIDERS = (process.env.KRATOS_OIDC_PROVIDERS || "").trim();
 export const KETO_READ_URL = (process.env.KETO_READ_URL || "").trim();
 export const KETO_WRITE_URL = (process.env.KETO_WRITE_URL || "").trim();
 export const KETO_ADMIN_TOKEN = (process.env.KETO_ADMIN_TOKEN || "").trim();
@@ -90,6 +89,8 @@ export function buildPool(connectionString) {
 // Database connection pools — tenant DBs + branch DBs (LRU-bounded)
 export const dbPools = new Map();
 export const branchPools = dbPools; // backwards compat alias
+// Each account's database has its own pool, and Postgres allows 100 connections in total by default.
+const DB_POOL_SIZE = Math.max(1, Number(process.env.DB_POOL_SIZE) || 5);
 const MAX_DB_POOLS = Number(process.env.MAX_DB_POOLS || 50);
 const VALID_DB_NAME = /^[a-zA-Z0-9_-]+$/;
 
@@ -105,7 +106,7 @@ export function getPoolForDatabase(dbName) {
   try {
     const url = new URL(_activeDatabaseUrl);
     url.pathname = `/${dbName}`;
-    const p = buildPool(url.toString());
+    const p = withPoolErrorHandler(new Pool({ connectionString: url.toString(), ...POOL_OPTIONS, max: DB_POOL_SIZE }));
 
     // Evict least recently used pool if at capacity
     if (dbPools.size >= MAX_DB_POOLS) {

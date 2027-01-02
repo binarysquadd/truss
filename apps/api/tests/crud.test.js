@@ -239,8 +239,10 @@ describe("Ory Service Health", () => {
   });
 
   it("GET /api/hydra/clients", async () => {
-    const res = await demoApi("/api/hydra/clients");
-    assert(res.status !== 500, `Should not 500`);
+    // Creating a branch, tested above, disconnects everything from its database. Hydra notices at its next request.
+    let res;
+    for (let i = 0; i < 5; i++) { res = await api("/api/hydra/clients"); if (res.status !== 500) break; }
+    assertStatus(res, 200, "clients");
   });
 
   it("GET /api/oathkeeper/health", async () => {
@@ -306,8 +308,10 @@ describe("Consumption & Metrics", () => {
     assert(res.status !== 500, `Should not 500`);
   });
 
-  // /api/consumption/history reads truss_internal.usage_snapshots, a billing-only
-  // (truss-cloud) table not present in OSS core, so it is not tested here.
+  it("GET /api/consumption/history", async () => {
+    const res = await demoApi("/api/consumption/history?days=7");
+    assert(res.status !== 500, `Should not 500`);
+  });
 
   it("GET /api/metrics/services", async () => {
     const res = await demoApi("/api/metrics/services");

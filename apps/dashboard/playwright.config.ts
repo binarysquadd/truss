@@ -13,6 +13,8 @@ export default defineConfig({
   workers: 1, // serial — tests share browser state (login session)
   use: {
     baseURL: process.env.E2E_BASE_URL || "http://localhost:5173",
+    // E2E_CHANNEL=chrome uses the installed Chrome instead of the downloaded Chromium
+    channel: process.env.E2E_CHANNEL || undefined,
     headless: true,
     screenshot: "only-on-failure",
     trace: "retain-on-failure",

@@ -28,6 +28,7 @@ import {
   Users,
   Waveform,
   Stack,
+  Queue,
 } from "@phosphor-icons/react";
 import { apiFetch } from "../types";
 import type { HomeView } from "../types";
@@ -600,8 +601,8 @@ export function renderHomeMain(_s: any): React.ReactNode {
           </button>
         </div>
 
-        {/* ── Sample App Hero Card ── */}
-        <div className={`sample-app-card rounded-xl border p-5 transition-all ${sampleAppStatus?.loaded ? "border-emerald-500/20 bg-emerald-500/[0.03]" : "border-accent-500/20 bg-gradient-to-r from-accent-500/[0.06] to-slate-900/40"}`}>
+        {/* ── Sample App Hero Card, for those whom the server allows to load it ── */}
+        {sampleAppStatus && <div className={`sample-app-card rounded-xl border p-5 transition-all ${sampleAppStatus?.loaded ? "border-emerald-500/20 bg-emerald-500/[0.03]" : "border-accent-500/20 bg-gradient-to-r from-accent-500/[0.06] to-slate-900/40"}`}>
           {/* Terminal log view during loading/unloading */}
           {sampleAppTermLine ? (
             <div>
@@ -749,7 +750,7 @@ export function renderHomeMain(_s: any): React.ReactNode {
               </button>
             </div>
           )}
-        </div>
+        </div>}
 
         {/* ── Onboarding welcome card ── */}
         {projectsLoaded && projects.length === 0 && !localStorage.getItem("truss.onboarding.seen") && (
@@ -838,6 +839,7 @@ export function renderHomeMain(_s: any): React.ReactNode {
             { key: "edge", label: "API", desc: "SQL-over-HTTP, REST API, serverless queries", icon: <Lightning size={16} weight="regular" /> },
             { key: "realtime", label: "Realtime", desc: "WAL-based WebSocket subscriptions", icon: <Broadcast size={16} weight="regular" /> },
             { key: "search", label: "Full-Text Search", desc: "Postgres FTS — tsvector, ranking, highlights", icon: <MagnifyingGlass size={16} weight="regular" /> },
+            { key: "queues", label: "Queues", desc: "Background jobs on Postgres — retries, ordering, delivery to a URL", icon: <Queue size={16} weight="regular" /> },
             { key: "webhooks", label: "Webhooks", desc: "HTTP callbacks on row changes — free Zapier", icon: <Waveform size={16} weight="regular" /> },
             { key: "oauth2", label: "OAuth2 Server", desc: "Ory Hydra — issue tokens, client apps", icon: <LockKey size={16} weight="regular" /> },
             { key: "gateway", label: "Routes", desc: "Ory Oathkeeper — route auth, zero-trust", icon: <Plug size={16} weight="regular" /> },
@@ -851,6 +853,7 @@ export function renderHomeMain(_s: any): React.ReactNode {
                 case "edge":
                 case "realtime":
                 case "search":
+                case "queues":
                 case "webhooks":
                   healthy = true; // same-server services, always available if dashboard loaded
                   break;

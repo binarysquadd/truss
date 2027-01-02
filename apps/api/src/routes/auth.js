@@ -1,20 +1,24 @@
 import express from "express";
+import crypto from "node:crypto";
 import { z } from "zod";
 import { kratosAdminRequest } from "../lib/kratos.js";
 import {
   KRATOS_PUBLIC_URL,
-  KRATOS_ADMIN_URL,
-  KRATOS_ADMIN_TOKEN,
   getPool,
 } from "../lib/state.js";
-import { sendWelcomeEmail } from "../lib/email.js";
-import { EMAIL_OFF_ERROR, emailOff, recoveryResult } from "../lib/recovery.js";
-import { invalidateSessionCache } from "../lib/session.js";
+import { kratosEmailOff, notify } from "../lib/email.js";
+import { sendForKratos } from "../lib/mail-templates.js";
+import { completeRecovery, EMAIL_OFF_ERROR, recoveryResult } from "../lib/recovery.js";
+import { forgetIdentity, invalidateSessionCache } from "../lib/session.js";
+import { closeSessionClients } from "../lib/realtime.js";
 import { clearCsrfCookie } from "../lib/csrf.js";
+import { createInvitedIdentity, hasOpenInvite, SIGNUP_DISABLED, signupAllowed } from "../lib/signup.js";
 import { validate } from "../lib/validate.js";
 import { decideCookieSecure } from "../lib/config-helpers.js";
 import logger from "../lib/logger.js";
-import { logSecurityEvent } from "../lib/observability.js";
+import { logLogin, logSecurityEvent } from "../lib/observability.js";
+import { clientIp } from "../lib/rate-limits.js";
+import { fireAuthWebhooks } from "./auth-webhooks.js";
 import { createRequire } from "node:module";
 const log = logger.child({ module: "auth" });
 
@@ -42,6 +46,24 @@ const registerSchema = z.object({
 }).passthrough();
 
 export const router = express.Router();
+
+const personIn = (identity, extra = {}) => ({ identity_id: identity?.id, email: identity?.traits?.email, ...extra });
+
+/** Records a sign-in once, when it happens. */
+async function signedIn(req, session, method) {
+  const identity = session?.identity;
+  if (!identity) return;
+  const { rows } = await getPool().query(`select id from truss_internal.tenants where identity_id = $1`, [identity.id]).catch(() => ({ rows: [] }));
+  logLogin(rows[0]?.id || null, identity.id, clientIp(req), req.headers["user-agent"] || "", true);
+  fireAuthWebhooks("auth.login", personIn(identity, { method }));
+}
+
+function signInFailed(req, status, data) {
+  // Only wrong details count: not an expired form, a sent code or an outage.
+  if (status !== 400 || !data?.ui?.messages?.some((m) => m.type === "error")) return;
+  logLogin(null, null, clientIp(req), req.headers["user-agent"] || "", false);
+  logSecurityEvent("failed_login", {}, clientIp(req), null);
+}
 
 // ---------------------------------------------------------------------------
 // Dashboard Auth (Kratos API flows — no CSRF, token-based)
@@ -246,9 +268,9 @@ router.get("/api/auth/permissions", async (req, res) => {
 // Check current session
 router.get("/api/auth/session", async (req, res) => {
   if (req.tenant) {
-    return res.json({ tenant: req.tenant, authRequired: AUTH_REQUIRED });
+    return res.json({ tenant: req.tenant, authRequired: AUTH_REQUIRED, signupEnabled: signupAllowed() });
   }
-  return res.status(401).json({ error: "Not authenticated", authRequired: AUTH_REQUIRED });
+  return res.status(401).json({ error: "Not authenticated", authRequired: AUTH_REQUIRED, signupEnabled: signupAllowed() });
 });
 
 // Initialize login flow (API flow — no CSRF)
@@ -276,7 +298,7 @@ router.post("/api/auth/login", validate(loginSchema), async (req, res) => {
   }
   try {
     const { flowId, ...body } = req.body;
-    if (body.method === "code" && !body.code && emailOff()) return res.status(503).json({ error: EMAIL_OFF_ERROR });
+    if (body.method === "code" && !body.code && (await kratosEmailOff())) return res.status(503).json({ error: EMAIL_OFF_ERROR });
     const resp = await fetch(`${KRATOS_PUBLIC_URL}/self-service/login?flow=${flowId}`, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json" },
@@ -286,6 +308,7 @@ router.post("/api/auth/login", validate(loginSchema), async (req, res) => {
 
     if (!resp.ok) {
       log.warn({ status: resp.status }, "login attempt failed");
+      signInFailed(req, resp.status, data);
       return res.status(resp.status).json(data);
     }
 
@@ -296,6 +319,7 @@ router.post("/api/auth/login", validate(loginSchema), async (req, res) => {
     }
 
     log.info({ email: data.session?.identity?.traits?.email }, "user logged in");
+    if (data.session_token) signedIn(req, data.session, body.method || "password");
     // Don't echo the session token in the body — the HttpOnly cookie is the auth mechanism.
     // Signal success with a non-secret boolean so the client knows a session was set.
     data.authenticated = Boolean(data.session_token);
@@ -312,7 +336,7 @@ router.post("/api/auth/login/magic-link", async (req, res) => {
   if (!AUTH_REQUIRED) return res.status(400).json({ error: "Auth not required in dev mode" });
   const { email } = req.body || {};
   if (!email) return res.status(400).json({ error: "Email is required." });
-  if (emailOff()) return res.status(503).json({ error: EMAIL_OFF_ERROR });
+  if (await kratosEmailOff()) return res.status(503).json({ error: EMAIL_OFF_ERROR });
   try {
     // Create login flow
     const flowResp = await fetch(`${KRATOS_PUBLIC_URL}/self-service/login/api`, {
@@ -415,6 +439,7 @@ router.post("/api/auth/login/passkey", async (req, res) => {
 
     if (!resp.ok) {
       const msg = data.ui?.messages?.[0]?.text || data.error?.message || "Passkey login failed";
+      signInFailed(req, resp.status, data);
       return res.status(resp.status).json({ error: msg });
     }
 
@@ -424,6 +449,7 @@ router.post("/api/auth/login/passkey", async (req, res) => {
     }
 
     log.info({ email: data.session?.identity?.traits?.email }, "user logged in via passkey");
+    if (data.session_token) signedIn(req, data.session, "passkey");
     // Don't echo the session token in the body — the HttpOnly cookie is the auth mechanism.
     data.authenticated = Boolean(data.session_token);
     delete data.session_token;
@@ -438,6 +464,7 @@ router.post("/api/auth/login/passkey", async (req, res) => {
 router.get("/api/auth/register", async (req, res) => {
   // Dev mode: return a fake flow ID
   if (!AUTH_REQUIRED) return res.json({ id: "dev-flow" });
+  if (!signupAllowed()) return res.status(403).json(SIGNUP_DISABLED);
   try {
     const resp = await fetch(`${KRATOS_PUBLIC_URL}/self-service/registration/api`, {
       headers: { accept: "application/json" },
@@ -449,14 +476,15 @@ router.get("/api/auth/register", async (req, res) => {
   }
 });
 
-// Submit registration. Single-instance core: registration is open — the first
-// person to sign up is the de-facto owner. (Invite-only gating is a cloud concern.)
+// Submit registration. With TRUSS_ALLOW_SIGNUP=false only invited people can register.
 router.post("/api/auth/register", validate(registerSchema), async (req, res) => {
   // Dev mode: skip Kratos, return success with dev session
   if (!AUTH_REQUIRED) {
     setSessionCookie(res, "dev-session-token");
     return res.json({ authenticated: true, session: { identity: { traits: { email: "dev@localhost" } } } });
   }
+
+  if (!signupAllowed()) return registerInvited(req, res);
 
   // ─── Disposable email gate ───
   const regEmail = req.body.traits?.email || "";
@@ -493,11 +521,7 @@ router.post("/api/auth/register", validate(registerSchema), async (req, res) => 
     const regEmail = data.session?.identity?.traits?.email;
     log.info({ email: regEmail }, "user registered");
 
-    // Trial welcome email is sent by the trial email cron (with trial-specific content).
-    // Admins get a generic welcome email immediately.
-    if (regEmail && req.tenant?.isAdmin) {
-      sendWelcomeEmail({ to: regEmail, displayName: data.session?.identity?.traits?.name?.first || "" }).catch(() => {});
-    }
+    fireAuthWebhooks("auth.register", personIn(data.identity || data.session?.identity));
 
     // Don't echo the session token in the body — the HttpOnly cookie is the auth mechanism.
     data.authenticated = Boolean(data.session_token);
@@ -509,21 +533,46 @@ router.post("/api/auth/register", validate(registerSchema), async (req, res) => 
   }
 });
 
+async function registerInvited(req, res) {
+  const { invite, password } = req.body;
+  const email = (req.body.traits?.email || "").trim().toLowerCase();
+  try {
+    if (!(await hasOpenInvite(invite, email))) return res.status(403).json(SIGNUP_DISABLED);
+    if (typeof password !== "string" || password.length < 8) return res.status(400).json({ error: "The password must have at least 8 characters." });
+    const identity = await createInvitedIdentity(email, password);
+    log.info({ email }, "invited user registered");
+    fireAuthWebhooks("auth.register", personIn(identity, { invited: true }));
+    const flow = await (await fetch(`${KRATOS_PUBLIC_URL}/self-service/login/api`, { headers: { accept: "application/json" } })).json();
+    const login = await (await fetch(`${KRATOS_PUBLIC_URL}/self-service/login?flow=${flow.id}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ method: "password", identifier: email, password }),
+    })).json();
+    if (login.session_token) {
+      clearCsrfCookie(req, res);
+      setSessionCookie(res, login.session_token);
+    }
+    return res.json({ authenticated: Boolean(login.session_token), session: login.session });
+  } catch (err) {
+    log.error({ err: err.message }, "invited registration error");
+    return res.status(400).json({ error: `Registration failed: ${err.message}` });
+  }
+}
+
 // Logout — revoke session token + clear cookie
 router.post("/api/auth/logout", async (req, res) => {
   if (AUTH_REQUIRED) {
     try {
       const sessionToken = extractSessionToken(req);
       if (sessionToken) {
-        invalidateSessionCache(sessionToken);
-        await fetch(`${KRATOS_ADMIN_URL}/admin/sessions`, {
+        const resp = await fetch(`${KRATOS_PUBLIC_URL}/self-service/logout/api`, {
           method: "DELETE",
-          headers: {
-            "content-type": "application/json",
-            ...(KRATOS_ADMIN_TOKEN ? { authorization: `Bearer ${KRATOS_ADMIN_TOKEN}` } : {}),
-          },
+          headers: { "content-type": "application/json" },
           body: JSON.stringify({ session_token: sessionToken }),
-        }).catch(() => {});
+        }).catch((err) => ({ status: err.message }));
+        if (!resp.ok) log.warn({ status: resp.status }, "could not end the session in Kratos");
+        invalidateSessionCache(sessionToken);
+        closeSessionClients(sessionToken);
       }
     } catch {}
   }
@@ -533,6 +582,7 @@ router.post("/api/auth/logout", async (req, res) => {
     res.cookie("truss_logged_out", "1", { httpOnly: true, sameSite: "lax", path: "/", maxAge: 60 * 60 * 1000 });
   }
   log.info({ tenantId: req.tenant?.id }, "user logged out");
+  if (AUTH_REQUIRED && req.tenant) fireAuthWebhooks("auth.logout", { identity_id: req.tenant.identityId, email: req.tenant.email });
   res.json({ ok: true });
 });
 
@@ -540,9 +590,24 @@ router.post("/api/auth/logout", async (req, res) => {
 // Self-service password recovery (public — no auth required)
 // ---------------------------------------------------------------------------
 
+/** Ory Kratos hands its emails over here. Compose and Helm keep this path inside the network, and it needs a shared token. */
+export async function courier(req, res) {
+  const secret = process.env.KRATOS_COURIER_SECRET || "";
+  const digest = (text) => crypto.createHash("sha256").update(text).digest();
+  const expected = digest(digest(`courier:${secret}`).toString("hex"));
+  if (!secret || !crypto.timingSafeEqual(expected, digest(String(req.headers["x-courier-token"] || "")))) return res.status(401).json({ error: "Not allowed." });
+  const { recipient, template_type: type } = req.body || {};
+  if (typeof recipient !== "string" || !recipient.includes("@")) return res.status(400).json({ error: "recipient is required." });
+  const sent = await sendForKratos(req.body).catch((err) => ({ success: false, error: err.message, final: true }));
+  if (sent.success) return res.json({ ok: true });
+  log.warn({ type, err: sent.error, final: Boolean(sent.final) }, "an email from Ory Kratos was not sent");
+  // Kratos tries again after an error, so only say so when that can help.
+  return res.status(sent.final ? 200 : 503).json({ ok: false, error: sent.error });
+}
+
 // GET /api/auth/recovery — Create a recovery flow (returns flow ID + UI nodes)
 router.get("/api/auth/recovery", async (req, res) => {
-  if (emailOff()) return res.status(503).json({ error: EMAIL_OFF_ERROR });
+  if (await kratosEmailOff()) return res.status(503).json({ error: EMAIL_OFF_ERROR });
   try {
     const resp = await fetch(`${KRATOS_PUBLIC_URL}/self-service/recovery/api`, {
       headers: { accept: "application/json" },
@@ -570,11 +635,57 @@ router.post("/api/auth/recovery", async (req, res) => {
     if (token) {
       clearCsrfCookie(req, res);
       setSessionCookie(res, token);
+      fireAuthWebhooks("auth.recovery", {});
     }
     res.status(status).json(answer);
   } catch (err) {
     log.error({ err: err instanceof Error ? err.message : err }, "recovery flow submit error");
     res.status(500).json({ error: "Recovery request failed" });
+  }
+});
+
+// POST /api/auth/recovery/complete: the reset page behind a link an administrator made (code + new password)
+router.post("/api/auth/recovery/complete", async (req, res) => {
+  const { flow, code, password } = req.body || {};
+  if (![flow, code, password].every((v) => typeof v === "string" && v.trim() && v.length <= 200)) {
+    return res.status(400).json({ error: "The link, the code and a new password are required." });
+  }
+  if (password.length < 8) return res.status(400).json({ error: "The password must have at least 8 characters." });
+  try {
+    const { status, error, identity } = await completeRecovery(KRATOS_PUBLIC_URL, { flow, code: code.trim(), password });
+    if (error) return res.status(status).json({ error });
+    if (identity?.id) {
+      // Whoever knew the old password is signed out everywhere.
+      await kratosAdminRequest(`/admin/identities/${identity.id}/sessions`, { method: "DELETE" }).catch((err) => { if (err.status !== 404) log.warn({ err: err.message }, "could not end sessions after recovery"); });
+      forgetIdentity(identity.id);
+      fireAuthWebhooks("auth.recovery", personIn(identity));
+    }
+    return res.json({ ok: true });
+  } catch (err) {
+    log.error({ err: err.message }, "recovery completion error");
+    return res.status(503).json({ error: "The sign-in service cannot be reached. Please try again." });
+  }
+});
+
+// POST /api/auth/verification: the page behind the link in a verification email
+router.post("/api/auth/verification", async (req, res) => {
+  const { flow, code } = req.body || {};
+  if (![flow, code].every((v) => typeof v === "string" && v.trim() && v.length <= 200)) return res.status(400).json({ error: "The link and the code are required." });
+  try {
+    const resp = await fetch(`${KRATOS_PUBLIC_URL}/self-service/verification?flow=${encodeURIComponent(flow)}`, {
+      method: "POST", headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ method: "code", code: code.trim() }), signal: AbortSignal.timeout(10_000),
+    });
+    const data = await resp.json().catch(() => null);
+    if (resp.ok && data?.state === "passed_challenge") {
+      fireAuthWebhooks("auth.verification", { flow_id: data.id });
+      return res.json({ ok: true });
+    }
+    const message = data?.ui?.messages?.find((m) => m.type === "error")?.text;
+    return res.status(400).json({ error: message || "This link or code is no longer valid. Ask for a new one." });
+  } catch (err) {
+    log.error({ err: err.message }, "verification error");
+    return res.status(503).json({ error: "The sign-in service cannot be reached. Please try again." });
   }
 });
 
@@ -614,6 +725,7 @@ router.post("/api/auth/settings", async (req, res) => {
       const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.ip || null;
       const tenantId = req.tenant?.id || null;
       logSecurityEvent("auth.password_changed", {}, ip, tenantId);
+      if (tenantId) notify(tenantId, "security", { subject: "Your password was changed", lines: ["Your password was just changed.", "If this was not you, reset your password now and tell your administrator."] });
     }
 
     res.json(data);

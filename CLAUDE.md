@@ -28,16 +28,21 @@ npm workspaces monorepo. Each app is independently deployable:
 ```
 apps/
   dashboard/   — @truss/dashboard (React + Vite, port 5173) — the console UI
-  docs/        — @truss/docs (Astro Starlight, port 5175) — documentation
+  docs/        — @truss/docs (Zensical, port 5175) — documentation. Pages are in `apps/docs/docs/`; write `{{ truss_version }}` and `{{ contact_email }}`, never the values. `npm run check -w @truss/docs` tests the site
   api/         — @truss/api (Express + Node.js, port 8787) — the backend (Docker)
 ```
 
 The dashboard is a static SPA (`VITE_API_BASE_URL` points it at the API). The API serves
 JSON only. Both ship as Docker images (see `selfhosted/` + the umbrella Helm chart).
 
-Cloud-only surfaces (the admin UI, the marketing/pricing site, billing) live in the private
-**truss-cloud** repo, not here. Cloud-only dashboard features are gated behind `IS_PLATFORM`
-(`VITE_IS_PLATFORM`), default off.
+Every product feature lives here, including the Authentication, Settings and Permissions screens.
+The private **truss-cloud** repo is a thin wrapper that only adds the business side (its admin UI,
+the marketing/pricing site, billing). `IS_PLATFORM` (`VITE_IS_PLATFORM`, default off) is only for that
+business UI: never use it to hide a feature, make the feature work instead.
+
+Accounts are shared by the whole server. A route that reads or changes other people's accounts or
+sessions, providers, email templates or the mail server uses `serverAdmin` (`lib/session.js`), never an
+organization role, and writes an `admin.*` audit entry. Helpers are in `lib/accounts.js`.
 
 ## Architecture
 
@@ -72,7 +77,7 @@ The backend API runs on port 8787. Vite proxies `/api` requests to the backend d
 
 ## Internal Schema
 
-Truss auto-provisions a `truss_internal` schema with tables: `saved_queries`, `audit_logs`, `billing_config` (key-value settings store), `usage_snapshots`, `api_keys`, `branches`, `backups`, `realtime_subscriptions`, `webhooks`, `webhook_logs`. Settings are stored as key-value pairs in `billing_config` via `getSettingsConfig()` / `upsertSettingsKey(key, value)` helpers.
+Truss auto-provisions a `truss_internal` schema with tables: `saved_queries`, `audit_logs`, `billing_config` (key-value settings store), `api_keys`, `branches`, `backups`, `realtime_subscriptions`, `webhooks`, `webhook_logs`. Settings are stored as key-value pairs in `billing_config` via `getSettingsConfig()` / `upsertSettingsKey(key, value)` helpers. Usage and billing tables such as `usage_snapshots` exist only in truss-cloud.
 
 ## CSS Architecture
 
@@ -226,14 +231,12 @@ Run `npm audit` before every release. Fix all high/critical before shipping. Acc
 | Package | Via | Severity | Why unfixable | Action |
 |---------|-----|----------|---------------|--------|
 | `dompurify` | `monaco-editor` | High | `monaco-editor` pins an exact version; npm `overrides` in the workspace root cannot replace it. Truss's own `dompurify` is current. | Wait for `monaco-editor` to pin 3.4.19 or later |
-| `css-select`, `domutils` | `astro` → `svgo` | High | Denial of service through hostile SVG. It only runs while building the docs, on our own files. | Wait for `svgo` to move to `css-select` 7 |
 
 ### Packages to keep updated (were vulnerable, now fixed)
 
 - `nodemailer` — now on 11.x. Upgrades from 6.x resolved DoS, SMTP injection, domain confusion and file-access bypass CVEs. Our `createTransport`/`sendMail` API usage is unchanged between versions.
-- `cookie` in `apps/docs` — a direct dependency only so Astro's build finds v2; Express keeps its own 0.7.
 - `vite` — path traversal and file read CVEs; always keep on latest minor
-- `astro` / `@astrojs/starlight` — upgraded from astro 5→6, starlight 0.33→0.39 (May 2026). Required adding `docsLoader()` in `src/content.config.ts` for the new Content Layer API. Also keep on latest minor within current major.
+- `zensical` — pinned with its Python dependencies in `apps/docs/requirements.txt`. `apps/docs/overrides/` is written for that version, so check it after an update.
 - `dompurify` (direct usage) — multiple XSS/prototype pollution CVEs; always keep on latest
 - `path-to-regexp` — ReDoS via sequential optional groups; used by Express 5 internally
 - `picomatch` — ReDoS via extglob quantifiers; used by vite/rollup file watching

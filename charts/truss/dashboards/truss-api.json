@@ -222,6 +222,53 @@
           "legendFormat": "{{result}}"
         }
       ]
+    },
+    {
+      "title": "Queue messages by state",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 32
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (queue, state) (max by (database, queue, state) (truss_queue_messages{queue!~\"truss-webhook-.*\"}))",
+          "legendFormat": "{{queue}} {{state}}"
+        }
+      ]
+    },
+    {
+      "title": "Oldest waiting message",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 32
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (queue) (truss_queue_oldest_waiting_seconds{queue!~\"truss-webhook-.*\"})",
+          "legendFormat": "{{queue}}"
+        }
+      ]
     }
   ]
 }

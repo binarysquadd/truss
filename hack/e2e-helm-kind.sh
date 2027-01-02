@@ -8,26 +8,28 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"; cd "$here"
 
-CLUSTER="${CLUSTER:-truss-helm-e2e}"
+CLUSTER="${CLUSTER:-truss-helm-e2e}" TAG="${TAG:-latest}"   # SKIP_BUILD=1: the images with TAG already exist
 NS=truss
-export KUBECONFIG="$(mktemp)"
+export KUBECONFIG="${E2E_KUBECONFIG:-$(mktemp)}"
 
 cleanup() { kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true; rm -f "$KUBECONFIG"; }
 trap cleanup EXIT
 say() { printf '\n== %s ==\n' "$1"; }
 kexec() { kubectl -n "$NS" exec -i deploy/truss-api -- node -e "$1"; }
 
-say "build the three truss images (cached; :latest is what we load into kind)"
-docker build -q -t ghcr.io/binarysquadd/truss-api:latest -f apps/api/Dockerfile apps/api >/dev/null
-docker build -q -t ghcr.io/binarysquadd/truss-dashboard:latest -f selfhosted/Dockerfile.dashboard . >/dev/null
-docker build -q -t ghcr.io/binarysquadd/truss-mcp:latest -f apps/mcp/Dockerfile apps/mcp >/dev/null
+if [[ -z "${SKIP_BUILD:-}" ]]; then
+say "build the three truss images"
+docker build -q -t ghcr.io/binarysquadd/truss-api:$TAG -f apps/api/Dockerfile apps/api >/dev/null
+docker build -q -t ghcr.io/binarysquadd/truss-dashboard:$TAG -f selfhosted/Dockerfile.dashboard . >/dev/null
+docker build -q -t ghcr.io/binarysquadd/truss-mcp:$TAG -f apps/mcp/Dockerfile apps/mcp >/dev/null
+fi
 
 say "create fresh kind cluster ($CLUSTER)"
 kind create cluster --name "$CLUSTER" --wait 120s
 
 say "load the local truss images into the cluster"
 for img in truss-api truss-dashboard truss-mcp; do
-  kind load docker-image "ghcr.io/binarysquadd/$img:latest" --name "$CLUSTER"
+  kind load docker-image "ghcr.io/binarysquadd/$img:$TAG" --name "$CLUSTER"
 done
 
 say "pre-load all non-truss images into the cluster (so kind never re-pulls — fast + no rate limits)"
@@ -41,7 +43,7 @@ PRELOAD=(
   otel/opentelemetry-collector-contrib:0.117.0 prom/prometheus:v3.1.0
   grafana/loki:3.3.2 grafana/tempo:2.7.0 grafana/grafana:11.5.1
   postgres:16-alpine oryd/kratos:v1.2.0 oryd/keto:v0.12.0-alpha.0 oryd/hydra:v2.2.0
-  oryd/oathkeeper:v0.40.7 rustfs/rustfs:1.0.3
+  oryd/oathkeeper:v26.2.0 rustfs/rustfs:1.0.3
   ghcr.io/open-feature/flagd:v0.11.1 valkey/valkey:8-alpine
 )
 arch_tar="$(mktemp -d)/img.tar"
@@ -55,7 +57,7 @@ rm -f "$arch_tar"
 say "helm install (backends ON, local image tags)"
 kubectl create namespace "$NS" >/dev/null
 helm install truss charts/truss -n "$NS" \
-  --set images.api.tag=latest --set images.dashboard.tag=latest --set images.mcp.tag=latest \
+  --set images.api.tag=$TAG --set images.dashboard.tag=$TAG --set images.mcp.tag=$TAG \
   --set observability.backends.enabled=true \
   --set publicUrl=http://localhost \
   --set secrets.encryptionKey=e2e-encryption-key-0123456789-abcdefghij   # non-placeholder; the API refuses a "change-me" key in prod
@@ -76,6 +78,7 @@ kubectl -n "$NS" get pods --no-headers | awk '{print $1"\t"$3}'
 
 say "drive traffic (in-cluster) to produce metrics + traces + logs"
 kexec "(async()=>{for(let i=0;i<60;i++){for(const p of ['/metrics','/api/health','/v1/','/api/v1/nope']){try{await fetch('http://localhost:8787'+p)}catch{}}}console.log('drove traffic')})()"
+kexec "import('/app/src/lib/queues.js').then(async q=>{await q.createQueue(null,{name:'dashboard-test'});await q.sendMessages(null,'dashboard-test',{messages:[{body:1}]});process.exit(0)}).catch(e=>{console.error(e);process.exit(1)})"   # the queue charts need a queue
 
 say "assert all three signals landed in their in-cluster backends"
 pass=1

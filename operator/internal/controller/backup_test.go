@@ -261,6 +261,17 @@ func TestRestore(t *testing.T) {
 	}
 }
 
+func TestRestoredInstanceHoldsItsQueues(t *testing.T) {
+	ti := backupTI("new")
+	if got, _ := envValue(apiEnv(ti), "TRUSS_RESTORED_FROM"); got.Value != "" {
+		t.Error("an instance that was not restored must not hold its queues")
+	}
+	ti.Spec.Restore = &appsv1alpha1.RestoreSpec{From: "old", TargetTime: "2026-12-05T10:00:00Z"}
+	if got, _ := envValue(apiEnv(ti), "TRUSS_RESTORED_FROM"); got.Value != "old@2026-12-05T10:00:00Z" {
+		t.Errorf("TRUSS_RESTORED_FROM = %q", got.Value)
+	}
+}
+
 func TestArchivingState(t *testing.T) {
 	c := builtInCluster("x-pg")
 	c.Object["status"] = map[string]any{"conditions": []any{map[string]any{"type": "ContinuousArchiving", "status": "False", "message": "exit status 2"}}}

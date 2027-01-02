@@ -18,6 +18,9 @@
 #   All other services are internal to the Docker network.
 #   See comments in each service section to expose additional ports if needed.
 
+# Names the containers and the volumes that hold your data. Do not change it on an existing install:
+# it would start with empty volumes. A second install on this machine needs its own name, set as
+# COMPOSE_PROJECT_NAME in its env file, and its own ports.
 name: truss
 
 services:
@@ -27,7 +30,8 @@ services:
   # Truss API, Kratos, and Keto all connect to this instance.
   # Keto uses a separate `keto` search_path to avoid table collisions.
   postgres:
-    image: postgres:16-alpine
+    # New installs set an image with pgvector in the env file. Do not change it on a database that has data.
+    image: ${TRUSS_POSTGRES_IMAGE:-postgres:16-alpine}
     restart: unless-stopped
     # Query stats for the slow-query view and the MCP diagnostics tools.
     command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements"]
@@ -71,12 +75,9 @@ services:
       kratos-migrate:
         condition: service_completed_successfully
     environment:
-      SMTP_HOST: "${SMTP_HOST:-}"
-      SMTP_PORT: "${SMTP_PORT:-587}"
-      SMTP_USER: "${SMTP_USER:-}"
-      SMTP_PASS: "${SMTP_PASS:-}"
-      SMTP_FROM: "${SMTP_FROM:-}"
-      SMTP_STARTTLS: "${SMTP_STARTTLS:-true}"
+      KRATOS_COOKIE_SECRET: "${KRATOS_COOKIE_SECRET:-}"
+      # Kratos itself refuses sign-ups too, however they reach it.
+      SELFSERVICE_FLOWS_REGISTRATION_ENABLED: "${TRUSS_ALLOW_SIGNUP:-true}"
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
@@ -122,18 +123,18 @@ services:
         dsn: postgres://truss:${DB_PASSWORD:-truss}@postgres:5432/truss?sslmode=disable
         serve:
           public:
-            base_url: ${TRUSS_PUBLIC_URL:-http://localhost:3000}/.ory/kratos/public/
+            base_url: ${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}/.ory/kratos/public/
             cors:
               enabled: true
               allowed_origins:
-                - "${TRUSS_PUBLIC_URL:-http://localhost:3000}"
+                - "${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}"
               allowed_methods: ["POST","GET","PUT","PATCH","DELETE"]
               allowed_headers: ["Authorization","Cookie","Content-Type","X-CSRF-Token"]
               exposed_headers: ["Content-Type","Set-Cookie"]
           admin:
             base_url: http://kratos:4434/
         selfservice:
-          default_browser_return_url: ${TRUSS_PUBLIC_URL:-http://localhost:3000}/
+          default_browser_return_url: ${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}/
           methods:
             password:
               enabled: true
@@ -154,17 +155,17 @@ services:
               config:
                 rp:
                   display_name: Truss
-                  id: localhost
+                  id: ${TRUSS_DOMAIN:-localhost}
                   origins:
-                    - "${TRUSS_PUBLIC_URL:-http://localhost:3000}"
+                    - "${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}"
             lookup_secret:
               enabled: true
           flows:
             login:
-              ui_url: ${TRUSS_PUBLIC_URL:-http://localhost:3000}/login
+              ui_url: ${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}/login
               lifespan: 10m
             registration:
-              ui_url: ${TRUSS_PUBLIC_URL:-http://localhost:3000}/register
+              ui_url: ${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}/register
               lifespan: 10m
               after:
                 password:
@@ -172,14 +173,14 @@ services:
                     - hook: session
             verification:
               enabled: true
-              ui_url: ${TRUSS_PUBLIC_URL:-http://localhost:3000}/verification
+              ui_url: ${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}/verification
               use: code
             recovery:
               enabled: true
-              ui_url: ${TRUSS_PUBLIC_URL:-http://localhost:3000}/recovery
+              ui_url: ${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}/recovery
               use: code
             settings:
-              ui_url: ${TRUSS_PUBLIC_URL:-http://localhost:3000}/settings
+              ui_url: ${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}/settings
               required_aal: highest_available
         session:
           lifespan: 24h
@@ -189,7 +190,7 @@ services:
             domain: ""
         courier:
           smtp:
-            # Replaced below by the SMTP_* settings from .env.selfhosted.
+            # Not used: see courier.yml below. Kratos still wants a value here.
             connection_uri: smtp://not-configured:25
             from_address: noreply@truss.local
             from_name: Truss
@@ -207,20 +208,20 @@ services:
           level: info
           format: json
         YAML
-        # Email is on when SMTP_HOST is set. Each byte is encoded, so any password fits in the address.
-        set -- serve all --config /tmp/kratos/kratos.yml
-        if [ -n "$$SMTP_HOST" ]; then
-          encode() { printf %s "$$1" | od -An -v -tx1 | tr -d ' \n' | sed 's/../%&/g'; }
-          port="$${SMTP_PORT:-587}" scheme=smtp query=
-          if [ "$$port" = 465 ]; then scheme=smtps; fi
-          if [ "$$SMTP_STARTTLS" = false ]; then query='?disable_starttls=true'; fi
-          login=
-          if [ -n "$$SMTP_USER" ]; then login="$$(encode "$$SMTP_USER"):$$(encode "$$SMTP_PASS")@"; fi
-          export COURIER_SMTP_CONNECTION_URI="$$scheme://$$login$$SMTP_HOST:$$port/$$query"
-          export COURIER_SMTP_FROM_ADDRESS="$${SMTP_FROM:-noreply@$$SMTP_HOST}"
-          set -- "$$@" --watch-courier
-        fi
-        exec kratos "$$@"
+        # Emails go through the Truss API, which knows the mail server and the wording.
+        token="$$(printf %s "courier:$$KRATOS_COOKIE_SECRET" | sha256sum | cut -d' ' -f1)"
+        cat >/tmp/kratos/courier.yml <<YAML
+        courier:
+          delivery_strategy: http
+          message_retries: 60
+          http:
+            request_config:
+              url: http://truss-api:8787/internal/courier
+              method: POST
+              body: base64://ZnVuY3Rpb24oY3R4KSBjdHg=
+              auth: { type: api_key, config: { in: header, name: x-courier-token, value: "$$token" } }
+        YAML
+        exec kratos serve all --config /tmp/kratos/kratos.yml --config /tmp/kratos/courier.yml --watch-courier
     # Kratos public API is internal — Nginx proxies auth requests.
     # Uncomment ONLY if external apps need direct Kratos access.
     # ports:
@@ -237,7 +238,7 @@ services:
 
   postgres-init:
     # One-shot job: create the keto + hydra schemas so their migrations can use search_path.
-    image: postgres:16-alpine
+    image: ${TRUSS_POSTGRES_IMAGE:-postgres:16-alpine}
     restart: "no"
     depends_on:
       postgres:
@@ -325,15 +326,14 @@ services:
       DSN: "postgres://truss:${DB_PASSWORD:-truss}@postgres:5432/truss?sslmode=disable&search_path=hydra"
       # Generate with: openssl rand -hex 16
       SECRETS_SYSTEM: "${HYDRA_SECRETS_SYSTEM:?HYDRA_SECRETS_SYSTEM is required - generate with openssl rand -hex 16}"
-      URLS_SELF_ISSUER: "${HYDRA_ISSUER_URL:-http://localhost:4444}"
-      URLS_LOGIN: "${TRUSS_PUBLIC_URL:-http://localhost:3000}/api/hydra/bridge/login"
-      URLS_CONSENT: "${TRUSS_PUBLIC_URL:-http://localhost:3000}/api/hydra/bridge/consent"
-    # --dev allows the http issuer used by default; front Hydra with TLS and set
-    # HYDRA_ISSUER_URL to a public https URL in production.
+      URLS_SELF_ISSUER: "${HYDRA_ISSUER_URL:-http://localhost:${TRUSS_OAUTH_PORT:-4444}}"
+      URLS_LOGIN: "${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}/api/hydra/bridge/login"
+      URLS_CONSENT: "${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}/api/hydra/bridge/consent"
+    # --dev allows the http issuer used by default. `./truss domain` sets an https address.
     command: serve all --dev
     # OAuth2 public endpoints (token, auth, discovery, jwks) — apps reach Hydra here.
     ports:
-      - "4444:4444"
+      - "${TRUSS_BIND:-0.0.0.0}:${TRUSS_OAUTH_PORT:-4444}:4444"
     # Admin API is internal-only — used by the Truss API, never exposed.
     expose:
       - "4445"
@@ -341,22 +341,32 @@ services:
   # ────────────────────────────────────────────
   # Ory Oathkeeper — API Gateway
   # ────────────────────────────────────────────
-  # Identity & Access proxy. Stateless — access rules are managed by the Truss
-  # API (truss_internal.gateway_rules) and synced to Oathkeeper at runtime.
+  # Identity & Access proxy. The Truss API writes the rules from Postgres to a
+  # shared file, and Oathkeeper applies every change to it.
+
+  oathkeeper-init:
+    image: alpine:3.20
+    restart: "no"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        [ -f /etc/oathkeeper-rules/rules.json ] || echo '[]' > /etc/oathkeeper-rules/rules.json
+        chown -R 1000:1000 /etc/oathkeeper-rules
+    volumes:
+      - oathkeeper_rules:/etc/oathkeeper-rules
 
   oathkeeper:
-    image: oryd/oathkeeper:v0.40.7
+    image: oryd/oathkeeper:v26.2.0
     restart: unless-stopped
     depends_on:
       kratos:
         condition: service_started
+      oathkeeper-init:
+        condition: service_completed_successfully
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
         mkdir -p /tmp/oathkeeper
-        cat >/tmp/oathkeeper/rules.json <<'JSON'
-        []
-        JSON
         cat >/tmp/oathkeeper/config.yaml <<'YAML'
         log: { level: info, format: json }
         serve:
@@ -364,7 +374,7 @@ services:
           api: { port: 4456 }
         access_rules:
           repositories:
-            - file:///tmp/oathkeeper/rules.json
+            - file:///etc/oathkeeper-rules/rules.json
         errors:
           fallback: [json]
           handlers:
@@ -378,10 +388,34 @@ services:
             config:
               check_session_url: http://kratos:4433/sessions/whoami
               preserve_path: true
+              force_method: GET
+              subject_from: identity.id
+              extra_from: "@this"
               only: [ory_kratos_session]
+          bearer_token:
+            enabled: true
+            config:
+              check_session_url: http://kratos:4433/sessions/whoami
+              preserve_path: true
+              force_method: GET
+              subject_from: identity.id
+              extra_from: "@this"
+          oauth2_introspection:
+            enabled: true
+            config:
+              introspection_url: http://hydra:4445/admin/oauth2/introspect
+          jwt:
+            enabled: true
+            config:
+              jwks_urls: [http://hydra:4444/.well-known/jwks.json]
         authorizers:
           allow: { enabled: true }
           deny: { enabled: true }
+          remote_json:
+            enabled: true
+            config:
+              remote: http://keto:4466/relation-tuples/check
+              payload: "{}"
         mutators:
           noop: { enabled: true }
           header:
@@ -391,10 +425,17 @@ services:
                 X-User: "{{ print .Subject }}"
         YAML
         exec oathkeeper serve --config /tmp/oathkeeper/config.yaml
-    # Gateway proxy (4455) + admin API (4456) are internal — the Truss API manages rules.
+    # Only this machine can reach the gateway port. 0 = any free port. With the built-in HTTPS,
+    # `./truss gateway api.example.com` serves it on a public name instead.
+    ports:
+      - "127.0.0.1:${TRUSS_GATEWAY_PORT:-0}:4455"
     expose:
-      - "4455"
       - "4456"
+    # Lets a rule forward to an app that runs on this machine, outside Docker.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - oathkeeper_rules:/etc/oathkeeper-rules:ro
 
   # ────────────────────────────────────────────
   # RustFS — S3-compatible object storage (Apache-2.0)
@@ -445,7 +486,7 @@ services:
           mkdir -p /etc/flagd
           cat >/etc/flagd/flags.flagd.json <<'JSON'
         {
-          "$schema": "https://flagd.dev/schema/v0/flags.json",
+          "$$schema": "https://flagd.dev/schema/v0/flags.json",
           "flags": {
             "truss-healthcheck": {
               "state": "ENABLED",
@@ -459,6 +500,8 @@ services:
         else
           echo "flagd: config already exists, skipping seed"
         fi
+        # The API runs as this user and replaces the file.
+        chown -R 1000:1000 /etc/flagd
     volumes:
       - flagd_data:/etc/flagd
 
@@ -479,7 +522,10 @@ services:
       - --log-format
       - json
     volumes:
-      - flagd_data:/etc/flagd
+      - flagd_data:/etc/flagd:ro
+    # For OpenFeature SDKs on this machine. flagd has no login, so keep it private. 0 = any free port.
+    ports:
+      - "127.0.0.1:${TRUSS_FLAGD_PORT:-0}:8013"
     expose:
       - "8013"
       - "8014"
@@ -514,13 +560,15 @@ services:
   # WebSocket realtime, and orchestrates Kratos/Keto/RustFS.
 
   truss-api:
-    # Published image (Intel/AMD only), no repo clone needed. To build from source instead
+    # Published image, no repo clone needed. To build from source instead
     # (requires the repo cloned), comment `image:` and uncomment the `build:` block.
     image: ghcr.io/binarysquadd/truss-api:${TRUSS_VERSION:-0.5.0} # x-release-please-version
     # build:
     #   context: .
     #   dockerfile: Dockerfile
     restart: unless-stopped
+    # Time to finish queue deliveries that are already under way.
+    stop_grace_period: 30s
     depends_on:
       postgres:
         condition: service_healthy
@@ -546,15 +594,31 @@ services:
       # backups, authz rules). Register first, copy your ID from the Authentication panel.
       TRUSS_ADMIN_IDENTITY_IDS: "${TRUSS_ADMIN_IDENTITY_IDS:-}"
       # First-boot default admin (seeded only if no identity exists yet). If the
-      # password is left empty a random one is generated + printed to the API logs.
+      # password is left empty a random one is written to backups/initial-admin-password.
+      TRUSS_BOOTSTRAP_ADMIN: "${TRUSS_BOOTSTRAP_ADMIN:-true}"
       TRUSS_BOOTSTRAP_ADMIN_EMAIL: "${TRUSS_BOOTSTRAP_ADMIN_EMAIL:-admin@truss.local}"
       TRUSS_BOOTSTRAP_ADMIN_PASSWORD: "${TRUSS_BOOTSTRAP_ADMIN_PASSWORD:-}"
+      # Whether anyone who can reach the console may create an account. Empty = true.
+      TRUSS_ALLOW_SIGNUP: "${TRUSS_ALLOW_SIGNUP:-true}"
       NODE_ENV: production
       API_PORT: "8787"
       # Public URL users hit in the browser. Drives the session-cookie Secure flag:
       # http:// (e.g. localhost) → no Secure (so the cookie isn't dropped over plain
       # HTTP); https:// → Secure. Override with COOKIE_SECURE=true/false if needed.
-      TRUSS_PUBLIC_URL: "${TRUSS_PUBLIC_URL:-http://localhost:3000}"
+      TRUSS_PUBLIC_URL: "${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}"
+      DASHBOARD_URL: "${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}"
+      COOKIE_SECURE: "${COOKIE_SECURE:-}"
+      # Websites on other addresses that may call the API from the browser, separated by commas. Needs https.
+      CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-}"
+      # Browser sign-in for AI agents at <public URL>/mcp. "false" = API keys only.
+      TRUSS_MCP_OAUTH: ${TRUSS_MCP_OAUTH:-true}
+      TRUSS_MCP_INTERNAL_URL: http://truss-mcp:8765
+      # Proxies in front of the API. 1 = the bundled dashboard. Use 2 when your own proxy is in front of it.
+      TRUST_PROXY_HOPS: "${TRUST_PROXY_HOPS:-1}"
+      # Requests per minute, empty = default: signed-in user, API key per address, everyone else per address.
+      TRUSS_RATE_LIMIT_CONSOLE: "${TRUSS_RATE_LIMIT_CONSOLE:-}"
+      TRUSS_RATE_LIMIT_DATA: "${TRUSS_RATE_LIMIT_DATA:-}"
+      TRUSS_RATE_LIMIT_ANONYMOUS: "${TRUSS_RATE_LIMIT_ANONYMOUS:-}"
       # Tracing is opt-in. Empty = off. The bundled observability overlay sets this to the
       # OTel Collector; or point it at your own collector. Metrics (/metrics) + JSON logs are
       # always on regardless.
@@ -587,12 +651,15 @@ services:
       KRATOS_PUBLIC_URL: http://kratos:4433
       KRATOS_ADMIN_URL: http://kratos:4434
 
-      # Email. An empty SMTP_HOST means no email is sent.
+      # Lets Kratos send its emails through the API.
+      KRATOS_COURIER_SECRET: "${KRATOS_COOKIE_SECRET:-}"
+      # Email. With an empty SMTP_HOST an administrator can set it up in the console.
       SMTP_HOST: "${SMTP_HOST:-}"
       SMTP_PORT: "${SMTP_PORT:-587}"
       SMTP_USER: "${SMTP_USER:-}"
       SMTP_PASS: "${SMTP_PASS:-}"
       SMTP_FROM: "${SMTP_FROM:-}"
+      SMTP_STARTTLS: "${SMTP_STARTTLS:-true}"
 
       # ── Ory Keto (authz) — internal Docker DNS ──
       KETO_READ_URL: http://keto:4466
@@ -613,6 +680,11 @@ services:
       # ── Ory Oathkeeper (API gateway) — internal Docker DNS ──
       OATHKEEPER_PROXY_URL: http://oathkeeper:4455
       OATHKEEPER_ADMIN_URL: http://oathkeeper:4456
+      OATHKEEPER_RULES_PATH: /etc/oathkeeper-rules/rules.json
+      # Private addresses that gateway rules may forward to, such as host.docker.internal:8080
+      GATEWAY_ALLOWED_UPSTREAMS: "${GATEWAY_ALLOWED_UPSTREAMS:-}"
+      # Private addresses that queues and webhooks may send to, such as host.docker.internal:8080
+      DELIVERY_ALLOWED_HOSTS: "${DELIVERY_ALLOWED_HOSTS:-}"
 
       # ── RustFS (storage) — internal Docker DNS ──
       STORAGE_S3_ENDPOINT: http://rustfs:9000
@@ -624,6 +696,7 @@ services:
       # ── flagd (feature flags) — internal Docker DNS ──
       FLAGD_HOST: http://flagd
       FLAGD_PORT: "8013"
+      FLAGD_CONFIG_PATH: /etc/flagd/flags.flagd.json
 
       # ── Valkey (cache/KV) — internal Docker DNS ──
       VALKEY_HOST: valkey
@@ -631,6 +704,8 @@ services:
       VALKEY_PASSWORD: ${VALKEY_PASSWORD}
     volumes:
       - truss_backups:/app/backups
+      - flagd_data:/etc/flagd
+      - oathkeeper_rules:/etc/oathkeeper-rules
     # API port is internal — Nginx proxies /api and /v1 to it.
     expose:
       - "8787"
@@ -651,13 +726,13 @@ services:
       - truss-api
     ports:
       # Main entry point — users access the dashboard here. (unprivileged nginx on :8080)
-      - "3000:8080"
+      - "${TRUSS_BIND:-0.0.0.0}:${TRUSS_PORT:-3000}:8080"
 
-  # MCP server — lets an AI agent operate this instance over the Model Context Protocol
-  # at http://localhost:8765/mcp. Callers authenticate with a service_role key
-  # (Authorization: Bearer truss_sk_...). Talks to the API over the internal network.
-  # Optional, off by default. Enable with: docker compose --profile mcp up -d
-  # (the published truss-mcp image ships from v0.2.0 onward).
+  # MCP server: lets an AI agent operate this instance over the Model Context Protocol.
+  # Agents connect at <public URL>/mcp and the user approves them in the browser. Callers with a
+  # service_role key (Authorization: Bearer truss_sk_...) can also use port 8765 directly.
+  # New installs start it through COMPOSE_PROFILES=mcp in the env file. To add it to an older
+  # install, put that line in your env file and run `docker compose up -d` again.
   truss-mcp:
     profiles: ["mcp"]
     image: ghcr.io/binarysquadd/truss-mcp:${TRUSS_VERSION:-0.5.0} # x-release-please-version
@@ -669,15 +744,52 @@ services:
     environment:
       TRUSS_API_URL: http://truss-api:8787
       MCP_PORT: "8765"
+      TRUSS_PUBLIC_URL: "${TRUSS_PUBLIC_URL:-http://localhost:${TRUSS_PORT:-3000}}"
+      TRUSS_MCP_OAUTH: ${TRUSS_MCP_OAUTH:-true}
       # Set to "true" to hide every tool that can change data.
       TRUSS_MCP_READ_ONLY: ${TRUSS_MCP_READ_ONLY:-false}
       # Comma-separated: database, diagnostics, auth, platform. Empty = all.
       TRUSS_MCP_TOOLSETS: ${TRUSS_MCP_TOOLSETS:-}
     ports:
-      - "8765:8765"
+      - "${TRUSS_BIND:-0.0.0.0}:${TRUSS_MCP_PORT:-8765}:8765"
+
+  # HTTPS for your own domain, with a certificate that renews itself. Needs ports 80 and 443.
+  # Turn it on with: ./truss domain truss.example.com
+  caddy:
+    profiles: ["https"]
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - truss-dashboard
+    environment:
+      TRUSS_DOMAIN: "${TRUSS_DOMAIN:-localhost}"
+      TRUSS_GATEWAY_DOMAIN: "${TRUSS_GATEWAY_DOMAIN:-}"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        cat >/tmp/Caddyfile <<'CADDY'
+        {$$TRUSS_DOMAIN} {
+          encode zstd gzip
+          @oauth2 path /oauth2/* /userinfo /.well-known/openid-configuration /.well-known/jwks.json
+          reverse_proxy @oauth2 hydra:4444
+          reverse_proxy truss-dashboard:8080
+        }
+        CADDY
+        if [ -n "$$TRUSS_GATEWAY_DOMAIN" ]; then
+          printf '%s {\n  reverse_proxy oathkeeper:4455\n}\n' "$$TRUSS_GATEWAY_DOMAIN" >>/tmp/Caddyfile
+        fi
+        exec caddy run --config /tmp/Caddyfile --adapter caddyfile
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - caddy_data:/data
 
 volumes:
+  caddy_data:
   truss_backups:
   truss_postgres_data:
   truss_rustfs_data:
   flagd_data:
+  oathkeeper_rules:

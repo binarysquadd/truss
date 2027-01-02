@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+
+{# The build script adds seo_title, markdown, jsonld and revision_date to the front matter. #}
+{% block htmltitle %}
+  {% if page.meta and page.meta.seo_title %}
+    <title>{{ page.meta.seo_title }}</title>
+  {% elif page.meta and page.meta.title %}
+    <title>{{ page.meta.title }} | {{ config.site_name }}</title>
+  {% else %}
+    <title>Page not found | {{ config.site_name }}</title>
+  {% endif %}
+{% endblock %}
+
+{% block extrahead %}
+  <meta name="truss-build" content="{{ config.extra.commit }}">
+  {% if page.meta and page.meta.jsonld %}
+    <meta property="og:type" content="article">
+    <meta property="og:site_name" content="{{ config.site_name }}">
+    <meta property="og:title" content="{{ page.meta.seo_title or page.meta.title }}">
+    <meta property="og:description" content="{{ page.meta.description }}">
+    <meta property="og:url" content="{{ page.canonical_url }}">
+    <meta property="og:image" content="{{ config.site_url }}og-docs.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="Truss documentation">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:image" content="{{ config.site_url }}og-docs.png">
+    <link rel="alternate" type="text/markdown" href="{{ page.meta.markdown }}">
+    <link rel="sitemap" href="/sitemap.xml">
+    <script type="application/ld+json">{{ page.meta.jsonld | safe }}</script>
+  {% else %}
+    <meta name="robots" content="noindex">
+  {% endif %}
+{% endblock %}
+
+{% block announce %}
+  <strong class="truss-beta">Beta</strong>
+  Truss is in public beta. Something here wrong or out of date?
+  <a href="{{ config.repo_url }}/issues">Report it on GitHub</a>.
+{% endblock %}

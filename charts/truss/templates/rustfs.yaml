@@ -12,6 +12,7 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: truss-rustfs
+  annotations: { helm.sh/resource-policy: keep }
 spec:
   accessModes: [ReadWriteOnce]
   resources: { requests: { storage: {{ .Values.rustfs.storage }} } }

@@ -17,6 +17,8 @@ export function ensureInternalSchema() {
   const pool = getPool();
   if (!pool) return Promise.resolve();
   _ensuredPromise = pool.query(`
+    -- Two servers that start at the same time would otherwise deadlock here
+    select pg_advisory_xact_lock(hashtext('truss_internal.schema'));
     create schema if not exists truss_internal;
 
     create table if not exists truss_internal.saved_queries (
@@ -119,6 +121,12 @@ export function ensureInternalSchema() {
       created_at timestamptz not null default now()
     );
 
+    -- Databases that have queues. An empty name is the main one.
+    create table if not exists truss_internal.queue_databases (
+      db_name text primary key,
+      created_at timestamptz not null default now()
+    );
+
     create table if not exists truss_internal.projects (
       id text primary key default gen_random_uuid()::text,
       name text not null,
@@ -146,6 +154,14 @@ export function ensureInternalSchema() {
 
     alter table truss_internal.api_keys add column if not exists project_id text;
     alter table truss_internal.api_keys add column if not exists rate_limit integer;
+    -- Queue keys: which queues, and send, consume or manage.
+    alter table truss_internal.api_keys add column if not exists queue_access jsonb;
+    do $$ begin
+      if not exists (select 1 from pg_constraint where conrelid = 'truss_internal.api_keys'::regclass and conname = 'api_keys_key_type_check' and pg_get_constraintdef(oid) like '%queue%') then
+        alter table truss_internal.api_keys drop constraint if exists api_keys_key_type_check;
+        alter table truss_internal.api_keys add constraint api_keys_key_type_check check (key_type in ('anon', 'service_role', 'queue'));
+      end if;
+    end $$;
 
     create table if not exists truss_internal.tenants (
       id text primary key default gen_random_uuid()::text,
@@ -411,11 +427,41 @@ export function ensureInternalSchema() {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_gateway_rules_rule_tenant ON truss_internal.gateway_rules(rule_id, tenant_id);
     CREATE INDEX IF NOT EXISTS idx_gateway_rules_tenant ON truss_internal.gateway_rules(tenant_id);
+    ALTER TABLE truss_internal.gateway_rules ADD COLUMN IF NOT EXISTS upstream_options jsonb NOT NULL DEFAULT '{}'::jsonb;
+    ALTER TABLE truss_internal.gateway_rules ADD COLUMN IF NOT EXISTS error_handlers jsonb NOT NULL DEFAULT '[]'::jsonb;
 
     -- Add environment columns to branches and api_keys
     ALTER TABLE truss_internal.branches ADD COLUMN IF NOT EXISTS project_id text;
     ALTER TABLE truss_internal.branches ADD COLUMN IF NOT EXISTS environment_id text;
     ALTER TABLE truss_internal.api_keys ADD COLUMN IF NOT EXISTS environment_id text;
+
+    -- AI agents connected through browser sign-in. One row per approval.
+    create table if not exists truss_internal.agent_grants (
+      id text primary key,
+      client_id text not null,
+      client_name text not null,
+      redirect_host text not null,
+      hydra_client_id text not null unique,
+      tenant_id text not null,
+      project_id text not null,
+      permissions jsonb not null,
+      created_at timestamptz not null default now(),
+      connected_at timestamptz,
+      last_used_at timestamptz,
+      removed_at timestamptz,
+      removed_by text
+    );
+    create index if not exists idx_agent_grants_tenant on truss_internal.agent_grants(tenant_id);
+    create index if not exists idx_agent_grants_project on truss_internal.agent_grants(project_id);
+
+    -- Apps that registered themselves. A registration grants nothing until a person approves it.
+    create table if not exists truss_internal.agent_clients (
+      id text primary key,
+      name text not null,
+      redirect_uris jsonb not null,
+      created_at timestamptz not null default now(),
+      last_used_at timestamptz not null default now()
+    );
 
     insert into truss_internal.billing_config (key, value)
     values ('plan', 'starter'), ('deployment', 'self-hosted')

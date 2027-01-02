@@ -133,7 +133,7 @@ PostgreSQL Instance (single server)
 |   |   +-- billing_config             -- Key-value settings per tenant
 |   |   +-- billing_periods            -- Monthly usage windows
 |   |   +-- active_boosters            -- Booster pack quantities
-|   |   +-- usage_snapshots            -- Periodic resource measurements
+|   |   +-- usage_snapshots            -- Periodic resource measurements (Truss Cloud only)
 |   |   +-- alert_history              -- Billing alert dedup tracking
 |   |   +-- saved_queries              -- SQL workbench saved queries
 |   |   +-- audit_logs                 -- All system events

@@ -87,4 +87,14 @@ test.describe.serial("Session Expiry Handling", () => {
 
     await page.unrouteAll();
   });
+
+  test("an ended session shows the sign-in form", async ({ page }) => {
+    await loadDashboard(page);
+    const ended = { status: 401, contentType: "application/json", body: JSON.stringify({ error: "Not authenticated" }) };
+    await page.route("**/api/**", (route) => route.fulfill(ended));
+    await page.locator("button").filter({ hasText: "Home" }).click();
+    await page.locator("button").filter({ hasText: "Database" }).first().click();
+    await expect(page).toHaveURL(/\/login$/, { timeout: 10000 });
+    await page.unrouteAll();
+  });
 });

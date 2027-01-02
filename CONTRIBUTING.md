@@ -19,7 +19,7 @@ the right repo. Issues, fixes, docs, and "this confused me" reports are all genu
 apps/
   dashboard/  @truss/dashboard — React + Vite console (the UI)
   api/        @truss/api       — Express + Node backend (plain JS, no TypeScript)
-  docs/       @truss/docs      — Astro Starlight documentation
+  docs/       @truss/docs      — documentation (Zensical)
 charts/truss/ — umbrella Helm chart (the whole stack, one install)
 ```
 

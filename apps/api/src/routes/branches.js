@@ -411,6 +411,9 @@ router.get("/api/consumption/history", async (req, res) => {
     await ensureInternalSchema();
     const tenantId = req.tenant?.id || null;
     const days = Math.min(parseInt(req.query.days) || 7, 90);
+    // Only Truss Cloud records usage snapshots, so a self-hosted install has no such table.
+    const { rows: [table] } = await getPool().query(`select to_regclass('truss_internal.usage_snapshots') is not null as found`);
+    if (!table.found) return res.json({ snapshots: [], days });
     const result = await getPool().query(
       `select * from truss_internal.usage_snapshots
        where captured_at > now() - interval '1 day' * $1 and tenant_id = $2

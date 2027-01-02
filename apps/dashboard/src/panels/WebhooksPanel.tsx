@@ -10,6 +10,7 @@ import {
   Trash,
   Waveform,
 } from "@phosphor-icons/react";
+import { RestoredNotice } from "./QueuesPanel";
 import { apiFetch } from "../types";
 import { DeveloperSDK } from "./DeveloperSDK";
 
@@ -268,6 +269,7 @@ export function renderWebhooksMain(s: any): React.JSX.Element | null {
 
   return (
     <div className="min-h-0 flex-1 overflow-auto p-4 space-y-4">
+      <RestoredNotice apiBaseUrl={apiBaseUrl} />
       {/* Header */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">

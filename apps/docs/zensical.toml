@@ -1,0 +1,132 @@
+# scripts/build.mjs fills in the {{ names }} here and in the pages, from site.json, the release file and git.
+[project]
+site_name = "Truss Docs"
+site_description = "How to install and use Truss, the open-source backend you run on your own server."
+site_author = "Truss"
+site_url = "{{ site_url }}"
+copyright = "Questions? <a href=\"mailto:{{ contact_email }}\">{{ contact_email }}</a>"
+docs_dir = "docs"
+site_dir = "dist"
+repo_url = "https://github.com/{{ repo }}"
+repo_name = "{{ repo }}"
+edit_uri = "edit/main/apps/docs/docs/"
+extra_css = ["stylesheets/extra.css"]
+
+nav = [
+  { "Getting Started" = [
+    { "Introduction" = "index.md" },
+    { "Quickstart" = "getting-started/quickstart.md" },
+    { "Limits and Known Issues" = "getting-started/limits.md" },
+  ] },
+  { "Install and Operate" = [
+    { "Self-Hosting" = "getting-started/self-hosting.md" },
+    { "Configuration" = "getting-started/configuration.md" },
+    { "Upgrade" = "getting-started/upgrading.md" },
+    { "High Availability" = "guides/high-availability.md" },
+    { "Point-in-Time Recovery" = "guides/point-in-time-recovery.md" },
+    { "Observability" = "guides/observability.md" },
+    { "Troubleshooting" = "guides/troubleshooting.md" },
+  ] },
+  { "Database" = [
+    { "Database" = "guides/database.md" },
+    { "Branching & Backups" = "guides/branching.md" },
+    { "Migrations" = "guides/migrations.md" },
+    { "Extensions" = "guides/extensions.md" },
+    { "Full-Text Search" = "guides/search.md" },
+    { "Vectors" = "guides/vectors.md" },
+    { "Foreign Data Wrappers" = "guides/fdw.md" },
+  ] },
+  { "Sign-in and Access" = [
+    { "Authentication" = "guides/authentication.md" },
+    { "Multi-Factor Auth (MFA)" = "guides/mfa.md" },
+    { "Authorization" = "guides/authorization.md" },
+    { "OAuth2 / OIDC" = "guides/oauth2.md" },
+    { "OAuth2 Consent Bridge" = "guides/oauth2-consent.md" },
+    { "API Keys" = "guides/api-keys.md" },
+    { "API Gateway" = "guides/gateway.md" },
+  ] },
+  { "Files, Events and Flags" = [
+    { "Storage" = "guides/storage.md" },
+    { "Queues" = "guides/queues.md" },
+    { "Realtime" = "guides/realtime.md" },
+    { "Webhooks" = "guides/webhooks.md" },
+    { "Cache / KV" = "guides/cache-kv.md" },
+    { "Feature Flags" = "guides/feature-flags.md" },
+  ] },
+  { "Connect Your App" = [
+    { "Call the API" = "api-reference/client-sdk.md" },
+    { "REST API" = "api-reference/rest-api.md" },
+    { "MCP Server" = "guides/mcp.md" },
+    { "Drizzle ORM" = "guides/drizzle.md" },
+    { "Prisma" = "guides/prisma.md" },
+    { "Migrate from Supabase" = "guides/migrate-from-supabase.md" },
+  ] },
+]
+
+[project.extra]
+version_label = "v{{ truss_version }}"
+commit = "{{ docs_commit }}"
+product_url = "{{ product_url }}"
+
+[project.theme]
+language = "en"
+custom_dir = "overrides"
+favicon = "favicon.svg"
+# No requests to other sites: the fonts are in docs/stylesheets/fonts.
+font = false
+features = [
+  "content.action.edit",
+  "content.code.copy",
+  "content.tabs.link",
+  "navigation.footer",
+  "navigation.instant",
+  "navigation.path",
+  "navigation.sections",
+  "navigation.top",
+  "navigation.tracking",
+  "search.highlight",
+  "toc.follow",
+]
+
+[project.theme.icon]
+repo = "fontawesome/brands/github"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme)"
+primary = "custom"
+accent = "custom"
+toggle.icon = "lucide/sun-moon"
+toggle.name = "Switch to light mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+primary = "custom"
+accent = "custom"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+primary = "custom"
+accent = "custom"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to system preference"
+
+[project.markdown_extensions]
+admonition = {}
+attr_list = {}
+md_in_html = {}
+tables = {}
+toc.permalink = true
+# Same heading addresses as before the move to Zensical, so old links keep working.
+toc.slugify = { object = "pymdownx.slugs.slugify", kwds = { case = "lower" } }
+pymdownx.betterem = {}
+pymdownx.details = {}
+pymdownx.emoji.emoji_generator = "zensical.extensions.emoji.to_svg"
+pymdownx.emoji.emoji_index = "zensical.extensions.emoji.twemoji"
+pymdownx.highlight.pygments_lang_class = true
+pymdownx.inlinehilite = {}
+pymdownx.superfences = {}
+pymdownx.tabbed.alternate_style = true

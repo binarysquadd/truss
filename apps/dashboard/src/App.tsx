@@ -32,6 +32,7 @@ import {
   Plus,
   Plug,
   PuzzlePiece,
+  Queue,
   Rocket,
   ShieldCheck,
   Shield,
@@ -57,7 +58,7 @@ import {
   type QueryResult, type SqlMetadata, type QueryTab, type QueryHistoryItem,
   type SavedQuery, type PrimaryNav, type SqlMainView, type SqlTool, type SettingsView,
   type ConnectionMethod, type DeploymentMode, type DatabaseView, type ThemeMode,
-  type AuthView, type AuthzView, type EdgeView, type StorageView, type OAuth2View, type SearchView, type WebhooksView, type GatewayView, type FlagsView, type CacheView, type RealtimeView,
+  type AuthView, type AuthzView, type EdgeView, type StorageView, type OAuth2View, type SearchView, type WebhooksView, type QueuesView, type GatewayView, type FlagsView, type CacheView, type RealtimeView,
   type HomeView,
   type ErdPayload, type ConnectionProfile, type CurrentConnection,
   type IntegrationsStatus, type AuthIdentity, type AuthProvider, type AuthSession,
@@ -68,7 +69,7 @@ import {
   DEFAULT_SQL,
   SNIPPETS,
   DATABASE_NAV_SECTIONS,
-  databaseIcon, resolveApiBaseUrl, parseApiResponse, makeId, toCsv, apiFetch, storageLink, setApiBaseUrl, setActiveEnvironmentIdGlobal,
+  databaseIcon, resolveApiBaseUrl, parseApiResponse, makeId, toCsv, parseCsv, apiFetch, storageLink, setApiBaseUrl, setActiveEnvironmentIdGlobal,
   downloadFile, loadConnectionProfilesFromApi, saveConnectionProfileToApi,
   ERD_NODE_TYPES, InteractiveErd, buildErdGraph,
 } from "./types";
@@ -76,6 +77,9 @@ import { renderDatabaseMain, renderDatabasePaneB } from "./DatabasePanel";
 import { renderModulesMain, renderModulesPaneB } from "./ModulePanels";
 import { renderSqlMain, renderSqlPaneB } from "./panels/SqlPanel";
 import { renderHomeMain, renderHomePaneB } from "./panels/HomePanel";
+import { ConnectScreen } from "./panels/AgentsPanel";
+import { EmailLinkScreen } from "./panels/AuthPanel";
+import { connectQuery, emailLink } from "./connectQuery";
 import { useAuth } from "./hooks/useAuth";
 import { useBilling } from "./hooks/useBilling";
 
@@ -452,6 +456,7 @@ function App() {
   const [apiKeys, setApiKeys] = useState<Array<Record<string, any>>>([]);
   const [isApiKeysLoading, setIsApiKeysLoading] = useState(false);
   const [newKeySecret, setNewKeySecret] = useState<string | null>(null);
+  const [apiKeyError, setApiKeyError] = useState("");
   const [apiKeyCopied, setApiKeyCopied] = useState(false);
   const [expandedSchemas, setExpandedSchemas] = useState<Record<string, boolean>>({});
 
@@ -558,7 +563,6 @@ function App() {
   const [migrationPreview, setMigrationPreview] = useState<{ filename: string; content: string } | null>(null);
   const [migrationSafetyCheck, setMigrationSafetyCheck] = useState<Record<string, any> | null>(null);
   const [isMigrationChecking, setIsMigrationChecking] = useState(false);
-  const [providerConfigs, setProviderConfigs] = useState<Record<string, any>>({});
   const [auditLogsTotal, setAuditLogsTotal] = useState(0);
   const [auditLogAction, setAuditLogAction] = useState("");
   const [auditLogSearch, setAuditLogSearch] = useState("");
@@ -610,6 +614,9 @@ function App() {
   const [ftsSetupTable, setFtsSetupTable] = useState("");
   const [ftsSetupColumns, setFtsSetupColumns] = useState<Array<{ name: string; weight: string }>>([]);
   const [ftsSetupConfig, setFtsSetupConfig] = useState("english");
+
+  const [queuesView, setQueuesView] = useState<QueuesView>("list");
+  const [selectedQueue, setSelectedQueue] = useState("");
 
   // ─── Webhooks state ──────────────────────────────────────────────────────────
   const [webhooksView, setWebhooksView] = useState<WebhooksView>("list");
@@ -687,7 +694,7 @@ function App() {
   // Who can access
   const [whoCanAccessNs, setWhoCanAccessNs] = useState("");
   const [whoCanAccessObj, setWhoCanAccessObj] = useState("");
-  const [whoCanAccessResult, setWhoCanAccessResult] = useState<{ tuples: typeof ketoTuples; relations: string[]; accessMap: Array<{ subject: string; permissions: Record<string, boolean> }> } | null>(null);
+  const [whoCanAccessResult, setWhoCanAccessResult] = useState<{ tuples: typeof ketoTuples; relations: string[]; accessMap: Array<{ subject: string; permissions: Record<string, boolean> }>; truncated?: boolean } | null>(null);
   const [isWhoCanAccessLoading, setIsWhoCanAccessLoading] = useState(false);
   // Assign from user picker
   const [showAssignModal, setShowAssignModal] = useState(false);
@@ -708,7 +715,7 @@ function App() {
   // Import/export
   const [showImportTuplesModal, setShowImportTuplesModal] = useState(false);
   const [importTuplesJson, setImportTuplesJson] = useState("");
-  const [importTuplesResult, setImportTuplesResult] = useState<{ imported: number; failed: number } | null>(null);
+  const [importTuplesResult, setImportTuplesResult] = useState<{ imported: number; failed: number; message?: string; errors?: Array<{ row: number; error: string }> } | null>(null);
   const [isImportingTuples, setIsImportingTuples] = useState(false);
   // Permission check history
   const [ketoCheckHistory, setKetoCheckHistory] = useState<Array<{ ns: string; obj: string; rel: string; sub: string; allowed: boolean }>>([]);
@@ -787,7 +794,7 @@ function App() {
   const [idempotentResult, setIdempotentResult] = useState<{ ok: boolean; summary: string; applied: Array<{ name: string; hash: string | null }>; failed: { name: string; error: string; statement: string | null } | null } | null>(null);
   const [schemaDetection, setSchemaDetection] = useState<Record<string, SchemaDetectionResult>>({});
   const [migrationDiffTarget, setMigrationDiffTarget] = useState<string | null>(null);
-  const [appEnvironment, setAppEnvironment] = useState<"development" | "staging" | "production">("development");
+  const [appLabel, setAppLabel] = useState("");
   // accountView removed — use settingsView
   const [userAccount, setUserAccount] = useState({ name: "Dev User", email: "dev@truss.local", avatar: "" });
   const [auditLogs, setAuditLogs] = useState<Array<{ id: string, actor: string, action: string, resource_type: string, resource_id: string, payload: any, created_at: string }>>([]);
@@ -816,7 +823,7 @@ function App() {
     profileNewPassword, setProfileNewPassword, profileConfirmPassword, setProfileConfirmPassword,
     profilePasswordError, setProfilePasswordError, profilePasswordSuccess, setProfilePasswordSuccess,
     refreshSession, handleLogin, handleCodeLogin, handleMagicLink, handlePasskeyLogin,
-    handleRegister, handleLogout, handleDevTenantSwitch, changePassword,
+    handleRegister, handleLogout, handleDevTenantSwitch, changePassword, signupEnabled, inviteToken,
   } = useAuth(apiBaseUrl);
 
   // ─── Billing hook (resource-limit usage for write-gating + home widget) ────
@@ -828,6 +835,7 @@ function App() {
     loadBillingUsage,
   } = useBilling(apiBaseUrl);
 
+  const [auditLogsError, setAuditLogsError] = useState("");
   const loadAuditLogs = useCallback(async (opts?: { action?: string; search?: string; since?: string; range?: string; offset?: number }) => {
     setIsAuditLogsLoading(true);
     try {
@@ -837,21 +845,40 @@ function App() {
       if (opts?.since) params.set("since", opts.since);
       if (opts?.range) params.set("range", opts.range);
       if (opts?.offset) params.set("offset", String(opts.offset));
-      const response = await apiFetch(`${apiBaseUrl}/api/audit-logs?${params.toString()}`);
+      const response = await apiFetch(`${apiBaseUrl}/api/auth/audit-logs?${params.toString()}`);
       const body = await parseApiResponse(response);
       if (!response.ok) throw new Error(body.error || "Failed to load audit logs.");
+      setAuditLogsError("");
       setAuditLogs(body.logs || []);
       if (body.total != null) setAuditLogsTotal(body.total);
       if (body.distinct_actions) setAuditLogDistinctActions(body.distinct_actions);
       if (opts?.offset !== undefined) setAuditLogOffset(opts.offset);
     } catch (error) {
-      setAccountError(error instanceof Error ? error.message : "Failed to load audit logs.");
+      setAuditLogsError(error instanceof Error ? error.message : "Failed to load audit logs.");
     } finally {
       setIsAuditLogsLoading(false);
     }
   }, [apiBaseUrl]);
 
   // ─── Keto callbacks ─────────────────────────────────────────────────────────
+
+  const [ketoError, setKetoError] = useState("");
+  /** Calls Ory Keto through the API; a refusal is shown on the Permissions screen. */
+  const ketoCall = useCallback(async (path: string, init?: { method: string; body?: unknown }) => {
+    setKetoError("");
+    try {
+      const r = await apiFetch(`${apiBaseUrl}/api/keto/${path}`, init && {
+        method: init.method,
+        ...(init.body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(init.body) } : {}),
+      });
+      const data = await parseApiResponse(r);
+      if (!r.ok) throw new Error(data.error || "The request failed.");
+      return data;
+    } catch (e) {
+      setKetoError(e instanceof Error ? e.message : "The request failed.");
+      return null;
+    }
+  }, [apiBaseUrl]);
 
   const loadKetoHealth = useCallback(async () => {
     try {
@@ -882,13 +909,12 @@ function App() {
       if (rel ?? ketoFilterRel) qs.set("relation", (rel ?? ketoFilterRel));
       if (token) qs.set("page_token", token);
       qs.set("page_size", "100");
-      const r = await apiFetch(`${apiBaseUrl}/api/keto/relation-tuples?${qs.toString()}`);
-      const data = await r.json();
-      setKetoTuples(token ? [...ketoTuples, ...(data.relation_tuples || [])] : data.relation_tuples || []);
-      setKetoTuplesNextToken(data.next_page_token || "");
-    } catch { setKetoTuples([]); }
-    finally { setIsKetoLoading(false); }
-  }, [apiBaseUrl, ketoFilterNs, ketoFilterObj, ketoFilterRel, ketoTuples]);
+      const data = await ketoCall(`relation-tuples?${qs.toString()}`);
+      setKetoTuples(token ? [...ketoTuples, ...(data?.relation_tuples || [])] : data?.relation_tuples || []);
+      setKetoTuplesNextToken(data?.next_page_token || "");
+      setSelectedTupleIndices(new Set());
+    } finally { setIsKetoLoading(false); }
+  }, [ketoCall, ketoFilterNs, ketoFilterObj, ketoFilterRel, ketoTuples]);
 
   const checkKetoPermission = useCallback(async () => {
     if (!ketoCheckNs || !ketoCheckObj || !ketoCheckRel || !ketoCheckSub) return;
@@ -910,6 +936,7 @@ function App() {
         body: JSON.stringify(checkBody),
       });
       const data = await r.json();
+      if (!r.ok) throw new Error(data.error || "The check failed.");
       setKetoCheckResult(data);
       // Save to history
       setKetoCheckHistory(prev => [{ ns: ketoCheckNs, obj: ketoCheckObj, rel: ketoCheckRel, sub: ketoCheckSub, allowed: data.allowed ?? false }, ...prev].slice(0, 20));
@@ -917,8 +944,7 @@ function App() {
       try {
         const qs = new URLSearchParams({ namespace: ketoCheckNs, object: ketoCheckObj, relation: ketoCheckRel, "max-depth": "5" });
         const er = await apiFetch(`${apiBaseUrl}/api/keto/expand?${qs.toString()}`);
-        const ed = await er.json();
-        setKetoExpandResult(ed);
+        if (er.ok) setKetoExpandResult(await er.json());
       } catch { /* expand optional */ }
     } catch (e) {
       setKetoCheckResult({ error: e instanceof Error ? e.message : "Check failed" });
@@ -931,17 +957,12 @@ function App() {
     setIsBatchChecking(true);
     setBatchCheckResults([]);
     try {
-      const r = await apiFetch(`${apiBaseUrl}/api/keto/batch-check`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ checks }),
-      });
-      const data = await r.json();
-      setBatchCheckResults(data.results || []);
+      const data = await ketoCall("batch-check", { method: "POST", body: { checks } });
+      setBatchCheckResults(data?.results || []);
     } catch {
       setBatchCheckResults([]);
     } finally { setIsBatchChecking(false); }
-  }, [apiBaseUrl]);
+  }, [ketoCall]);
 
 
   const createKetoTuple = useCallback(async () => {
@@ -956,33 +977,27 @@ function App() {
       } else {
         body.subject_id = ketoNewSub;
       }
-      const r = await apiFetch(`${apiBaseUrl}/api/keto/relation-tuples`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (r.ok) {
+      if (await ketoCall("relation-tuples", { method: "PUT", body })) {
         setKetoNewObj("");
         setKetoNewSub("");
         loadKetoTuples();
       }
-    } catch (err) { console.error("Failed to create tuple:", err); }
+    }
     finally { setIsKetoCreating(false); }
-  }, [apiBaseUrl, ketoNewNs, ketoNewObj, ketoNewRel, ketoNewSub, loadKetoTuples]);
+  }, [ketoCall, ketoNewNs, ketoNewObj, ketoNewRel, ketoNewSub, loadKetoTuples]);
 
   const deleteKetoTuple = useCallback(async (tuple: typeof ketoTuples[0]) => {
-    try {
-      const qs = new URLSearchParams({ namespace: tuple.namespace, object: tuple.object, relation: tuple.relation });
-      if (tuple.subject_id) qs.set("subject_id", tuple.subject_id);
-      if (tuple.subject_set) {
-        qs.set("subject_set.namespace", tuple.subject_set.namespace);
-        qs.set("subject_set.object", tuple.subject_set.object);
-        qs.set("subject_set.relation", tuple.subject_set.relation);
-      }
-      await apiFetch(`${apiBaseUrl}/api/keto/relation-tuples?${qs.toString()}`, { method: "DELETE" });
-      setKetoTuples(ketoTuples.filter(t => t !== tuple));
-    } catch (err) { console.error("Failed to delete tuple:", err); }
-  }, [apiBaseUrl, ketoTuples]);
+    const qs = new URLSearchParams({ namespace: tuple.namespace, object: tuple.object, relation: tuple.relation });
+    if (tuple.subject_id) qs.set("subject_id", tuple.subject_id);
+    if (tuple.subject_set) {
+      qs.set("subject_set.namespace", tuple.subject_set.namespace);
+      qs.set("subject_set.object", tuple.subject_set.object);
+      qs.set("subject_set.relation", tuple.subject_set.relation);
+    }
+    if (!await ketoCall(`relation-tuples?${qs.toString()}`, { method: "DELETE" })) return;
+    setKetoTuples((all) => all.filter(t => t !== tuple));
+    setSelectedTupleIndices(new Set());
+  }, [ketoCall]);
 
   // Load identity detail + their Keto tuples
   const loadIdentityDetail = useCallback(async (id: string) => {
@@ -997,6 +1012,7 @@ function App() {
       ]);
       const detail = await detailR.json();
       if (detailR.ok) setSelectedIdentityDetail(detail);
+      else setAuthUsersError(detail.error || "This user could not be loaded.");
       if (tuplesR?.ok) {
         const td = await tuplesR.json();
         setSelectedIdentityTuples(td.relation_tuples || []);
@@ -1011,32 +1027,29 @@ function App() {
     setIsWhoCanAccessLoading(true);
     setWhoCanAccessResult(null);
     try {
-      const r = await apiFetch(`${apiBaseUrl}/api/keto/who-can-access`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ namespace: whoCanAccessNs, object: whoCanAccessObj }),
-      });
-      const data = await r.json();
-      if (r.ok) setWhoCanAccessResult(data);
-    } catch { /* */ }
+      const data = await ketoCall("who-can-access", { method: "POST", body: { namespace: whoCanAccessNs, object: whoCanAccessObj } });
+      if (!data) return;
+      const people = new Map<string, Record<string, boolean>>();
+      for (const [relation, subjects] of Object.entries(data.access as Record<string, any[]>)) {
+        for (const { subject_id, subject_set: set } of subjects) {
+          const subject = subject_id || `${set.namespace}:${set.object}#${set.relation}`;
+          people.set(subject, { ...people.get(subject), [relation]: true });
+        }
+      }
+      setWhoCanAccessResult({ tuples: data.relation_tuples, relations: Object.keys(data.access), accessMap: [...people].map(([subject, permissions]) => ({ subject, permissions })), truncated: data.truncated });
+    }
     finally { setIsWhoCanAccessLoading(false); }
-  }, [apiBaseUrl, whoCanAccessNs, whoCanAccessObj]);
+  }, [ketoCall, whoCanAccessNs, whoCanAccessObj]);
 
   // Assign role from modal (creates tuple)
   const assignRole = useCallback(async () => {
     if (!assignNs || !assignObj || !assignRel || !assignSubjectId) return;
-    try {
-      await apiFetch(`${apiBaseUrl}/api/keto/relation-tuples`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ namespace: assignNs, object: assignObj, relation: assignRel, subject_id: assignSubjectId }),
-      });
-      setShowAssignModal(false);
-      loadKetoTuples();
-      // Reload identity detail if viewing
-      if (selectedIdentityId === assignSubjectId) loadIdentityDetail(assignSubjectId);
-    } catch (err) { console.error("Failed to assign role:", err); }
-  }, [apiBaseUrl, assignNs, assignObj, assignRel, assignSubjectId, loadKetoTuples, loadIdentityDetail, selectedIdentityId]);
+    const added = await ketoCall("relation-tuples", { method: "PUT", body: { namespace: assignNs, object: assignObj, relation: assignRel, subject_id: assignSubjectId } });
+    if (!added) return;
+    setShowAssignModal(false);
+    loadKetoTuples();
+    if (selectedIdentityId === assignSubjectId) loadIdentityDetail(assignSubjectId);
+  }, [ketoCall, assignNs, assignObj, assignRel, assignSubjectId, loadKetoTuples, loadIdentityDetail, selectedIdentityId]);
 
   // Admin password reset
   const resetUserPassword = useCallback(async (id: string, password: string) => {
@@ -1061,7 +1074,7 @@ function App() {
   const forceLogoutUser = useCallback(async (id: string) => {
     try {
       const r = await apiFetch(`${apiBaseUrl}/api/auth/identities/${encodeURIComponent(id)}/sessions`, { method: "DELETE" });
-      if (!r.ok) throw new Error("Failed to revoke sessions");
+      if (!r.ok) throw new Error((await parseApiResponse(r)).error || "Failed to revoke sessions");
       setAuthUsersInfo("All sessions revoked.");
       if (selectedIdentityId === id) loadIdentityDetail(id);
     } catch (e) {
@@ -1075,34 +1088,30 @@ function App() {
     if (tuplesToDelete.length === 0) return;
     setIsBulkDeletingTuples(true);
     try {
-      await apiFetch(`${apiBaseUrl}/api/keto/relation-tuples/batch-delete`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ tuples: tuplesToDelete }),
-      });
-      setSelectedTupleIndices(new Set());
-      loadKetoTuples();
-    } catch (err) { console.error("Failed to bulk-delete tuples:", err); }
+      if (await ketoCall("relation-tuples/batch-delete", { method: "POST", body: { tuples: tuplesToDelete } })) loadKetoTuples();
+    }
     finally { setIsBulkDeletingTuples(false); }
-  }, [apiBaseUrl, ketoTuples, selectedTupleIndices, loadKetoTuples]);
+  }, [ketoCall, ketoTuples, selectedTupleIndices, loadKetoTuples]);
 
   // Import tuples
   const importTuples = useCallback(async () => {
     setIsImportingTuples(true);
     setImportTuplesResult(null);
     try {
-      const tuples = JSON.parse(importTuplesJson);
-      if (!Array.isArray(tuples)) throw new Error("Must be a JSON array");
+      let tuples;
+      try { tuples = JSON.parse(importTuplesJson); } catch { /* answered below */ }
+      if (!Array.isArray(tuples)) throw new Error("This is not a JSON array of relationships.");
       const r = await apiFetch(`${apiBaseUrl}/api/keto/relation-tuples/import`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ tuples }),
       });
       const data = await r.json();
+      if (!r.ok) throw new Error(data.error || "The import failed.");
       setImportTuplesResult(data);
       if (data.imported > 0) loadKetoTuples();
     } catch (e) {
-      setImportTuplesResult({ imported: 0, failed: -1 });
+      setImportTuplesResult({ imported: 0, failed: -1, message: e instanceof Error ? e.message : "The import failed." });
     } finally { setIsImportingTuples(false); }
   }, [apiBaseUrl, importTuplesJson, loadKetoTuples]);
 
@@ -1120,20 +1129,23 @@ function App() {
     }
   }, [apiBaseUrl]);
 
-  const createApiKey = useCallback(async (keyType: string, label: string) => {
+  const createApiKey = useCallback(async (keyType: string, label: string, access: { queues?: string[] | null; permissions?: string[] } = {}) => {
+    setApiKeyError("");
     try {
       const response = await apiFetch(`${apiBaseUrl}/api/keys`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ keyType, label }),
+        body: JSON.stringify({ keyType, label, ...access }),
       });
       const body = await parseApiResponse(response);
       if (!response.ok) throw new Error(body.error || "Failed to create API key.");
       setNewKeySecret(body.secret);
       setApiKeyCopied(false);
       loadApiKeys();
-    } catch {
-      // handled silently
+      return true;
+    } catch (e) {
+      setApiKeyError(e instanceof Error ? e.message : "Failed to create API key.");
+      return false;
     }
   }, [apiBaseUrl, loadApiKeys]);
 
@@ -1187,25 +1199,6 @@ function App() {
       if (response.ok) setMigrationPreview(body as any);
     } catch {}
   }, [apiBaseUrl]);
-
-  const loadProviderConfigs = useCallback(async () => {
-    try {
-      const response = await apiFetch(`${apiBaseUrl}/api/auth/providers/config`);
-      const body = await parseApiResponse(response);
-      if (response.ok) setProviderConfigs((body as any).configs || {});
-    } catch {}
-  }, [apiBaseUrl]);
-
-  const saveProviderConfig = useCallback(async (providerId: string, clientId: string, clientSecret: string, enabled: boolean) => {
-    try {
-      await apiFetch(`${apiBaseUrl}/api/auth/providers/config`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ providerId, clientId, clientSecret, enabled }),
-      });
-      loadProviderConfigs();
-    } catch {}
-  }, [apiBaseUrl, loadProviderConfigs]);
 
   const loadBackupSchedule = useCallback(async () => {
     try {
@@ -1553,6 +1546,8 @@ function App() {
                   ? { label: "Edge Functions", icon: <Lightning size={15} weight="regular" /> }
                   : primaryNav === "search"
                     ? { label: "Full-Text Search", icon: <MagnifyingGlass size={15} weight="regular" /> }
+                    : primaryNav === "queues"
+                      ? { label: "Queues", icon: <Queue size={15} weight="regular" /> }
                     : primaryNav === "webhooks"
                       ? { label: "Webhooks", icon: <Waveform size={15} weight="regular" /> }
                       : primaryNav === "oauth2"
@@ -1561,7 +1556,9 @@ function App() {
                           ? { label: "API Gateway", icon: <Plug size={15} weight="regular" /> }
                           : primaryNav === "flags"
                             ? { label: "Feature Flags", icon: <Flag size={15} weight="regular" /> }
-                            : { label: "Settings", icon: <GearSix size={15} weight="regular" /> };
+                            : primaryNav === "cache"
+                              ? { label: "Cache", icon: <Stack size={15} weight="regular" /> }
+                              : { label: "Settings", icon: <GearSix size={15} weight="regular" /> };
 
   const sectionCrumb =
     primaryNav === "home"
@@ -1628,6 +1625,8 @@ function App() {
                     : searchView === "setup"
                       ? { label: "Setup", icon: <GearSix size={15} weight="regular" /> }
                       : { label: "Overview", icon: <MagnifyingGlass size={15} weight="regular" /> }
+                : primaryNav === "queues"
+                  ? { label: queuesView === "create" ? "New queue" : queuesView === "developer" ? "Developer" : queuesView === "detail" ? selectedQueue : "All queues", icon: <Queue size={15} weight="regular" /> }
                 : primaryNav === "webhooks"
                   ? webhooksView === "create"
                     ? { label: "Create", icon: <Waveform size={15} weight="regular" /> }
@@ -1670,6 +1669,8 @@ function App() {
                   ? { label: "Team & Orgs", icon: <Users size={15} weight="regular" /> }
                   : settingsView === "api-keys"
                   ? { label: "API Keys", icon: <GearSix size={15} weight="regular" /> }
+                  : settingsView === "agents"
+                  ? { label: "AI Agents", icon: <GearSix size={15} weight="regular" /> }
                   : settingsView === "notifications"
                   ? { label: "Notifications", icon: <GearSix size={15} weight="regular" /> }
                   : settingsView === "integrations"
@@ -2065,7 +2066,7 @@ function App() {
   const NAV_TO_URL_SLUG: Record<string, string> = {
     home: "home", database: "database", sql: "database", authn: "auth", authz: "authz",
     storage: "storage", edge: "edge", realtime: "realtime", search: "search",
-    webhooks: "webhooks", oauth2: "oauth2", gateway: "gateway", flags: "flags",
+    queues: "queues", webhooks: "webhooks", oauth2: "oauth2", gateway: "gateway", flags: "flags",
     settings: "settings",
   };
 
@@ -2073,7 +2074,7 @@ function App() {
   const URL_SLUG_TO_NAV: Record<string, PrimaryNav> = {
     home: "home", database: "database", auth: "authn", authz: "authz",
     storage: "storage", edge: "edge", realtime: "realtime", search: "search",
-    webhooks: "webhooks", oauth2: "oauth2", gateway: "gateway", flags: "flags",
+    queues: "queues", webhooks: "webhooks", oauth2: "oauth2", gateway: "gateway", flags: "flags",
     settings: "settings",
   };
 
@@ -2110,6 +2111,9 @@ function App() {
         return edgeView !== "developer" ? `/${edgeView}` : "";
       } else if (nav === "search") {
         return searchView !== "overview" ? `/${searchView}` : "";
+      } else if (nav === "queues") {
+        if (queuesView === "detail") return selectedQueue ? `/detail~${selectedQueue}` : "";
+        return queuesView !== "list" ? `/${queuesView}` : "";
       } else if (nav === "webhooks") {
         return webhooksView !== "list" ? `/${webhooksView}` : "";
       } else if (nav === "oauth2") {
@@ -2146,7 +2150,7 @@ function App() {
     return `${prefix}/${navSlug}${sub}`;
   }, [
     primaryNav, homeView, projectDetail, databaseView, authView, authzView,
-    storageView, edgeView, searchView, webhooksView, oauth2View, gatewayView, flagsView,
+    storageView, edgeView, searchView, queuesView, selectedQueue, webhooksView, oauth2View, gatewayView, flagsView,
     settingsView, activeProject, devCurrentTenant, activeOrgId, orgs,
     perfTab, tableInspectorTab, sessionsSubTab, selectedStorageBucket,
   ]);
@@ -2178,6 +2182,9 @@ function App() {
       setEdgeView((mainView || "developer") as EdgeView);
     } else if (nav === "search") {
       setSearchView((mainView || "overview") as SearchView);
+    } else if (nav === "queues") {
+      setQueuesView((mainView || "list") as QueuesView);
+      setSelectedQueue(subTab || "");
     } else if (nav === "webhooks") {
       setWebhooksView((mainView || "list") as WebhooksView);
     } else if (nav === "oauth2") {
@@ -2328,7 +2335,7 @@ function App() {
     if (!_initialUrlApplied.current) return;
     if (_skipUrlPush.current) return;
     // Don't sync URL when not authenticated — avoids pushing ugly /~/_
-    if (!session) return;
+    if (!session || connectQuery || emailLink) return;
     const target = buildUrlPath();
     if (target !== window.location.pathname) {
       window.history.pushState(null, "", target);
@@ -2342,7 +2349,7 @@ function App() {
     // Determine if the initial URL has a meaningful path beyond the base
     const cleanForCheck = base && path.startsWith(base) ? path.slice(base.length) : path;
     const hasPath = cleanForCheck && cleanForCheck !== "/" && cleanForCheck !== "";
-    if (hasPath) {
+    if (hasPath && !connectQuery && !emailLink) {
       applyUrlPath(path);
       // Track that the URL directed us to a specific nav (not root)
       _navFromUrl.current = true;
@@ -2357,7 +2364,7 @@ function App() {
   // Root redirect: when at "/" and projects are loaded, redirect to first project.
   // Skip if the initial URL directed us to a specific nav (e.g. /billing, /~/my-project/database).
   useEffect(() => {
-    if (_navFromUrl.current) return;
+    if (_navFromUrl.current || connectQuery || emailLink) return;
     const base = _basePath.current;
     const tp = devCurrentTenant && devCurrentTenant !== "local" ? `/@${devCurrentTenant}` : "";
     const atRoot = window.location.pathname === `${base}/` || window.location.pathname === `${base}${tp}/` || window.location.pathname === base || window.location.pathname === "/";
@@ -2377,9 +2384,8 @@ function App() {
       const res = await apiFetch(`${apiBaseUrl}/api/settings/general`);
       if (!res.ok) return;
       const body = await res.json();
-      if (body.environment && ["development", "staging", "production"].includes(body.environment)) {
-        setAppEnvironment(body.environment);
-      }
+      const environment = body.environment ? body.environment[0].toUpperCase() + body.environment.slice(1) : "";
+      setAppLabel([body.project_name, environment].filter(Boolean).join(" · "));
     } catch { /* ignore */ }
   }, [apiBaseUrl]);
 
@@ -2402,13 +2408,11 @@ function App() {
       const body = await parseApiResponse(res);
       if (res.ok && body.projects) {
         setProjects(body.projects as Record<string, any>[]);
-        if (!activeProjectId && (body.projects as any[]).length > 0) {
-          setActiveProjectId((body.projects as any[])[0].id);
-        }
+        setActiveProjectId((current) => current || (body.projects as any[])[0]?.id || null);
       }
     } catch {}
     setProjectsLoaded(true);
-  }, [apiBaseUrl, activeProjectId]);
+  }, [apiBaseUrl]);
 
   const loadOrgs = useCallback(async () => {
     try {
@@ -2420,14 +2424,11 @@ function App() {
         // Auto-select first org if none selected or current org not in user's list
         // (prevents demo org ID lingering after switching from demo to real account)
         if (orgList.length > 0) {
-          const currentValid = activeOrgId && orgList.some((o: any) => o.id === activeOrgId);
-          if (!currentValid) {
-            setActiveOrgId(orgList[0].id);
-          }
+          setActiveOrgId((current) => (current && orgList.some((o: any) => o.id === current) ? current : orgList[0].id));
         }
       }
     } catch {}
-  }, [apiBaseUrl, activeOrgId]);
+  }, [apiBaseUrl]);
 
   // Load environments when active project changes
   useEffect(() => {
@@ -2499,8 +2500,8 @@ function App() {
   }, [loadProjectDetail]);
 
   useEffect(() => {
-    loadTablesToMove();
-  }, [loadTablesToMove]);
+    if (session?.id) loadTablesToMove();
+  }, [session?.id, loadTablesToMove]);
 
   // Resolve pending project slug from URL routing (/p/:slug/...)
   useEffect(() => {
@@ -2648,7 +2649,15 @@ function App() {
     setSampleAppLoading(false);
   }, [apiBaseUrl, fetchMetadata]);
 
+  // Nothing loads before sign-in, and organizations come first because the rest belongs to the active one.
+  const [loadedOrgsFor, setLoadedOrgsFor] = useState<string | null>(null);
+  const sessionId = session?.id ?? null;
   useEffect(() => {
+    if (sessionId) loadOrgs().then(() => setLoadedOrgsFor(sessionId));
+  }, [sessionId, loadOrgs]);
+
+  useEffect(() => {
+    if (!sessionId || loadedOrgsFor !== sessionId) return;
     fetchMetadata();
     fetchCurrentConnection();
     fetchIntegrationsStatus();
@@ -2658,7 +2667,6 @@ function App() {
     loadEnvironment();
     loadProjects();
     loadKetoHealth();
-    loadOrgs();
     loadSampleAppStatus();
     // Load Hydra health on startup
     apiFetch(`${apiBaseUrl}/api/hydra/health`).then(r => r.json()).then(setHydraHealth).catch(() => {});
@@ -2670,7 +2678,7 @@ function App() {
     apiFetch(`${apiBaseUrl}/api/cache/status`).then(r => r.json()).then(setCacheHealth).catch(() => {});
     // Load latency percentiles for Home widget
     loadLatencyPercentiles();
-  }, [fetchMetadata, fetchCurrentConnection, fetchIntegrationsStatus, loadConsumption, loadSavedQueriesFromServer, loadEnvironment, loadProjects, loadKetoHealth, loadOrgs, loadLatencyPercentiles, loadSampleAppStatus, apiBaseUrl]);
+  }, [sessionId, loadedOrgsFor, activeOrgId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Cleanup terminal interval on unmount
   useEffect(() => {
@@ -2981,6 +2989,15 @@ function App() {
     }
   }, []);
 
+  // Ory Kratos only links to the next page, so the pages already seen are kept for Previous.
+  const authUserPages = useRef({ search: "", tokens: [""] });
+  const authSessionPages = useRef({ tokens: [""] });
+  const pageBefore = (pages: { tokens: string[] }, token = "") => {
+    const seen = pages.tokens.indexOf(token);
+    pages.tokens = seen >= 0 ? pages.tokens.slice(0, seen + 1) : [...pages.tokens, token];
+    return pages.tokens.at(-2) ?? null;
+  };
+
   const loadAuthUsers = useCallback(async (pageToken?: string, search?: string) => {
     setIsAuthUsersLoading(true);
     setAuthUsersError("");
@@ -2997,7 +3014,9 @@ function App() {
       const identities = Array.isArray(body.identities) ? body.identities : [];
       setAuthIdentities(identities as AuthIdentity[]);
       setAuthUsersNextToken(body.next_page_token || null);
-      setAuthUsersPrevToken(body.prev_page_token || null);
+      if (authUserPages.current.search !== (search || "")) authUserPages.current = { search: search || "", tokens: [""] };
+      setAuthUsersPrevToken(pageBefore(authUserPages.current, pageToken));
+      setSelectedUserIds(new Set());
     } catch (error) {
       setAuthUsersError(error instanceof Error ? error.message : "Failed to load users.");
       setAuthIdentities([]);
@@ -3005,6 +3024,8 @@ function App() {
       setIsAuthUsersLoading(false);
     }
   }, [apiBaseUrl]);
+
+  const reloadAuthUsers = useCallback(() => loadAuthUsers(authUserPages.current.tokens.at(-1) || undefined, authUserPages.current.search || undefined), [loadAuthUsers]);
 
   const createAuthUser = useCallback(async () => {
     const email = newAuthEmail.trim().toLowerCase();
@@ -3026,30 +3047,20 @@ function App() {
       if (!response.ok) {
         throw new Error(body.error || "Failed to create user.");
       }
-      if (body.warning) {
-        setAuthUsersInfo(String(body.warning));
-      } else if (body.mode === "admin_api") {
-        setAuthUsersInfo("User created via Kratos Admin API.");
-      } else {
-        setAuthUsersInfo("User created.");
-      }
+      setAuthUsersInfo(body.message || "User created.");
       setNewAuthEmail("");
       setNewAuthPassword("");
-      if (integrationsStatus?.auth.admin?.reachable) {
-        await loadAuthUsers();
-      } else if (body.identity && body.identity.id) {
-        setAuthIdentities((prev) => [body.identity as AuthIdentity, ...prev]);
-      }
+      await loadAuthUsers();
     } catch (error) {
       setAuthUsersError(error instanceof Error ? error.message : "Failed to create user.");
     } finally {
       setIsCreatingAuthUser(false);
     }
-  }, [apiBaseUrl, integrationsStatus?.auth.admin?.reachable, loadAuthUsers, newAuthEmail, newAuthPassword]);
+  }, [apiBaseUrl, loadAuthUsers, newAuthEmail, newAuthPassword]);
 
   const setAuthUserState = useCallback(
     async (id: string, state: "active" | "inactive") => {
-      setAuthUsersError("");
+      setAuthUsersError(""); setAuthUsersInfo("");
       try {
         const response = await apiFetch(`${apiBaseUrl}/api/auth/identities/${encodeURIComponent(id)}/state`, {
           method: "PATCH",
@@ -3060,17 +3071,17 @@ function App() {
         if (!response.ok) {
           throw new Error(body.error || "Failed to update user state.");
         }
-        await loadAuthUsers();
+        await reloadAuthUsers();
       } catch (error) {
         setAuthUsersError(error instanceof Error ? error.message : "Failed to update user state.");
       }
     },
-    [apiBaseUrl, loadAuthUsers]
+    [apiBaseUrl, reloadAuthUsers]
   );
 
   const deleteAuthUser = useCallback(
     async (id: string) => {
-      setAuthUsersError("");
+      setAuthUsersError(""); setAuthUsersInfo("");
       try {
         const response = await apiFetch(`${apiBaseUrl}/api/auth/identities/${encodeURIComponent(id)}`, {
           method: "DELETE",
@@ -3079,68 +3090,65 @@ function App() {
         if (!response.ok) {
           throw new Error(body.error || "Failed to delete user.");
         }
-        await loadAuthUsers();
+        await reloadAuthUsers();
       } catch (error) {
         setAuthUsersError(error instanceof Error ? error.message : "Failed to delete user.");
       }
     },
-    [apiBaseUrl, loadAuthUsers]
+    [apiBaseUrl, reloadAuthUsers]
   );
 
   const banAuthUser = useCallback(
     async (id: string) => {
-      setAuthUsersError("");
+      setAuthUsersError(""); setAuthUsersInfo("");
       try {
         const response = await apiFetch(`${apiBaseUrl}/api/auth/identities/${encodeURIComponent(id)}/ban`, { method: "POST" });
         const body = await parseApiResponse(response);
         if (!response.ok) throw new Error(body.error || "Failed to ban user.");
-        await loadAuthUsers();
+        await reloadAuthUsers();
       } catch (error) {
         setAuthUsersError(error instanceof Error ? error.message : "Failed to ban user.");
       }
     },
-    [apiBaseUrl, loadAuthUsers]
+    [apiBaseUrl, reloadAuthUsers]
   );
 
   const unbanAuthUser = useCallback(
     async (id: string) => {
-      setAuthUsersError("");
+      setAuthUsersError(""); setAuthUsersInfo("");
       try {
         const response = await apiFetch(`${apiBaseUrl}/api/auth/identities/${encodeURIComponent(id)}/unban`, { method: "POST" });
         const body = await parseApiResponse(response);
         if (!response.ok) throw new Error(body.error || "Failed to unban user.");
-        await loadAuthUsers();
+        await reloadAuthUsers();
       } catch (error) {
         setAuthUsersError(error instanceof Error ? error.message : "Failed to unban user.");
       }
     },
-    [apiBaseUrl, loadAuthUsers]
+    [apiBaseUrl, reloadAuthUsers]
   );
 
-  const impersonateUser = useCallback(async (identityId: string) => {
-    setAuthUsersError("");
+  const setAuthUserAdministrator = useCallback(async (id: string, administrator: boolean) => {
+    setAuthUsersError(""); setAuthUsersInfo("");
     try {
-      const response = await apiFetch(`${apiBaseUrl}/api/auth/identities/${encodeURIComponent(identityId)}/impersonate`, { method: "POST" });
+      const response = await apiFetch(`${apiBaseUrl}/api/auth/identities/${encodeURIComponent(id)}/administrator`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ administrator }),
+      });
       const body = await parseApiResponse(response);
-      if (!response.ok) throw new Error(body.error || "Failed to impersonate user");
-      if (body.session_token) {
-        // Open a new tab with the session token set
-        const kratosPublicUrl = integrationsStatus?.auth.publicUrl || "";
-        if (kratosPublicUrl) {
-          setAuthUsersInfo(`Impersonation session created. Token: ${body.session_token.slice(0, 12)}...`);
-        } else {
-          setAuthUsersInfo(`Impersonation session token: ${body.session_token}`);
-        }
-      }
+      if (!response.ok) throw new Error(body.error || "The change could not be saved.");
+      await reloadAuthUsers();
+      setAuthUsersInfo(administrator ? "This user is now an administrator." : "This user is no longer an administrator.");
     } catch (error) {
-      setAuthUsersError(error instanceof Error ? error.message : "Failed to impersonate user");
+      setAuthUsersError(error instanceof Error ? error.message : "The change could not be saved.");
     }
-  }, [apiBaseUrl, integrationsStatus]);
+  }, [apiBaseUrl, reloadAuthUsers]);
 
   const batchActionUsers = useCallback(async (action: "deactivate" | "activate" | "delete") => {
     if (selectedUserIds.size === 0) return;
     setIsBatchActionLoading(true);
-    setAuthUsersError("");
+    setAuthUsersError(""); setAuthUsersInfo("");
     try {
       const response = await apiFetch(`${apiBaseUrl}/api/auth/identities/batch-action`, {
         method: "POST",
@@ -3149,15 +3157,16 @@ function App() {
       });
       const body = await parseApiResponse(response);
       if (!response.ok) throw new Error(body.error || "Batch action failed");
-      setAuthUsersInfo(`Batch ${action}: ${body.success} succeeded${body.failed ? `, ${body.failed} failed` : ""}`);
+      setAuthUsersInfo(`${body.success} user(s) changed.`);
       setSelectedUserIds(new Set());
-      await loadAuthUsers();
+      await reloadAuthUsers();
+      if (body.failed) setAuthUsersError(`${body.failed} not changed: ${(body.errors || []).map((e: any) => e.error).join(" ")}`);
     } catch (error) {
       setAuthUsersError(error instanceof Error ? error.message : "Batch action failed");
     } finally {
       setIsBatchActionLoading(false);
     }
-  }, [apiBaseUrl, selectedUserIds, loadAuthUsers]);
+  }, [apiBaseUrl, selectedUserIds, reloadAuthUsers]);
 
   const createSampleAuthUser = useCallback(async () => {
     const stamp = Date.now().toString().slice(-6);
@@ -3201,16 +3210,13 @@ function App() {
       if (trimmed.startsWith("[")) {
         users = JSON.parse(trimmed);
       } else {
-        const lines = trimmed.split("\n").map((l) => l.trim()).filter(Boolean);
-        const header = lines[0].toLowerCase().split(",").map((h) => h.trim());
-        const emailIdx = header.indexOf("email");
-        const passIdx = header.indexOf("password");
+        const [header, ...rows] = parseCsv(trimmed);
+        const emailIdx = header.findIndex((h) => h.toLowerCase() === "email");
+        const passIdx = header.findIndex((h) => h.toLowerCase() === "password");
         if (emailIdx === -1) throw new Error("CSV must have an 'email' column.");
-        for (const line of lines.slice(1)) {
-          const cols = line.split(",").map((c) => c.trim());
-          const email = cols[emailIdx] || "";
-          const password = passIdx !== -1 ? cols[passIdx] || "" : "";
-          if (email) users.push({ email, ...(password ? { password } : {}) });
+        for (const cols of rows) {
+          const password = passIdx === -1 ? "" : cols[passIdx];
+          if (cols[emailIdx]) users.push({ email: cols[emailIdx], ...(password ? { password } : {}) });
         }
       }
       if (users.length === 0) throw new Error("No valid users found in input.");
@@ -3244,7 +3250,7 @@ function App() {
       }
       setAuthSessions(Array.isArray(body.sessions) ? (body.sessions as AuthSession[]) : []);
       setAuthSessionsNextToken(body.next_page_token || null);
-      setAuthSessionsPrevToken(body.prev_page_token || null);
+      setAuthSessionsPrevToken(pageBefore(authSessionPages.current, pageToken));
     } catch (error) {
       setAuthSessions([]);
       setAuthSessionsError(error instanceof Error ? error.message : "Failed to load sessions.");
@@ -3287,6 +3293,8 @@ function App() {
     [apiBaseUrl, loadAuthSessions]
   );
 
+  const [loginHistoryError, setLoginHistoryError] = useState("");
+  const [authStatsError, setAuthStatsError] = useState("");
   const loadLoginHistory = useCallback(async (offset = 0, filter: "all" | "success" | "failed" = "all") => {
     setIsLoginHistoryLoading(true);
     try {
@@ -3299,8 +3307,10 @@ function App() {
       setLoginHistory(body.logins || []);
       setLoginHistoryTotal(body.total || 0);
       setLoginHistoryOffset(offset);
-    } catch {
+      setLoginHistoryError("");
+    } catch (error) {
       setLoginHistory([]);
+      setLoginHistoryError(error instanceof Error ? error.message : "Failed to load login history.");
     } finally {
       setIsLoginHistoryLoading(false);
     }
@@ -3310,16 +3320,23 @@ function App() {
     try {
       const response = await apiFetch(`${apiBaseUrl}/api/auth/stats`);
       const body = await parseApiResponse(response);
-      if (response.ok) setAuthStats(body);
-    } catch { /* ignore */ }
+      if (!response.ok) throw new Error(body.error || "The sign-in numbers could not be loaded.");
+      setAuthStats(body);
+      setAuthStatsError("");
+    } catch (error) {
+      setAuthStatsError(error instanceof Error ? error.message : "The sign-in numbers could not be loaded.");
+    }
   }, [apiBaseUrl]);
 
   const loadAuthSecurityConfig = useCallback(async () => {
     try {
       const response = await apiFetch(`${apiBaseUrl}/api/auth/security-config`);
       const body = await parseApiResponse(response);
-      if (response.ok) setAuthSecurityConfig(body);
-    } catch { /* ignore */ }
+      if (!response.ok) throw new Error(body.error || "The sign-in settings could not be loaded.");
+      setAuthSecurityConfig(body);
+    } catch (error) {
+      setAuthStatsError(error instanceof Error ? error.message : "The sign-in settings could not be loaded.");
+    }
     setHasLoadedSecurityConfig(true);
   }, [apiBaseUrl]);
 
@@ -3915,6 +3932,7 @@ function App() {
 
   useEffect(() => {
     if (
+      permissions?.isAdmin &&
       primaryNav === "authn" &&
       authView === "users" &&
       !hasLoadedAuthUsers &&
@@ -3922,33 +3940,33 @@ function App() {
     ) {
       loadAuthUsers();
     }
-  }, [primaryNav, authView, hasLoadedAuthUsers, isAuthUsersLoading, loadAuthUsers]);
+  }, [primaryNav, authView, hasLoadedAuthUsers, isAuthUsersLoading, loadAuthUsers, permissions?.isAdmin]);
 
   // Load auth stats when overview is shown
   const [hasLoadedAuthStats, setHasLoadedAuthStats] = useState(false);
   useEffect(() => {
-    if (primaryNav === "authn" && authView === "overview" && !hasLoadedAuthStats) {
+    if (permissions?.isAdmin && primaryNav === "authn" && authView === "overview" && !hasLoadedAuthStats) {
       setHasLoadedAuthStats(true);
       loadAuthStats();
     }
-  }, [primaryNav, authView, hasLoadedAuthStats, loadAuthStats]);
+  }, [primaryNav, authView, hasLoadedAuthStats, loadAuthStats, permissions?.isAdmin]);
 
   // Load security config when auth overview is shown
   useEffect(() => {
-    if (primaryNav === "authn" && authView === "overview" && !hasLoadedSecurityConfig) {
+    if (permissions?.isAdmin && primaryNav === "authn" && authView === "overview" && !hasLoadedSecurityConfig) {
       loadAuthSecurityConfig();
     }
-  }, [primaryNav, authView, hasLoadedSecurityConfig, loadAuthSecurityConfig]);
+  }, [primaryNav, authView, hasLoadedSecurityConfig, loadAuthSecurityConfig, permissions?.isAdmin]);
 
   useEffect(() => {
-    if (primaryNav === "authn" && authView === "providers" && !hasLoadedAuthProviders) {
+    if (permissions?.isAdmin && primaryNav === "authn" && authView === "providers" && !hasLoadedAuthProviders) {
       loadAuthProviders();
-      loadProviderConfigs();
     }
-  }, [primaryNav, authView, hasLoadedAuthProviders, loadAuthProviders, loadProviderConfigs]);
+  }, [primaryNav, authView, hasLoadedAuthProviders, loadAuthProviders, permissions?.isAdmin]);
 
   useEffect(() => {
     if (
+      permissions?.isAdmin &&
       primaryNav === "authn" &&
       authView === "sessions" &&
       !hasLoadedAuthSessions &&
@@ -3956,7 +3974,7 @@ function App() {
     ) {
       loadAuthSessions();
     }
-  }, [primaryNav, authView, hasLoadedAuthSessions, isAuthSessionsLoading, loadAuthSessions]);
+  }, [primaryNav, authView, hasLoadedAuthSessions, isAuthSessionsLoading, loadAuthSessions, permissions?.isAdmin]);
 
   // Load Keto data when AuthZ tab is opened
   const [hasLoadedKeto, setHasLoadedKeto] = useState(false);
@@ -4708,7 +4726,7 @@ function App() {
     presenceJoined, setPresenceJoined, presenceUsers, joinPresenceChannel, leavePresenceChannel,
     lockData, setLockData,
     isLocksLoading, setIsLocksLoading, connectionMethod, setConnectionMethod, themeMode, setThemeMode, editorTheme,
-    apiKeys, setApiKeys, isApiKeysLoading, setIsApiKeysLoading, newKeySecret, setNewKeySecret,
+    apiKeys, setApiKeys, isApiKeysLoading, setIsApiKeysLoading, apiKeyError, newKeySecret, setNewKeySecret,
     apiKeyCopied, setApiKeyCopied, expandedSchemas, setExpandedSchemas, erdPayload, setErdPayload,
     erdError, setErdError, isErdLoading, setIsErdLoading, connectionProfiles, setConnectionProfiles,
     newConnectionUrl, setNewConnectionUrl, fieldHost, setFieldHost, fieldPort, setFieldPort, fieldDatabase,
@@ -4720,7 +4738,7 @@ function App() {
     setSavedQueryTagFilter, integrationsStatus, setIntegrationsStatus, isIntegrationsLoading, setIsIntegrationsLoading,
     authIdentities, setAuthIdentities, isAuthUsersLoading, setIsAuthUsersLoading, authUsersError,
     setAuthUsersError, authUsersInfo, setAuthUsersInfo, authUsersNextToken, authUsersPrevToken,
-    selectedUserIds, setSelectedUserIds, isBatchActionLoading, batchActionUsers, impersonateUser,
+    selectedUserIds, setSelectedUserIds, isBatchActionLoading, batchActionUsers, setAuthUserAdministrator, ketoError, auditLogsError, authStatsError, loginHistoryError,
     newAuthEmail, setNewAuthEmail, newAuthPassword,
     setNewAuthPassword, isCreatingAuthUser, setIsCreatingAuthUser, sampleUserCredentials, setSampleUserCredentials,
     authProviders, setAuthProviders, authProvidersError, setAuthProvidersError, authKratosHealthy,
@@ -4748,7 +4766,7 @@ function App() {
     setMetadataEditKey, metadataEditData, setMetadataEditData, isMetadataLoading, setIsMetadataLoading,
     corsConfig, setCorsConfig, isCorsLoading, setIsCorsLoading, fdwData, setFdwData, isFdwLoading,
     setIsFdwLoading, migrationPreview, setMigrationPreview, migrationSafetyCheck, setMigrationSafetyCheck,
-    isMigrationChecking, setIsMigrationChecking, providerConfigs, setProviderConfigs, auditLogsTotal,
+    isMigrationChecking, setIsMigrationChecking, auditLogsTotal,
     setAuditLogsTotal, backupSchedule, setBackupSchedule, walConfig, setWalConfig, pitrPlan, isWalConfigLoading,
     setIsWalConfigLoading, edgePlaygroundSql, setEdgePlaygroundSql,
     edgePlaygroundKey, setEdgePlaygroundKey, edgePlaygroundResult, setEdgePlaygroundResult, isEdgePlaygroundLoading,
@@ -4798,7 +4816,7 @@ function App() {
     idempotentStatus, setIdempotentStatus, isIdempotentLoading, idempotentError, setIdempotentError,
     idempotentRunning, idempotentResult, setIdempotentResult, schemaDetection, migrationDiffTarget, setMigrationDiffTarget,
     loadIdempotentStatus, runIdempotentMigrations, markMigrationApplied, detectMigrationSchema,
-    appEnvironment, setAppEnvironment, billingUsage, setBillingUsage,
+    billingUsage, setBillingUsage,
     isBillingLoading, setIsBillingLoading, billingError, setBillingError,
     userAccount, setUserAccount, session, permissions, authRequired, handleLogout,
     profileNewPassword, setProfileNewPassword, profileConfirmPassword, setProfileConfirmPassword,
@@ -4810,7 +4828,7 @@ function App() {
     loadKetoNamespaces, loadKetoTuples, checkKetoPermission, batchCheckKetoPermissions, batchCheckResults, isBatchChecking, createKetoTuple, deleteKetoTuple,
     loadIdentityDetail, loadWhoCanAccess, assignRole, resetUserPassword, forceLogoutUser, bulkDeleteTuples,
     importTuples, loadApiKeys, createApiKey, revokeApiKey, updateApiKeyRateLimit, loadFdw, runMigrationSafetyCheck, loadMigrationPreview,
-    loadProviderConfigs, saveProviderConfig, loadBackupSchedule, saveBackupSchedule, loadWalConfig,
+    loadBackupSchedule, saveBackupSchedule, loadWalConfig,
     requestPitr, loadProjects, provisionedProject, provisioningError, projectsLoaded, loadLocks, loadRealtimeStatus, loadRealtimeSubscriptions,
     loadRealtimeEvents, loadRealtimeTables, subscribeRealtime, unsubscribeRealtime, clearRealtimeLog,
     connectRealtimeWs, disconnectRealtimeWs, loadBranches, createBranch, deleteBranch, loadBackups,
@@ -4840,6 +4858,7 @@ function App() {
     ftsQuery, setFtsQuery, ftsTable, setFtsTable, ftsColumn, setFtsColumn, ftsConfig, setFtsConfig,
     ftsResults, setFtsResults, isFtsSearching, setIsFtsSearching, showFtsSetupModal, setShowFtsSetupModal,
     ftsSetupTable, setFtsSetupTable, ftsSetupColumns, setFtsSetupColumns, ftsSetupConfig, setFtsSetupConfig,
+    queuesView, setQueuesView, selectedQueue, setSelectedQueue,
     webhooksView, setWebhooksView, webhooksList, setWebhooksList, isWebhooksLoading, setIsWebhooksLoading, webhooksLoaded, setWebhooksLoaded,
     selectedWebhook, setSelectedWebhook, webhookLogs, setWebhookLogs, isWebhookLogsLoading, setIsWebhookLogsLoading,
     newWebhookName, setNewWebhookName, newWebhookTable, setNewWebhookTable, newWebhookUrl, setNewWebhookUrl,
@@ -4896,6 +4915,9 @@ function App() {
     return <ConsentScreen challenge={consentChallenge} apiBaseUrl={apiBaseUrl} />;
   }
 
+  // Links in verification emails, and recovery links an administrator passed on
+  if (emailLink) return <EmailLinkScreen apiBaseUrl={apiBaseUrl} {...emailLink} />;
+
   // Auth gate: loading
   if (!authChecked) {
     return (
@@ -4928,6 +4950,7 @@ function App() {
 
           {/* Card */}
           <div className="rounded-2xl border border-slate-800 bg-slate-950 p-6">
+            {connectQuery && <p className="mb-3 text-sm text-slate-300">Sign in to choose what the app that sent you here may do.</p>}
             <h2 className="text-sm font-semibold text-slate-200 mb-4">
               {authScreenView === "recovery" ? "Reset your password" : authScreenView === "login" ? "Sign in to your account" : "Create your account"}
             </h2>
@@ -5287,7 +5310,7 @@ function App() {
               </>
             )}
 
-            {authScreenView !== "recovery" && (
+            {authScreenView !== "recovery" && (signupEnabled || inviteToken || authScreenView === "register") && (
               <div className="mt-4 text-center">
                 <button
                   onClick={() => { setAuthScreenView(authScreenView === "login" ? "register" : "login"); setAuthGateError(""); setAuthCodeSent(false); setAuthLoginMethod("password"); }}
@@ -5311,6 +5334,9 @@ function App() {
       </div>
     );
   }
+
+  // An AI agent asks for access. Shown without the console around it.
+  if (connectQuery) return <ConnectScreen apiBaseUrl={apiBaseUrl} onSignOut={handleLogout} />;
 
   const _paneBJsx = renderPaneB();
 
@@ -5384,6 +5410,7 @@ function App() {
               </svg>
             </span>
             <h1 className="text-xl font-semibold tracking-tight">Truss</h1>
+            {appLabel && <span title="App name and environment, set under Settings" className="max-w-[220px] truncate rounded-full border border-slate-700 px-2 py-0.5 text-[10px] text-slate-300">{appLabel}</span>}
 
             {/* Org Switcher — hidden when dev tenant switching is active */}
             {(import.meta.env.VITE_DEV_MODE !== "true" || devTenants.length === 0) && <div className="relative ml-3 pl-3 border-l border-slate-700">
@@ -5574,7 +5601,7 @@ function App() {
                   <button onClick={() => window.open(makeUrl(5173, "/v1/docs"), "_blank")} className={btnCls} title="OpenAPI / Swagger Docs">
                     Swagger <ArrowSquareOut size={11} weight="regular" />
                   </button>
-                  <button onClick={() => window.open(makeUrl(5175, "/"), "_blank")} className={btnCls} title="Public Docs (Starlight)">
+                  <button onClick={() => window.open(makeUrl(5175, "/"), "_blank")} className={btnCls} title="Public Docs">
                     Docs <ArrowSquareOut size={11} weight="regular" />
                   </button>
                   <button onClick={() => window.open(makeUrl(5174, "/"), "_blank")} className={btnCls} title="Admin Dashboard">
@@ -5684,6 +5711,7 @@ function App() {
               { id: "edge" as PrimaryNav, icon: <Lightning size={18} weight="regular" />, label: "API", moduleKey: "edge" },
               { id: "authz" as PrimaryNav, icon: <ShieldCheck size={18} weight="regular" />, label: "Permissions", moduleKey: "authz" },
               { id: "realtime" as PrimaryNav, icon: <Broadcast size={18} weight="regular" />, label: "Realtime", moduleKey: "realtime" },
+              { id: "queues" as PrimaryNav, icon: <Queue size={18} weight="regular" />, label: "Queues", moduleKey: "queues" },
               { id: "webhooks" as PrimaryNav, icon: <Waveform size={18} weight="regular" />, label: "Webhooks", moduleKey: "webhooks" },
               { id: "search" as PrimaryNav, icon: <MagnifyingGlass size={18} weight="regular" />, label: "Search", moduleKey: "search" },
               { id: "oauth2" as PrimaryNav, icon: <LockKey size={18} weight="regular" />, label: "OAuth2", moduleKey: "oauth2" },
@@ -5698,6 +5726,7 @@ function App() {
                   if (item.id === "authz") setAuthzView("overview");
                   if (item.id === "edge") setEdgeView("developer");
                   if (item.id === "search") setSearchView("overview");
+                  if (item.id === "queues") { setSelectedQueue(""); setQueuesView("list"); }
                   if (item.id === "webhooks") setWebhooksView("list");
                   if (item.id === "oauth2") setOAuth2View("overview");
                   if (item.id === "gateway") setGatewayView("overview");
@@ -6129,6 +6158,7 @@ function App() {
           { id: "nav-realtime", label: "Realtime", group: "Navigation", icon: <Broadcast size={16} weight="regular" />, action: () => { setPrimaryNav("realtime"); } },
           { id: "nav-edge", label: "Edge", group: "Navigation", icon: <Lightning size={16} weight="regular" />, action: () => { setPrimaryNav("edge"); setEdgeView("developer"); } },
           { id: "nav-search", label: "Search", group: "Navigation", icon: <MagnifyingGlass size={16} weight="regular" />, action: () => { setPrimaryNav("search"); setSearchView("overview"); } },
+          { id: "nav-queues", label: "Queues", group: "Navigation", icon: <Queue size={16} weight="regular" />, action: () => { setPrimaryNav("queues"); setSelectedQueue(""); setQueuesView("list"); } },
           { id: "nav-webhooks", label: "Webhooks", group: "Navigation", icon: <Waveform size={16} weight="regular" />, action: () => { setPrimaryNav("webhooks"); setWebhooksView("list"); } },
           { id: "nav-oauth2", label: "OAuth2", group: "Navigation", icon: <LockKey size={16} weight="regular" />, action: () => { setPrimaryNav("oauth2"); setOAuth2View("overview"); } },
           { id: "nav-gateway", label: "API Gateway", group: "Navigation", icon: <Plug size={16} weight="regular" />, action: () => { setPrimaryNav("gateway"); setGatewayView("overview"); } },

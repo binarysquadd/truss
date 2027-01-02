@@ -19,7 +19,10 @@ export function useAuth(apiBaseUrl: string) {
   const [authRequired, setAuthRequired] = useState(true);
   const [session, setSession] = useState<TenantSession | null>(null);
   const [permissions, setPermissions] = useState<UserPermissions | null>(null);
-  const [authScreenView, setAuthScreenView] = useState<AuthScreenView>("login");
+  // Links in invitations look like /register?invite=<token>
+  const [inviteToken, setInviteToken] = useState(() => new URLSearchParams(window.location.search).get("invite"));
+  const [signupEnabled, setSignupEnabled] = useState(true);
+  const [authScreenView, setAuthScreenView] = useState<AuthScreenView>(inviteToken ? "register" : "login");
   // import.meta.env.DEV is statically false in `vite build`, so these dev-only
   // prefills are dead-code-eliminated from production bundles.
   const [authGateEmail, setAuthGateEmail] = useState(import.meta.env.DEV ? "admin@truss.dev" : "");
@@ -58,19 +61,27 @@ export function useAuth(apiBaseUrl: string) {
 
   // ─── Callbacks ─────────────────────────────────────────────────────────────
 
-  const refreshSession = useCallback(() => {
-    return apiFetch(`${apiBaseUrl}/api/auth/session`)
-      .then(r => r.ok ? r.json() : r.json().catch(() => null))
-      .then(data => {
+  // Several requests can fail together, so they share one check.
+  const sessionCheck = useRef<Promise<void> | null>(null);
+
+  const refreshSession = useCallback((): Promise<void> => {
+    const check = async (): Promise<void> => {
+      try {
+        const resp = await apiFetch(`${apiBaseUrl}/api/auth/session`);
+        // Being rate limited, or a server that is restarting, says nothing about the session: ask again.
+        if (resp.status === 429 || resp.status >= 500) {
+          const seconds = Number(resp.headers.get("retry-after")) || 3;
+          await new Promise((done) => setTimeout(done, Math.min(seconds, 60) * 1000));
+          return check();
+        }
+        if (resp.status === 401) setSession(null);
+        const data = await resp.json().catch(() => null);
         if (data?.authRequired !== undefined) setAuthRequired(data.authRequired);
+        if (data?.signupEnabled !== undefined) setSignupEnabled(data.signupEnabled);
         if (data?.tenant) {
           // If the API returns a demo tenant but user didn't navigate to /demo/,
           // treat as unauthenticated — show the login screen, not the demo dashboard.
-          if (data.tenant.isDemo && !isDemoMode()) {
-            // Don't set session — user will see auth gate
-            setAuthChecked(true);
-            return;
-          }
+          if (data.tenant.isDemo && !isDemoMode()) return;
           // Real (non-demo) tenant returned — clear demo mode flag so apiFetch
           // stops sending X-Demo header. Without this, navigating away from /demo/
           // still sends X-Demo:true on every request → API returns demo data.
@@ -80,9 +91,13 @@ export function useAuth(apiBaseUrl: string) {
           setSession(data.tenant);
           if (data.tenant.isDemo) setShowDemoWelcome(true);
         }
-        setAuthChecked(true);
-      })
-      .catch(() => setAuthChecked(true));
+      } catch { /* offline: keep what we have */ }
+    };
+    sessionCheck.current ??= check().finally(() => {
+      sessionCheck.current = null;
+      setAuthChecked(true);
+    });
+    return sessionCheck.current;
   }, [apiBaseUrl]);
 
   const handleLogin = useCallback(async () => {
@@ -91,7 +106,7 @@ export function useAuth(apiBaseUrl: string) {
     try {
       const flowRes = await apiFetch(`${apiBaseUrl}/api/auth/login`);
       const flow = await flowRes.json();
-      if (!flow.id) throw new Error("Failed to initialize login");
+      if (!flow.id) throw new Error(typeof flow.error === "string" ? flow.error : "Failed to initialize login");
 
       const submitRes = await apiFetch(`${apiBaseUrl}/api/auth/login`, {
         method: "POST",
@@ -151,7 +166,7 @@ export function useAuth(apiBaseUrl: string) {
         // Step 1: Init flow + send code
         const flowRes = await apiFetch(`${apiBaseUrl}/api/auth/login`);
         const flow = await flowRes.json();
-        if (!flow.id) throw new Error("Failed to initialize login");
+        if (!flow.id) throw new Error(typeof flow.error === "string" ? flow.error : "Failed to initialize login");
 
         const submitRes = await apiFetch(`${apiBaseUrl}/api/auth/login`, {
           method: "POST",
@@ -321,9 +336,10 @@ export function useAuth(apiBaseUrl: string) {
     setAuthGateError("");
     setAuthGateLoading(true);
     try {
-      const flowRes = await apiFetch(`${apiBaseUrl}/api/auth/register`);
-      const flow = await flowRes.json();
-      if (!flow.id) throw new Error("Failed to initialize registration");
+      // With sign-up off there is no flow to start: the invitation is enough.
+      const flowRes = signupEnabled ? await apiFetch(`${apiBaseUrl}/api/auth/register`) : null;
+      const flow = flowRes ? await flowRes.json() : { id: "invite" };
+      if (!flow.id) throw new Error(typeof flow.error === "string" ? flow.error : "Failed to initialize registration");
 
       const submitRes = await apiFetch(`${apiBaseUrl}/api/auth/register`, {
         method: "POST",
@@ -333,6 +349,7 @@ export function useAuth(apiBaseUrl: string) {
           method: "password",
           traits: { email: authGateEmail },
           password: authGatePassword,
+          ...(inviteToken ? { invite: inviteToken } : {}),
         }),
       });
       const data = await submitRes.json();
@@ -371,22 +388,32 @@ export function useAuth(apiBaseUrl: string) {
     } finally {
       setAuthGateLoading(false);
     }
-  }, [authGateEmail, authGatePassword, apiBaseUrl]);
+  }, [authGateEmail, authGatePassword, apiBaseUrl, inviteToken, signupEnabled]);
+
+  // An invitation link also works for someone who already has an account.
+  useEffect(() => {
+    if (!inviteToken || !session || session.isDemo) return;
+    setInviteToken(null);
+    const invite = `${apiBaseUrl}/api/invites/${encodeURIComponent(inviteToken)}`;
+    (async () => {
+      const details = await (await apiFetch(invite)).json();
+      if (!details.org_name) return window.alert(details.error || "This invitation could not be opened.");
+      if (!window.confirm(`Join ${details.org_name}?`)) return;
+      const res = await apiFetch(`${invite}/accept`, { method: "POST" });
+      if (!res.ok) return window.alert((await res.json()).error || "The invitation could not be accepted.");
+      window.location.assign("/");
+    })().catch(() => window.alert("The invitation could not be opened."));
+  }, [inviteToken, session, apiBaseUrl]);
 
   const handleLogout = useCallback(async () => {
     try {
       await apiFetch(`${apiBaseUrl}/api/auth/logout`, { method: "POST" });
     } catch { /* ignore */ }
-    setSession(null);
-    setPermissions(null);
     setDemoMode(false);
     deleteCookie("truss_csrf");
-    setAuthScreenView("login");
-    setAuthGateError("");
-    setAuthCodeSent(false);
-    // Clean URL — navigate to /login so user sees a fresh auth screen
+    // A full page load, so nothing of this account stays in memory for the next person.
     const base = window.location.pathname.match(/^(\/(?:proxy\/\d+\/)?absproxy\/\d+)/)?.[1] || "";
-    window.history.replaceState(null, "", `${base}/login`);
+    window.location.replace(`${base}/login`);
   }, [apiBaseUrl]);
 
   const handleDevTenantSwitch = useCallback(async (tenantId: string) => {
@@ -446,6 +473,17 @@ export function useAuth(apiBaseUrl: string) {
   // Session refresh on mount
   useEffect(() => { refreshSession(); }, []);
 
+  // Whoever signed up and is signed out later gets the sign-in form, not the sign-up form.
+  useEffect(() => { if (session) setAuthScreenView("login"); }, [session]);
+
+  // Somebody else signing in after an expired session starts with a fresh page.
+  const lastAccount = useRef<string | null>(null);
+  useEffect(() => {
+    if (!session) return;
+    if (lastAccount.current && lastAccount.current !== session.id) window.location.reload();
+    lastAccount.current = session.id;
+  }, [session]);
+
   // Permissions fetch after session
   useEffect(() => {
     if (session) {
@@ -496,6 +534,7 @@ export function useAuth(apiBaseUrl: string) {
   }, [apiBaseUrl, devTenantsLoaded]);
 
   return {
+    signupEnabled, inviteToken,
     // Auth gate state
     authChecked, setAuthChecked,
     authRequired, setAuthRequired,
