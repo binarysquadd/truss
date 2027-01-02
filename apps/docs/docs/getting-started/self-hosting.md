@@ -190,11 +190,6 @@ See [Configuration](configuration.md) for the full list of environment variables
 
 ## Hardening (read before exposing to the internet)
 
-!!! warning "On Docker Compose"
-
-    The Compose file does not pass `KRATOS_OIDC_PROVIDERS` to the API. Setting it in `.env.selfhosted`
-    alone has no effect. Add it under `truss-api` → `environment` in the Compose file.
-
 - **`TRUSS_ALLOW_SIGNUP`**: `false` (`allowSignup: false` in Helm) stops strangers from creating
     accounts. New installs made with the steps above have it off. Older installs keep sign-up on
     until you change it. See [Sign-up](configuration.md#sign-up).

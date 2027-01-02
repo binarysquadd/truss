@@ -350,6 +350,9 @@ body {
   background-color: #10b981 !important;
 }
 
+:root[data-theme="light"] .bg-slate-700.text-slate-100 {
+  background: #cbd5e1;
+}
 :root[data-theme="light"] .bg-slate-600 {
   background-color: #cbd5e1 !important;
 }

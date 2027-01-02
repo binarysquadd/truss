@@ -591,11 +591,9 @@ router.get("/api/storage/buckets/:name/policy", async (req, res) => {
     }
     return res.json({ bucket: name, policy });
   } catch (error) {
-    const message = parseStorageError(error, "Failed to load bucket policy.");
-    if (message.toLowerCase().includes("nosuchbucketpolicy")) {
-      return res.json({ bucket: name, policy: null });
-    }
-    return res.status(400).json({ error: message });
+    // S3 puts this in the error's name, not in its message.
+    if (error?.name === "NoSuchBucketPolicy" || error?.Code === "NoSuchBucketPolicy") return res.json({ bucket: name, policy: null });
+    return res.status(400).json({ error: parseStorageError(error, "Failed to load bucket policy.") });
   }
 });
 

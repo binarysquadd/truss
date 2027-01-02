@@ -65,7 +65,7 @@ run lan --url http://192.168.1.10:3000; is lan TRUSS_BIND 0.0.0.0; is lan TRUSS_
 run proxy --url https://truss.example.com/; is proxy TRUSS_BIND 127.0.0.1; is proxy TRUST_PROXY_HOPS 2; is proxy TRUSS_DOMAIN truss.example.com; is proxy COMPOSE_PROFILES mcp
 
 truss local set SMTP_HOST=smtp.example.com 'SMTP_PASS=a $b "c" #d\e' >/dev/null; config local
-[ "$(truss local compose config --format json | node -pe 'JSON.parse(require("fs").readFileSync(0)).services.kratos.environment.SMTP_PASS')" = 'a $$b "c" #d\e' ] && ok "a password with special characters arrives unchanged" || bad "a password with special characters was changed"
+[ "$(truss local compose config --format json | node -pe 'JSON.parse(require("fs").readFileSync(0)).services["truss-api"].environment.SMTP_PASS')" = 'a $$b "c" #d\e' ] && ok "a password with special characters arrives unchanged" || bad "a password with special characters was changed"
 truss local set ENCRYPTION_KEY=x >/dev/null 2>&1 && bad "the encryption key can be changed" || ok "the encryption key cannot be changed"
 truss local set 'lower=x' >/dev/null 2>&1 && bad "a bad name is accepted" || ok "a bad name is refused"
 truss local set SMTP_PASS= >/dev/null; is local SMTP_PASS ""

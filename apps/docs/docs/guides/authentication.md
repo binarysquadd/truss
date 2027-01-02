@@ -5,7 +5,7 @@ description: "Sign-in with Truss and Ory Kratos: email and password, recovery, p
 
 Truss provides a self-service authentication system powered by Ory Kratos. It covers login, registration, account recovery, the settings flow, and multi-factor authentication (TOTP, WebAuthn security keys, recovery codes), plus passwordless sign-in with passkeys. Everything is available via API and client SDKs.
 
-Admin identity management (listing, creating, banning, or impersonating users) is **not** part of the open-source core. You can read identities through the service-role `GET /v1/auth/identities` endpoint or manage them directly via the [Ory Kratos Admin API](https://www.ory.sh/docs/kratos/reference/api). Full admin identity management is not available in Truss today.
+Administrators manage everyone's accounts in the console under **Authentication**: see [Identity Management](#identity-management).
 
 ## Setup
 
@@ -23,9 +23,6 @@ With `TRUSS_AUTH_REQUIRED=true`, the dashboard requires login. Set to `false` fo
 Optional configuration:
 
 ```ini
-# Social/OIDC providers (comma-separated)
-KRATOS_OIDC_PROVIDERS=google,github,apple,microsoft
-
 # Identity schema ID (defaults to "default")
 KRATOS_IDENTITY_SCHEMA_ID=default
 ```
@@ -51,7 +48,7 @@ settings. SAML is not available: it needs an Ory Enterprise License.
 
 The standard credential-based login flow. Truss uses Kratos API flows (not browser flows) to avoid CSRF issues when the frontend and backend are on different origins.
 
-**Dashboard:** Authentication > Overview (login form)
+**Dashboard:** the sign-in page
 
 **Flow:**
 
@@ -79,7 +76,7 @@ curl -X POST http://localhost:3000/api/auth/login \
 
 Time-based one-time password MFA using apps like Google Authenticator or Authy. Users can set up, verify, and remove TOTP from the settings page.
 
-**Dashboard:** Authentication > Settings (MFA section)
+**Dashboard:** Authentication > Security
 
 **API Endpoints:**
 
@@ -96,7 +93,7 @@ Working samples for each step are in the [MFA guide](mfa.md).
 
 Hardware security key support (YubiKey, etc.) via the FIDO2/WebAuthn protocol. Setup, verification, and removal are handled through the settings flow.
 
-**Dashboard:** Authentication > Settings (MFA section)
+**Dashboard:** Authentication > Security
 
 **API Endpoints:**
 
@@ -112,7 +109,7 @@ Working samples for each step are in the [MFA guide](mfa.md).
 
 Backup codes for account recovery when MFA devices are unavailable. Generate a set of one-time codes, confirm them, or revoke them.
 
-**Dashboard:** Authentication > Settings (MFA section)
+**Dashboard:** Authentication > Security
 
 **API Endpoints:**
 
@@ -140,8 +137,6 @@ curl -X DELETE http://localhost:3000/api/auth/mfa/recovery-codes \
 ### Passkeys
 
 Passwordless FIDO2/WebAuthn assertion flow. Users can sign in with biometrics or a security key without entering a password.
-
-**Dashboard:** Authentication > Login (passkey option)
 
 **API Endpoints:**
 
@@ -194,17 +189,25 @@ configuration yourself.
 
 **Configuration:**
 
-```ini
-# Enable providers (comma-separated)
-KRATOS_OIDC_PROVIDERS=google,github,apple,microsoft
+Providers are set in the Ory Kratos configuration. **Authentication > Providers** shows which ones Kratos offers now, the callback address to register with each provider, and the settings to copy:
 
-# Each provider needs its own credentials in the Kratos config:
-# - client_id
-# - client_secret
-# - issuer_url (for generic OIDC)
-# - scope
-# - mapper_url (Jsonnet identity mapping)
+```yaml
+# kratos.yml
+selfservice:
+  methods:
+    oidc:
+      enabled: true
+      config:
+        providers:
+          - id: github
+            provider: github
+            client_id: YOUR_CLIENT_ID
+            client_secret: YOUR_CLIENT_SECRET
+            mapper_url: base64://YOUR_JSONNET_MAPPER
+            scope: [user:email]
 ```
+
+The provider sends people back to Kratos, so its public address (`serve.public.base_url`) must be reachable from browsers. The bundled Compose file keeps Kratos inside the Docker network, so publish it yourself first. The sign-in page of the Truss console does not show social logins; they are for your own apps.
 
 Once configured in Kratos, OIDC providers surface as login options in the standard Kratos login flow returned by `GET /api/auth/login`.
 
@@ -212,12 +215,34 @@ Once configured in Kratos, OIDC providers surface as login options in the standa
 
 ## Identity Management
 
-Admin identity operations (listing, creating, updating, banning, or impersonating users) are **not** part of the open-source core. You have two options:
+Accounts are shared by the whole server, so these screens and routes are for **server administrators** only: the first-boot admin, the identities in `TRUSS_ADMIN_IDENTITY_IDS`, and anyone an administrator promotes. Owning an organization is not enough, and API keys and AI agents can never use them. Every change is written to the audit log.
 
-- **Read-only via Truss:** the service-role `GET /v1/auth/identities` endpoint lists identities and `GET /v1/auth/identities/:id` returns a single identity (see [Client API](#client-api) below).
-- **Full management via Kratos:** create, update, delete, and manage identities directly through the [Ory Kratos Admin API](https://www.ory.sh/docs/kratos/reference/api) using `KRATOS_ADMIN_URL`.
+| Screen | What you can do |
+|--------|-----------------|
+| **Authentication > Overview** | Sign-ins and failures, number of accounts, what Kratos allows |
+| **Authentication > Users** | List, search, create, import and export (CSV); ban, deactivate, delete; edit metadata; reset a password; end sessions; send verification and recovery emails; make a recovery link; make someone an administrator |
+| **Authentication > Providers** | See social logins and how to add one |
+| **Authentication > Sessions** | See, extend and end sessions; login history |
+| **Authentication > Developer** | Webhooks for sign-in events, email templates, identity schemas |
 
-Full admin identity management (a user-management GUI, bulk import/export, impersonation, bans, session administration, and login-history analytics) is not available in Truss today.
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET`, `POST` | `/api/auth/identities` | List (with `search`, `page_size`, `page_token`) or create |
+| `GET`, `DELETE` | `/api/auth/identities/:id` | One account with its sessions, or delete it |
+| `PATCH` | `/api/auth/identities/:id/state` | `active` or `inactive` |
+| `POST` | `/api/auth/identities/:id/ban`, `/unban` | Block or allow sign-in |
+| `PUT` | `/api/auth/identities/:id/metadata` | Public and admin metadata |
+| `PUT` | `/api/auth/identities/:id/administrator` | Give or take administrator rights |
+| `POST` | `/api/auth/identities/:id/reset-password` | Set a new password and end the sessions |
+| `POST` | `/api/auth/identities/:id/create-recovery-link` | A link and code to pass on yourself |
+| `POST` | `/api/auth/identities/:id/send-recovery`, `/send-verification` | Email a code |
+| `POST` | `/api/auth/identities/batch-action` | `activate`, `deactivate` or `delete` for up to 100 accounts |
+| `POST`, `GET` | `/api/auth/users/import`, `/api/auth/users/export` | Import a list, or export CSV or JSON without passwords |
+| `GET` | `/api/auth/sessions`, `/api/auth/login-history`, `/api/auth/stats` | Sessions, sign-ins and totals |
+
+The last administrator cannot be removed, banned or demoted, and administrators cannot do that to themselves. Someone who owns an organization that others use must hand it over before their account can be deleted. Truss has no "sign in as this user", because Kratos offers no safe way to do it.
+
+Your own backend can read identities with a service-role API key through `GET /v1/auth/identities` (see [Client API](#client-api) below).
 
 ---
 
@@ -307,7 +332,11 @@ curl -X POST http://localhost:3000/api/auth/recovery \
   -d '{"flowId": "<flow-id>", "email": "user@example.com", "method": "code"}'
 ```
 
-Email delivery (recovery, verification, welcome) and the email templates are configured in Kratos via its courier settings and Jsonnet/HTML templates. See the [Ory Kratos email docs](https://www.ory.sh/docs/kratos/concepts/email-sms) for template customization.
+An administrator can also make a link and code under **Authentication > Users > Recovery Link**, for a server without email.
+
+### Email
+
+Set a mail server with the [`SMTP_*` variables](/getting-started/configuration/#email) or under **Settings > General**. The bundled Compose file and Helm chart let Kratos send its emails through Truss, so verification and recovery emails use the wording you set under **Authentication > Developer > Email Templates**. If you run Kratos yourself, it keeps sending its own emails until you point its courier at Truss.
 
 ---
 
@@ -336,7 +365,7 @@ selfservice:
 
 ### Prebuilt UI Components
 
-Copy-paste authentication components for common frameworks. Available in the dashboard under Authentication > SDK tab.
+Copy-paste authentication components for common frameworks. Available in the dashboard under Authentication > Developer.
 
 === "React"
 
@@ -450,7 +479,7 @@ Copy-paste authentication components for common frameworks. Available in the das
 
 Complete SDK examples for all 6 core auth flows (sign up, sign in, get session, update settings, recovery, logout) in 4 languages.
 
-**Dashboard:** Authentication > SDK tab
+**Dashboard:** Authentication > Developer
 
 === "JavaScript / TypeScript"
 
@@ -631,7 +660,7 @@ The client API provides identity management for external tools and scripts, auth
 
 Users can update their own profile, password, and MFA settings through the settings flow.
 
-**Dashboard:** User menu > Settings
+**Dashboard:** Settings > Account
 
 **API Endpoints:**
 

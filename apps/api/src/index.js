@@ -41,7 +41,9 @@ import { startBackupScheduler } from "./lib/backups.js";
 import { router as sqlRoutes } from "./routes/sql.js";
 import { router as agentRoutes, mcpProxy, oauthRouter } from "./routes/agents.js";
 import { router as clientApiRoutes } from "./routes/client-api.js";
-import { router as authRoutes } from "./routes/auth.js";
+import { courier, router as authRoutes } from "./routes/auth.js";
+import { router as authAdminRoutes } from "./routes/auth-admin.js";
+import { router as settingsRoutes } from "./routes/settings.js";
 import { router as authWebhookRoutes } from "./routes/auth-webhooks.js";
 import { router as storageRoutes } from "./routes/storage.js";
 import { router as branchesRoutes } from "./routes/branches.js";
@@ -275,6 +277,7 @@ app.use((req, res, next) => {
 });
 
 // ─── Browser sign-in for AI agents (no cookies, so before the session check) ───
+app.post("/internal/courier", courier);
 app.use(oauthRouter(limits));
 
 // ─── Cloud pre-session middleware (e.g. demo-tenant resolver in truss-cloud) ───
@@ -533,6 +536,10 @@ app.post("/api/webhooks/:id/replay/:logId", limits.expensive);
 app.post("/api/auth/register", limits.credentials);
 app.post("/api/auth/recovery", limits.credentials);
 app.post("/api/auth/login/magic-link", limits.credentials);
+app.post("/api/auth/recovery/complete", limits.credentials);
+app.post("/api/auth/verification", limits.credentials);
+app.post("/api/settings/test-email", limits.expensive);
+app.post("/api/settings/export", limits.expensive);
 
 // ─── Mount routes ───
 app.use(sqlRoutes);
@@ -540,6 +547,8 @@ app.use(clientApiRoutes);
 app.use(agentRoutes);
 app.use(authRoutes);
 app.use(authWebhookRoutes);
+app.use(authAdminRoutes);
+app.use(settingsRoutes);
 app.use(storageRoutes);
 app.use(branchesRoutes);
 app.use(featuresRoutes);

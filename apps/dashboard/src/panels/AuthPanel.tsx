@@ -34,7 +34,7 @@ import {
   XCircle,
 } from "@phosphor-icons/react";
 import {
-  parseUserAgent, base64urlToBuffer, bufferToBase64url, apiFetch, downloadFile, hasView, IS_PLATFORM,
+  parseUserAgent, base64urlToBuffer, bufferToBase64url, apiFetch, downloadFile, parseApiResponse,
 } from "../types";
 import { DeveloperSDK } from "./DeveloperSDK";
 
@@ -59,160 +59,131 @@ const PROVIDER_ICONS: Record<string, React.JSX.Element> = {
 // Fallback icon for providers without a brand SVG
 const defaultProviderIcon = <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>;
 
+/** Shown where only administrators of the whole server may look. */
+export function AdminOnly({ what }: { what: string }) {
+  return (
+    <div className="mt-4 rounded border border-slate-800 bg-slate-900/40 p-6 text-center">
+      <LockKey size={20} weight="regular" className="mx-auto mb-2 text-slate-500" />
+      <p className="text-xs text-slate-200">Only administrators of this server can see {what}.</p>
+      <p className="mt-1 text-[11px] text-slate-400">Accounts are shared by everyone on this server. Ask an administrator if you need something changed.</p>
+    </div>
+  );
+}
+
+/** The page behind a link in a verification email or a recovery link; works signed in or out. */
+export function EmailLinkScreen({ apiBaseUrl, kind, flow, code: given }: { apiBaseUrl: string; kind: "recovery" | "verification"; flow: string; code: string }) {
+  const [code, setCode] = React.useState(given);
+  const [password, setPassword] = React.useState("");
+  const [state, setState] = React.useState<{ busy?: boolean; error?: string; done?: boolean }>({});
+  const recovery = kind === "recovery";
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setState({ busy: true });
+    try {
+      const r = await apiFetch(`${apiBaseUrl}/api/auth/${recovery ? "recovery/complete" : "verification"}`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ flow, code: code.trim(), ...(recovery ? { password } : {}) }),
+      });
+      const d = await parseApiResponse(r);
+      if (!r.ok) throw new Error(d.error || "This link is no longer valid.");
+      setState({ done: true });
+    } catch (err) { setState({ error: err instanceof Error ? err.message : "The request failed." }); }
+  };
+  const input = "mt-1 w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-200 focus:border-accent-500 focus:outline-none";
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-slate-950 p-4">
+      <div className="w-full max-w-sm rounded-2xl border border-slate-800 bg-slate-950 p-6">
+        <h1 className="mb-4 text-sm font-semibold text-slate-200">{recovery ? "Set a new password" : "Verify your email address"}</h1>
+        {state.done ? (
+          <>
+            <p role="status" className="text-xs text-emerald-300">{recovery ? "Your password is changed. You can sign in with it now." : "Your email address is verified."}</p>
+            <a href={window.location.pathname.replace(/(recovery|verification)\/?$/, "")} className="mt-4 block w-full rounded-xl bg-accent-500 py-2.5 text-center text-xs font-bold text-white hover:bg-accent-400">Continue</a>
+          </>
+        ) : (
+          <form onSubmit={submit} className="space-y-3">
+            {state.error && <p role="alert" className="text-xs text-red-300">{state.error}</p>}
+            <label className="block text-[11px] text-slate-400">Code<input value={code} onChange={e => setCode(e.target.value)} required autoComplete="one-time-code" className={input} /></label>
+            {recovery && <label className="block text-[11px] text-slate-400">New password<input type="password" value={password} onChange={e => setPassword(e.target.value)} required minLength={8} autoComplete="new-password" className={input} /></label>}
+            <button type="submit" disabled={state.busy} className="w-full rounded-xl bg-accent-500 py-2.5 text-xs font-bold text-white hover:bg-accent-400 disabled:opacity-50">{state.busy ? "Please wait" : recovery ? "Set new password" : "Verify"}</button>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------------------
-// Providers Panel — Social login provider management
+// Providers Panel: which social logins Ory Kratos offers, and how to add one
 // ---------------------------------------------------------------------------
-function ProvidersPanel({ authProviders, authProvidersError, authKratosHealthy, providerConfigs, loadAuthProviders, saveProviderConfig, copyText, setStorageObjectsInfo, setStorageObjectsError }: {
-  authProviders: any[]; authProvidersError: string; authKratosHealthy: boolean | null;
-  providerConfigs: Record<string, any>; loadAuthProviders: () => void;
-  saveProviderConfig: (id: string, clientId: string, clientSecret: string, reload: boolean) => void;
-  copyText: (text: string, setInfo: any, setErr: any, msg: string) => void;
-  setStorageObjectsInfo: any; setStorageObjectsError: any;
+function ProvidersPanel({ authProviders, authProvidersError, authKratosHealthy, loadAuthProviders }: {
+  authProviders: any[]; authProvidersError: string; authKratosHealthy: boolean | null; loadAuthProviders: () => void;
 }) {
-  const [expandedProvider, setExpandedProvider] = React.useState<string | null>(null);
-  const configured = authProviders.filter(p => p.configured);
-  const unconfigured = authProviders.filter(p => !p.configured);
+  const [expanded, setExpanded] = React.useState<string | null>(null);
+  const [copied, setCopied] = React.useState("");
+  const copy = (text: string) => navigator.clipboard.writeText(text).then(() => setCopied(text), () => setCopied(""));
+  const settings = (id: string) => `selfservice:
+  methods:
+    oidc:
+      enabled: true
+      config:
+        providers:
+          - id: ${id}
+            provider: ${id}
+            client_id: YOUR_CLIENT_ID
+            client_secret: YOUR_CLIENT_SECRET
+            mapper_url: base64://YOUR_MAPPER
+            scope: [email]`;
+  const on = authProviders.filter(p => p.configured);
+
+  const row = (provider: any) => {
+    const isExpanded = expanded === provider.id;
+    return (
+      <div key={provider.id} className={`rounded-lg border ${provider.configured ? "border-emerald-500/20 bg-emerald-500/5" : "border-slate-800 bg-slate-900/40"}`}>
+        <button onClick={() => setExpanded(isExpanded ? null : provider.id)} aria-expanded={isExpanded} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left hover:bg-slate-800/30">
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-800/60">{PROVIDER_ICONS[provider.id] || defaultProviderIcon}</span>
+          <span className="flex-1 text-xs text-slate-200">{provider.displayName}</span>
+          <span className={`text-[10px] ${provider.configured ? "text-emerald-300" : "text-slate-400"}`}>{provider.configured ? "Active" : "Not set up"}</span>
+          <svg className={`h-3.5 w-3.5 text-slate-500 transition-transform ${isExpanded ? "rotate-180" : ""}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2"><path d="M19 9l-7 7-7-7"/></svg>
+        </button>
+        {isExpanded && (
+          <div className="space-y-2 border-t border-slate-800 px-3 pb-3 pt-2 text-[11px] text-slate-400">
+            {!provider.configured && (
+              <ol className="ml-4 list-decimal space-y-0.5">
+                <li>Create an OAuth app at {provider.displayName} with the callback address below.</li>
+                <li>Add these settings to your Ory Kratos configuration and restart it.</li>
+                <li>Make the address of Ory Kratos reachable from browsers, because the provider sends people back to it.</li>
+              </ol>
+            )}
+            {[{ label: "Callback", text: provider.callbackUrl }, ...(provider.configured ? [] : [{ label: "Kratos settings", text: settings(provider.id) }])].map(({ label, text }) => (
+              <div key={label} className="rounded border border-slate-700 bg-slate-950 px-2 py-1.5">
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="text-slate-400">{label}</span>
+                  <button onClick={() => copy(text)} className="text-slate-400 hover:text-slate-200">{copied === text ? "Copied" : "Copy"}</button>
+                </div>
+                <pre className="mt-1 overflow-auto font-mono text-[10px] text-slate-300">{text}</pre>
+              </div>
+            ))}
+            <a href={provider.docs} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-slate-200"><LinkSimple size={10} /> Ory Kratos guide</a>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="mt-4 space-y-4">
-      {/* Header */}
       <div className="flex items-center justify-between">
         <div>
           <h3 className="text-sm font-semibold text-slate-100">Social Login Providers</h3>
-          <p className="mt-0.5 text-[11px] text-slate-500">
-            {configured.length} of {authProviders.length} providers enabled
+          <p className="mt-0.5 text-[11px] text-slate-400">
+            {authKratosHealthy === false ? "The sign-in service cannot be reached, so its providers are not known." : `${on.length} active in Ory Kratos. Providers are for your own apps; the sign-in page of this console uses email and password.`}
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <button onClick={loadAuthProviders} className="truss-btn rounded border border-slate-700 px-3 py-1 text-xs text-slate-200 hover:bg-slate-800">
-            <ArrowsClockwise size={14} /> Refresh
-          </button>
-        </div>
+        <button onClick={loadAuthProviders} className="truss-btn rounded border border-slate-700 px-3 py-1 text-xs text-slate-200 hover:bg-slate-800">
+          <ArrowsClockwise size={14} /> Refresh
+        </button>
       </div>
-
-      {authProvidersError && <p className="text-xs text-amber-300">{authProvidersError}</p>}
-
-      {/* Configured providers */}
-      {configured.length > 0 && (
-        <div>
-          <h4 className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">Enabled</h4>
-          <div className="space-y-1">
-            {configured.map(provider => {
-              const isExpanded = expandedProvider === provider.id;
-              return (
-                <div key={provider.id} className="rounded-lg border border-emerald-500/20 bg-emerald-500/5">
-                  <button
-                    onClick={() => setExpandedProvider(isExpanded ? null : provider.id)}
-                    className="flex w-full items-center gap-3 px-3 py-2.5 text-left"
-                  >
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-800/60">{PROVIDER_ICONS[provider.id] || defaultProviderIcon}</span>
-                    <span className="flex-1 text-xs font-medium text-slate-200">{provider.displayName}</span>
-                    <span className="flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
-                      <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-400" /> Active
-                    </span>
-                    <svg className={`h-3.5 w-3.5 text-slate-500 transition-transform ${isExpanded ? "rotate-180" : ""}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2"><path d="M19 9l-7 7-7-7"/></svg>
-                  </button>
-                  {isExpanded && (
-                    <div className="border-t border-emerald-500/10 px-3 pb-3 pt-2 space-y-2">
-                      <div className="flex items-center gap-1 rounded border border-slate-700 bg-slate-950 px-2 py-1.5">
-                        <span className="text-[10px] text-slate-500 shrink-0">Callback</span>
-                        <code className="flex-1 truncate text-[10px] font-mono text-slate-400">{provider.callbackUrl}</code>
-                        <button onClick={() => copyText(provider.callbackUrl, setStorageObjectsInfo, setStorageObjectsError, "Copied")} className="shrink-0 text-slate-500 hover:text-slate-300"><ClipboardText size={12} /></button>
-                      </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label className="text-[9px] uppercase tracking-wide text-slate-500">Client ID</label>
-                          <input defaultValue={providerConfigs[provider.id]?.clientId || ""} id={`provider-cid-${provider.id}`} placeholder="Client ID" className="mt-0.5 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200 focus:outline-none focus:ring-1 focus:ring-accent-400" />
-                        </div>
-                        <div>
-                          <label className="text-[9px] uppercase tracking-wide text-slate-500">Client Secret</label>
-                          <input defaultValue={providerConfigs[provider.id]?.clientSecret || ""} id={`provider-csec-${provider.id}`} type="password" placeholder="Secret" className="mt-0.5 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200 focus:outline-none focus:ring-1 focus:ring-accent-400" />
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          onClick={() => { const c = document.getElementById(`provider-cid-${provider.id}`) as HTMLInputElement; const s = document.getElementById(`provider-csec-${provider.id}`) as HTMLInputElement; saveProviderConfig(provider.id, c.value, s.value, true); }}
-                          className="truss-btn rounded border border-accent-500/40 bg-accent-500/10 px-3 py-1 text-[11px] text-accent-200 hover:bg-accent-500/20"
-                        >Update</button>
-                        <a href={provider.docs} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 text-[10px] text-slate-500 hover:text-slate-300"><LinkSimple size={10} /> Docs</a>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* Unconfigured providers */}
-      {unconfigured.length > 0 && (
-        <div>
-          <h4 className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">Available ({unconfigured.length})</h4>
-          <div className="space-y-1">
-            {unconfigured.map(provider => {
-              const isExpanded = expandedProvider === provider.id;
-              return (
-                <div key={provider.id} className="rounded-lg border border-slate-800 bg-slate-900/40">
-                  <button
-                    onClick={() => setExpandedProvider(isExpanded ? null : provider.id)}
-                    className="flex w-full items-center gap-3 px-3 py-2.5 text-left hover:bg-slate-800/30 rounded-lg transition-colors"
-                  >
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-800/60 opacity-50">{PROVIDER_ICONS[provider.id] || defaultProviderIcon}</span>
-                    <span className="flex-1 text-xs text-slate-400">{provider.displayName}</span>
-                    <span className="text-[10px] text-slate-600">Not configured</span>
-                    <svg className={`h-3.5 w-3.5 text-slate-600 transition-transform ${isExpanded ? "rotate-180" : ""}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2"><path d="M19 9l-7 7-7-7"/></svg>
-                  </button>
-                  {isExpanded && (
-                    <div className="border-t border-slate-800 px-3 pb-3 pt-2 space-y-2">
-                      <div className="rounded border border-slate-700/50 bg-slate-800/20 p-2 text-[10px] text-slate-500 space-y-1">
-                        <p className="font-medium text-slate-400">Setup steps:</p>
-                        <ol className="ml-3 list-decimal space-y-0.5">
-                          <li>Create an OAuth app on <span className="text-slate-300">{provider.displayName}</span></li>
-                          <li>Copy the callback URL below as the redirect URI</li>
-                          <li>Add <code className="rounded bg-slate-700 px-1">{provider.id}</code> to <code className="rounded bg-slate-700 px-1">KRATOS_OIDC_PROVIDERS</code> env var</li>
-                          <li>Enter client ID and secret, then save</li>
-                        </ol>
-                      </div>
-                      <div className="flex items-center gap-1 rounded border border-slate-700 bg-slate-950 px-2 py-1.5">
-                        <span className="text-[10px] text-slate-500 shrink-0">Callback</span>
-                        <code className="flex-1 truncate text-[10px] font-mono text-slate-400">{provider.callbackUrl}</code>
-                        <button onClick={() => copyText(provider.callbackUrl, setStorageObjectsInfo, setStorageObjectsError, "Copied")} className="shrink-0 text-slate-500 hover:text-slate-300"><ClipboardText size={12} /></button>
-                      </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label className="text-[9px] uppercase tracking-wide text-slate-500">Client ID</label>
-                          <input defaultValue="" id={`provider-cid-${provider.id}`} placeholder="Client ID" className="mt-0.5 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200 focus:outline-none focus:ring-1 focus:ring-accent-400" />
-                        </div>
-                        <div>
-                          <label className="text-[9px] uppercase tracking-wide text-slate-500">Client Secret</label>
-                          <input defaultValue="" id={`provider-csec-${provider.id}`} type="password" placeholder="Secret" className="mt-0.5 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200 focus:outline-none focus:ring-1 focus:ring-accent-400" />
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          onClick={() => { const c = document.getElementById(`provider-cid-${provider.id}`) as HTMLInputElement; const s = document.getElementById(`provider-csec-${provider.id}`) as HTMLInputElement; saveProviderConfig(provider.id, c.value, s.value, true); }}
-                          className="truss-btn rounded border border-accent-500/40 bg-accent-500/10 px-3 py-1 text-[11px] text-accent-200 hover:bg-accent-500/20"
-                        >Save & Enable</button>
-                        <a href={provider.docs} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 text-[10px] text-slate-500 hover:text-slate-300"><LinkSimple size={10} /> Docs</a>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* Quick setup reference */}
-      <div className="rounded-lg border border-slate-700/50 bg-slate-900/40 p-3">
-        <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">Environment Variable</p>
-        <div className="rounded border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-[11px] text-slate-300">
-          KRATOS_OIDC_PROVIDERS=google,github,discord
-        </div>
-        <p className="mt-1.5 text-[10px] text-slate-500">Comma-separated list of provider IDs to enable. Restart Kratos after changes.</p>
-      </div>
+      {authProvidersError && <p role="alert" className="text-xs text-red-300">{authProvidersError}</p>}
+      {authKratosHealthy !== false && <div className="space-y-1">{on.map(row)}{authProviders.filter(p => !p.configured).map(row)}</div>}
     </div>
   );
 }
@@ -874,7 +845,8 @@ function MfaPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
 // AuthWebhooks — extracted from IIFE to fix hooks violation
 // ---------------------------------------------------------------------------
 function AuthWebhooks({ apiBaseUrl }: { apiBaseUrl: string }) {
-  const [webhooks, setWebhooks] = React.useState<Array<{ name: string; url: string; events: string[]; secret?: string; enabled: boolean }>>([]);
+  const [webhooks, setWebhooks] = React.useState<Array<{ id?: string; name: string; url: string; events: string[]; secret?: string; hasSecret?: boolean; enabled: boolean }>>([]);
+  const [error, setError] = React.useState("");
   const [loaded, setLoaded] = React.useState(false);
   const [loading, setLoading] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
@@ -892,15 +864,29 @@ function AuthWebhooks({ apiBaseUrl }: { apiBaseUrl: string }) {
   const allEvents = ["auth.login", "auth.register", "auth.recovery", "auth.verification", "auth.logout"];
 
   useEffect(() => {
-    if (!loaded && !loading) {
-      setLoading(true);
-      apiFetch(`${apiBaseUrl}/api/auth/webhooks`).then(r => r.json()).then(d => {
-        setWebhooks(d.webhooks || []);
-        setLoaded(true);
-        setLoading(false);
-      }).catch(() => { setLoaded(true); setLoading(false); });
-    }
+    if (loaded || loading) return;
+    setLoading(true);
+    apiFetch(`${apiBaseUrl}/api/auth/webhooks`).then(async r => {
+      const d = await parseApiResponse(r);
+      if (!r.ok) throw new Error(d.error || "The webhooks could not be loaded.");
+      setWebhooks(d.webhooks || []);
+    }).catch((e: Error) => setError(e.message)).finally(() => { setLoaded(true); setLoading(false); });
   }, [loaded, loading, apiBaseUrl]);
+
+  /** Saves the whole list and shows what the server made of it. */
+  const store = async (next: typeof webhooks) => {
+    setSaving(true); setError("");
+    try {
+      const r = await apiFetch(`${apiBaseUrl}/api/auth/webhooks`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ webhooks: next }) });
+      const d = await parseApiResponse(r);
+      if (!r.ok) throw new Error(d.error || "The webhooks could not be saved.");
+      setWebhooks(d.webhooks || []);
+      return true;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "The webhooks could not be saved.");
+      return false;
+    } finally { setSaving(false); }
+  };
 
   const resetForm = () => { setFormName(""); setFormUrl(""); setFormEvents([]); setFormSecret(""); setFormEnabled(true); setEditIdx(null); setShowForm(false); };
   const startEdit = (idx: number) => { const w = webhooks[idx]; setFormName(w.name); setFormUrl(w.url); setFormEvents([...w.events]); setFormSecret(w.secret || ""); setFormEnabled(w.enabled); setEditIdx(idx); setShowForm(true); };
@@ -908,41 +894,24 @@ function AuthWebhooks({ apiBaseUrl }: { apiBaseUrl: string }) {
   const toggleEvent = (ev: string) => { setFormEvents(prev => prev.includes(ev) ? prev.filter(e => e !== ev) : [...prev, ev]); };
 
   const saveWebhook = async () => {
-    const entry = { name: formName, url: formUrl, events: formEvents, secret: formSecret || undefined, enabled: formEnabled };
+    const entry = { ...(editIdx !== null ? { id: webhooks[editIdx].id } : {}), name: formName, url: formUrl, events: formEvents, secret: formSecret, enabled: formEnabled };
     const updated = [...webhooks];
     if (editIdx !== null) updated[editIdx] = entry; else updated.push(entry);
-    setSaving(true);
-    try {
-      const r = await apiFetch(`${apiBaseUrl}/api/auth/webhooks`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ webhooks: updated }) });
-      if (r.ok) { setWebhooks(updated); setSaved(true); setTimeout(() => setSaved(false), 2000); resetForm(); }
-    } catch { /* */ }
-    setSaving(false);
+    if (await store(updated)) { setSaved(true); setTimeout(() => setSaved(false), 2000); resetForm(); }
   };
 
-  const deleteWebhook = async (idx: number) => {
-    const updated = webhooks.filter((_, i) => i !== idx);
-    setSaving(true);
-    try {
-      const r = await apiFetch(`${apiBaseUrl}/api/auth/webhooks`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ webhooks: updated }) });
-      if (r.ok) setWebhooks(updated);
-    } catch { /* */ }
-    setSaving(false);
+  const deleteWebhook = (idx: number) => {
+    if (window.confirm(`Delete the webhook "${webhooks[idx].name}"?`)) store(webhooks.filter((_, i) => i !== idx));
   };
 
-  const toggleWebhook = async (idx: number) => {
-    const updated = [...webhooks]; updated[idx] = { ...updated[idx], enabled: !updated[idx].enabled };
-    try {
-      const r = await apiFetch(`${apiBaseUrl}/api/auth/webhooks`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ webhooks: updated }) });
-      if (r.ok) setWebhooks(updated);
-    } catch { /* */ }
-  };
+  const toggleWebhook = (idx: number) => store(webhooks.map((w, i) => (i === idx ? { ...w, enabled: !w.enabled } : w)));
 
   const testWebhook = async (idx: number) => {
     setTesting(idx); setTestResult(null);
     try {
-      const r = await apiFetch(`${apiBaseUrl}/api/auth/webhooks/test`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(webhooks[idx]) });
+      const r = await apiFetch(`${apiBaseUrl}/api/auth/webhooks/test`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: webhooks[idx].id, url: webhooks[idx].url, event: webhooks[idx].events[0] }) });
       const d = await r.json();
-      setTestResult({ idx, ok: r.ok, msg: d.message || (r.ok ? "OK" : "Failed") });
+      setTestResult({ idx, ok: r.ok && d.ok, msg: d.status ? `The server answered with status ${d.status}` : d.error || "The test failed" });
     } catch (e: any) { setTestResult({ idx, ok: false, msg: e.message || "Network error" }); }
     setTesting(null);
   };
@@ -957,7 +926,8 @@ function AuthWebhooks({ apiBaseUrl }: { apiBaseUrl: string }) {
           </button>
         )}
       </div>
-      <p className="text-[11px] text-slate-400 mb-4">HTTP callbacks when authentication events occur.</p>
+      <p className="text-[11px] text-slate-400 mb-4">Tells your own server when somebody signs in, signs up, recovers or verifies an account, or signs out.</p>
+      {error && <p role="alert" className="mb-2 text-xs text-red-300">{error}</p>}
       {loading && <div className="flex items-center gap-2 text-xs text-slate-400"><span className="truss-spinner" /> Loading...</div>}
       {saved && <div className="text-[10px] text-emerald-400 mb-2">Saved</div>}
       {loaded && !showForm && webhooks.length === 0 && (
@@ -1013,7 +983,7 @@ function AuthWebhooks({ apiBaseUrl }: { apiBaseUrl: string }) {
               {allEvents.map(ev => (<label key={ev} className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer"><input type="checkbox" checked={formEvents.includes(ev)} onChange={() => toggleEvent(ev)} className="rounded border-slate-600 bg-slate-800 text-accent-500 focus:ring-accent-500 h-3 w-3" />{ev}</label>))}
             </div>
           </div>
-          <div><label className="text-[10px] text-slate-500 uppercase">Secret <span className="normal-case text-slate-600">(optional)</span></label><input value={formSecret} onChange={e => setFormSecret(e.target.value)} placeholder="whsec_..." className="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-2 py-1.5 text-xs text-slate-200 font-mono outline-none focus:border-accent-500" /></div>
+          <div><label className="text-[10px] text-slate-500 uppercase">Secret <span className="normal-case text-slate-600">(optional)</span></label><input value={formSecret} onChange={e => setFormSecret(e.target.value)} placeholder={editIdx !== null && webhooks[editIdx]?.hasSecret ? "Saved. Leave empty to keep it" : "whsec_..."} className="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-2 py-1.5 text-xs text-slate-200 font-mono outline-none focus:border-accent-500" /></div>
           <div className="flex items-center gap-2">
             <label className="text-[10px] text-slate-500 uppercase">Enabled</label>
             <button onClick={() => setFormEnabled(!formEnabled)} className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${formEnabled ? "bg-emerald-500" : "bg-slate-700"}`}>
@@ -1042,32 +1012,42 @@ function AuthTemplates({ apiBaseUrl }: { apiBaseUrl: string }) {
   const [saving, setSaving] = React.useState(false);
   const [saved, setSaved] = React.useState(false);
 
-  useEffect(() => {
-    apiFetch(`${apiBaseUrl}/api/auth/email-templates`).then(r => r.ok ? r.json() : null).then(d => {
-      setTemplates(d?.templates ?? null); setDefaults(d?.defaults ?? null);
-    }).catch(() => {}).finally(() => setLoading(false));
-  }, [apiBaseUrl]);
+  const [variables, setVariables] = React.useState<Record<string, Record<string, string>>>({});
+  const [status, setStatus] = React.useState<{ configured?: boolean; kratosUsesTemplates?: boolean }>({});
+  const [error, setError] = React.useState("");
 
-  const templateLabels: Record<string, string> = { verification_code: "Email Verification", recovery_code: "Password Recovery", verification_valid: "Email Verified", welcome: "Welcome Email" };
-  const startEdit = (key: string) => { if (!templates) return; setEditKey(key); setEditSubject(templates[key]?.subject || ""); setEditBody(templates[key]?.body || ""); };
+  const call = React.useCallback(async (init?: RequestInit) => {
+    const r = await apiFetch(`${apiBaseUrl}/api/auth/email-templates`, init);
+    const d = await parseApiResponse(r);
+    if (!r.ok) throw new Error(d.error || "The email templates are not available.");
+    setTemplates(d.templates); setDefaults(d.defaults); setVariables(d.variables || {});
+    return d;
+  }, [apiBaseUrl]);
+  useEffect(() => {
+    call().then(setStatus).catch((e: Error) => setError(e.message)).finally(() => setLoading(false));
+  }, [call]);
+
+  const templateLabels: Record<string, string> = { verification_code: "Email Verification", recovery_code: "Password Recovery", invitation: "Organization Invitation" };
+  const startEdit = (key: string) => { if (!templates) return; setError(""); setEditKey(key); setEditSubject(templates[key]?.subject || ""); setEditBody(templates[key]?.body || ""); };
 
   const saveTemplate = async () => {
-    if (!editKey || !templates) return;
-    setSaving(true);
-    const updated = { ...templates, [editKey]: { subject: editSubject, body: editBody } };
+    if (!editKey) return;
+    setSaving(true); setError("");
     try {
-      const r = await apiFetch(`${apiBaseUrl}/api/auth/email-templates`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ templates: updated }) });
-      if (r.ok) { setTemplates(updated); setSaved(true); setTimeout(() => setSaved(false), 2000); }
-    } catch { /* */ }
+      await call({ method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ templates: { [editKey]: { subject: editSubject, body: editBody } } }) });
+      setSaved(true); setTimeout(() => setSaved(false), 2000);
+    } catch (e) { setError(e instanceof Error ? e.message : "The template could not be saved."); }
     setSaving(false);
   };
 
   return (
     <div className="rounded border border-slate-800 bg-slate-900/40 p-4">
       <h3 className="text-xs font-medium text-slate-200 mb-1">Email Templates</h3>
-      <p className="text-[11px] text-slate-400 mb-3">Customize verification, recovery, and welcome emails. Templates support Go template syntax.</p>
+      <p className="text-[11px] text-slate-400 mb-3">The wording of verification, recovery and invitation emails.</p>
+      {error && <p role="alert" className="mb-2 text-xs text-red-300">{error}</p>}
+      {status.configured === false && <p className="mb-2 text-xs text-amber-300">Email is not set up on this server, so none of these are sent. Add a mail server under Settings, General.</p>}
+      {status.kratosUsesTemplates === false && <p className="mb-2 text-xs text-amber-300">Ory Kratos sends its own verification and recovery emails here, so only the invitation uses this wording. Update your Compose file or Helm chart to change that.</p>}
       {loading && <div className="flex items-center gap-2 text-xs text-slate-400"><span className="truss-spinner" /> Loading...</div>}
-      {!loading && !templates && <p className="text-xs text-slate-400">Editing email templates is not available on this server.</p>}
       {templates && !editKey && (
         <div className="space-y-2">
           {Object.entries(templateLabels).map(([key, label]) => {
@@ -1091,23 +1071,22 @@ function AuthTemplates({ apiBaseUrl }: { apiBaseUrl: string }) {
             <button onClick={() => setEditKey(null)} className="text-[10px] text-slate-500 hover:text-slate-300">← Back</button>
           </div>
           <div><label className="text-[10px] text-slate-500 uppercase">Subject</label><input value={editSubject} onChange={e => setEditSubject(e.target.value)} className="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-2 py-1.5 text-xs text-slate-200 font-mono outline-none focus:border-accent-500" /></div>
-          <div><label className="text-[10px] text-slate-500 uppercase">Body</label><textarea value={editBody} onChange={e => setEditBody(e.target.value)} rows={10} className="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-2 py-1.5 text-xs text-slate-200 font-mono outline-none focus:border-accent-500 resize-y" /></div>
+          <div><label className="text-[10px] text-slate-500 uppercase">Body</label><textarea value={editBody} onChange={e => setEditBody(e.target.value)} rows={10} className="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-2 py-1.5 text-xs text-slate-200 font-mono outline-none focus:border-accent-500 resize-y" /><p className="mt-1 text-[10px] text-slate-400">Plain text. A line is left out when everything in it is empty.</p></div>
           <div className="flex items-center gap-3">
             <button onClick={saveTemplate} disabled={saving} className="truss-btn rounded border border-accent-600/40 bg-accent-600/10 px-3 py-1.5 text-xs text-accent-300 hover:bg-accent-600/20 disabled:opacity-40">
               {saving ? <span className="truss-spinner" /> : <FloppyDisk size={13} />} Save Template
             </button>
             {saved && <span className="text-[10px] text-emerald-400">Saved</span>}
             {defaults && defaults[editKey] && (
-              <button onClick={() => { setEditSubject(defaults[editKey].subject); setEditBody(defaults[editKey].body); }} className="text-[10px] text-slate-500 hover:text-slate-300">Reset to Default</button>
+              <button onClick={() => { setEditSubject(defaults[editKey].subject); setEditBody(defaults[editKey].body); }} className="text-[10px] text-slate-500 hover:text-slate-300">Use the default wording</button>
             )}
           </div>
           <div className="rounded border border-slate-800 bg-slate-950/40 p-3">
             <p className="text-[10px] text-slate-500 uppercase mb-1">Template Variables</p>
             <div className="grid grid-cols-2 gap-1 text-[10px]">
-              <div className="text-slate-400 font-mono">{"{{.To}}"}</div><div className="text-slate-500">Recipient email</div>
-              <div className="text-slate-400 font-mono">{"{{.VerificationCode}}"}</div><div className="text-slate-500">Verification code</div>
-              <div className="text-slate-400 font-mono">{"{{.RecoveryCode}}"}</div><div className="text-slate-500">Recovery code</div>
-              <div className="text-slate-400 font-mono">{"{{.Identity.traits.email}}"}</div><div className="text-slate-500">User email trait</div>
+              {Object.entries(variables[editKey] || {}).map(([name, meaning]) => (
+                <React.Fragment key={name}><div className="font-mono text-slate-300">{`{{${name}}}`}</div><div className="text-slate-400">{meaning}</div></React.Fragment>
+              ))}
             </div>
           </div>
         </div>
@@ -1121,14 +1100,17 @@ function AuthTemplates({ apiBaseUrl }: { apiBaseUrl: string }) {
 // ---------------------------------------------------------------------------
 function AuthSchemas({ apiBaseUrl }: { apiBaseUrl: string }) {
   const [schemas, setSchemas] = React.useState<any[] | null>(null);
+  const [error, setError] = React.useState("");
   const [selectedSchema, setSelectedSchema] = React.useState<any>(null);
   const [schemaDetail, setSchemaDetail] = React.useState<any>(null);
   const [loadingDetail, setLoadingDetail] = React.useState(false);
 
   useEffect(() => {
-    apiFetch(`${apiBaseUrl}/api/auth/schemas`).then(r => r.json()).then(data => {
+    apiFetch(`${apiBaseUrl}/api/auth/schemas`).then(async r => {
+      const data = await parseApiResponse(r);
+      if (!r.ok) throw new Error(data.error || "The schemas could not be loaded.");
       setSchemas(data.schemas || []);
-    }).catch(() => setSchemas([]));
+    }).catch((e: Error) => { setSchemas([]); setError(e.message); });
   }, [apiBaseUrl]);
 
   const loadSchema = (id: string) => {
@@ -1149,12 +1131,12 @@ function AuthSchemas({ apiBaseUrl }: { apiBaseUrl: string }) {
   return (
     <div className="rounded border border-slate-800 bg-slate-900/40 p-4">
       <h3 className="text-xs font-medium text-slate-200 mb-1">Identity Schemas</h3>
-      <p className="text-[11px] text-slate-400 mb-3">Kratos identity schemas define user profile structure (email, name, phone, etc.).</p>
+      <p className="text-[11px] text-slate-400 mb-3">What Ory Kratos stores about a person, such as an email address. Change it in the Ory Kratos configuration.</p>
       {schemas === null ? (
         <div className="flex items-center justify-center h-20"><span className="truss-spinner" /></div>
       ) : schemas.length === 0 ? (
         <div className="rounded border border-dashed border-slate-700 p-4 text-center">
-          <p className="text-xs text-slate-500">No schemas found.</p>
+          <p className={`text-xs ${error ? "text-red-300" : "text-slate-400"}`}>{error || "No schemas found."}</p>
         </div>
       ) : (
         <div className="space-y-2">
@@ -1165,7 +1147,7 @@ function AuthSchemas({ apiBaseUrl }: { apiBaseUrl: string }) {
                   <IdentificationCard size={15} weight="regular" className="text-accent-400" />
                   <span className="text-xs font-medium text-slate-200">{schema.id}</span>
                 </div>
-                {schema.id === "default" && <span className="rounded-full border border-accent-500/40 bg-accent-500/10 px-2 py-0.5 text-[9px] text-accent-300 font-medium">Default</span>}
+                {schema.default && <span className="rounded-full border border-accent-500/40 bg-accent-500/10 px-2 py-0.5 text-[9px] text-accent-300 font-medium">Default</span>}
               </div>
             </button>
           ))}
@@ -1220,11 +1202,11 @@ export { PROVIDER_ICONS, defaultProviderIcon, ProvidersPanel, MfaPanel };
 
 export function renderAuthMain(s: any): React.JSX.Element | null {
   const {
-    apiBaseUrl, authIdentities, selectedUserIds, setSelectedUserIds, isBatchActionLoading, batchActionUsers, impersonateUser,
+    apiBaseUrl, authIdentities, selectedUserIds, setSelectedUserIds, isBatchActionLoading, batchActionUsers, permissions, setAuthUsersError, setAuthUsersInfo,
     authKratosHealthy, authProviders, authProvidersError, authSessions, authSessionsError, authSessionsNextToken,
     authSessionsPrevToken, authStats, authSecurityConfig, authUserSearch, authUsersError, authUsersInfo, authUsersNextToken, authUsersPrevToken,
-    authView, billingRestrictions,
-    copyText, createAuthUser, createSampleAuthUser,
+    authView,
+    createAuthUser, setAuthUserAdministrator, authStatsError, createSampleAuthUser,
     deleteAuthUser, deleteKetoTuple,
     fetchIntegrationsStatus, forceLogoutUser, integrationsStatus,
     isAuthSessionsLoading, isAuthUsersLoading, isCreatingAuthUser, isIdentityDetailLoading,
@@ -1233,29 +1215,40 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
     loadIdentityDetail, loadLoginHistory, loginHistory, loginHistoryTotal, loginHistoryOffset, isLoginHistoryLoading, loginHistoryFilter,
     setLoginHistoryFilter, loadAuditLogs,
     newAuthEmail, newAuthPassword, primaryNav,
-    providerConfigs,
     resetPasswordId, resetPasswordValue, resetUserPassword, revokeAuthSession, extendAuthSession, sampleUserCredentials,
     sessionsSubTab, setSessionsSubTab,
-    saveProviderConfig, selectedIdentityDetail, selectedIdentityId, setSelectedIdentityId, selectedIdentityTuples,
+    selectedIdentityDetail, selectedIdentityId, setSelectedIdentityId, selectedIdentityTuples,
     setAssignNs, setAssignObj, setAssignRel, setAssignSearch, setAssignSubjectId,
     setAuthUserSearch, setAuthUserState, setAuthView,
     setImportError, setImportResult,
     setNewAuthEmail, setNewAuthPassword,
     setResetPasswordId, setResetPasswordValue,
     setShowAssignModal, showAuthPassword, setShowAuthPassword, setShowImportModal,
-    setStorageObjectsInfo, setStorageObjectsError,
     banAuthUser, unbanAuthUser,
     auditLogs, auditLogsTotal, auditLogAction, setAuditLogAction, auditLogSearch, setAuditLogSearch,
-    auditLogSince, setAuditLogSince, auditLogOffset, isAuditLogsLoading,
+    auditLogSince, setAuditLogSince, auditLogOffset, isAuditLogsLoading, auditLogDistinctActions,
   } = s;
 
   if (primaryNav !== "authn") return null;
 
   const authHealthy = integrationsStatus?.auth.reachable === true;
-  const authAdminHealthy = integrationsStatus?.auth.admin?.reachable === true;
-  const totalIdentities = authIdentities?.length ?? 0;
-  const activeSessions = authSessions?.filter((s: any) => s.active)?.length ?? 0;
-  const totalProviders = authProviders?.filter((p: any) => p.configured)?.length ?? 0;
+  const isAdmin = Boolean(permissions?.isAdmin);
+  /** Asks first, because these act on somebody else's account. */
+  const sure = (question: string, action: () => void) => { if (window.confirm(question)) action(); };
+  /** Calls the API for one person and shows the answer above the list. */
+  const forUser = async (id: string, action: string, init: RequestInit = { method: "POST" }) => {
+    setAuthUsersError(""); setAuthUsersInfo("");
+    try {
+      const r = await apiFetch(`${apiBaseUrl}/api/auth/identities/${id}/${action}`, init);
+      const d = await parseApiResponse(r);
+      if (!r.ok) throw new Error(d.error || "The request failed.");
+      if (d.message) setAuthUsersInfo(d.message);
+      return d;
+    } catch (e) {
+      setAuthUsersError(e instanceof Error ? e.message : "The request failed.");
+      return null;
+    }
+  };
 
   return (
     <div className="min-h-0 flex-1 overflow-auto p-4">
@@ -1266,34 +1259,29 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
             <div className="flex items-center gap-3">
               <h2 className="text-sm font-semibold text-slate-100">Authentication</h2>
             </div>
-            <button onClick={fetchIntegrationsStatus} disabled={isIntegrationsLoading} className="truss-btn rounded border border-slate-700 px-3 py-1 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-50">
+            <button onClick={() => { fetchIntegrationsStatus(); if (isAdmin) { loadAuthStats(); loadAuthSecurityConfig(); } }} disabled={isIntegrationsLoading} className="truss-btn rounded border border-slate-700 px-3 py-1 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-50">
               {isIntegrationsLoading ? <span className="truss-spinner" /> : <ArrowsClockwise size={14} />} Refresh
             </button>
           </div>
 
-          {!IS_PLATFORM && (
-            <div className="rounded border border-slate-700 bg-slate-900/40 p-4">
-              <p className="flex items-center gap-1.5 text-xs text-slate-200">
-                <span className={`inline-block h-1.5 w-1.5 rounded-full ${authHealthy ? "bg-emerald-400" : "bg-red-400"}`} />
-                {authHealthy ? "Sign-in service connected" : "Sign-in service not reachable"}
-              </p>
-              <p className="mt-2 text-[11px] text-slate-400">
-                List users with <code className="font-mono text-slate-300">GET /v1/auth/identities</code> and a service_role key. Create, change and remove them through the Ory Kratos Admin API.
-              </p>
-            </div>
-          )}
+          <p className="flex items-center gap-1.5 text-xs text-slate-200">
+            <span className={`inline-block h-1.5 w-1.5 rounded-full ${authHealthy ? "bg-emerald-400" : "bg-red-400"}`} />
+            {authHealthy ? "Sign-in service connected" : isIntegrationsLoading ? "Checking the sign-in service" : "Sign-in service not reachable"}
+          </p>
+          {!isAdmin && <AdminOnly what="sign-in numbers and security settings" />}
+          {isAdmin && authStatsError && <p role="alert" className="text-xs text-red-300">{authStatsError}</p>}
 
           {/* Stat cards */}
-          {IS_PLATFORM && <div className="grid gap-3 sm:grid-cols-3">
+          {isAdmin && <div className="grid gap-3 sm:grid-cols-3">
             <div className="rounded border border-slate-700 bg-slate-900/40 p-3">
               <div className="flex items-center gap-1.5 text-[11px] text-slate-400"><Users size={13} weight="regular" /> Identities</div>
-              <p className="mt-1 text-xl font-semibold text-slate-100">{totalIdentities}</p>
+              <p className="mt-1 text-xl font-semibold text-slate-100">{authStats ? `${authStats.identities}${authStats.more_identities ? "+" : ""}` : "—"}</p>
               <p className="mt-0.5 text-[10px] text-slate-500">Registered users</p>
             </div>
             <div className="rounded border border-slate-700 bg-slate-900/40 p-3">
               <div className="flex items-center gap-1.5 text-[11px] text-slate-400"><Key size={13} weight="regular" /> Logins (24h)</div>
               <p className="mt-1 text-xl font-semibold text-slate-100">{authStats?.logins_24h ?? "—"}</p>
-              <p className="mt-0.5 text-[10px] text-slate-500">{authStats?.logins_7d ?? 0} in last 7 days</p>
+              <p className="mt-0.5 text-[10px] text-slate-500">{authStats?.logins_7d ?? "—"} in last 7 days</p>
             </div>
             <div className="rounded border border-slate-700 bg-slate-900/40 p-3">
               <div className="flex items-center gap-1.5 text-[11px] text-slate-400"><Warning size={13} weight="regular" /> Failed Logins</div>
@@ -1311,7 +1299,8 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
                   <div key={i} className="flex items-center gap-3 text-[11px]">
                     <span className={`inline-block h-1.5 w-1.5 rounded-full shrink-0 ${login.success ? "bg-emerald-400" : "bg-red-400"}`} />
                     <span className="text-slate-400 w-20 shrink-0">{login.created_at ? new Date(login.created_at).toLocaleTimeString() : "—"}</span>
-                    <span className="text-slate-300 truncate">{parseUserAgent(login.user_agent)}</span>
+                    <span className="text-slate-300 truncate">{login.email || (login.success ? "Deleted account" : "Failed sign-in")}</span>
+                    <span className="text-slate-400 truncate">{parseUserAgent(login.user_agent)}</span>
                     <span className="text-slate-500 font-mono ml-auto shrink-0">{login.ip_address || "—"}</span>
                   </div>
                 ))}
@@ -1320,37 +1309,13 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
           )}
 
           {/* Security Policy */}
-          {authSecurityConfig && (
+          {isAdmin && authSecurityConfig && (
             <div className="rounded border border-slate-800 bg-slate-900/40 p-4">
               <div className="mb-3 flex items-center justify-between">
-                <h3 className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Security Policy</h3>
-                <button onClick={loadAuthSecurityConfig} className="text-[10px] text-slate-500 hover:text-slate-300"><ArrowsClockwise size={12} /></button>
+                <h3 className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">What Ory Kratos allows</h3>
+                <button onClick={loadAuthSecurityConfig} title="Refresh" className="text-[10px] text-slate-500 hover:text-slate-300"><ArrowsClockwise size={12} /></button>
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
-                {/* Password Policy */}
-                <div className="rounded border border-slate-700/50 bg-slate-800/30 p-3 space-y-2">
-                  <div className="flex items-center gap-2 text-xs font-medium text-slate-200"><LockKey size={14} /> Password Policy</div>
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-slate-400">Breached password detection</span>
-                      <span className={`flex items-center gap-1 ${authSecurityConfig.password?.haveibeenpwned_enabled ? "text-emerald-400" : "text-slate-500"}`}>
-                        <span className={`inline-block h-1.5 w-1.5 rounded-full ${authSecurityConfig.password?.haveibeenpwned_enabled ? "bg-emerald-400" : "bg-slate-600"}`} />
-                        {authSecurityConfig.password?.haveibeenpwned_enabled ? "Enabled" : "Disabled"}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-slate-400">Minimum password length</span>
-                      <span className="text-slate-300 font-mono">{authSecurityConfig.password?.min_length ?? "—"}</span>
-                    </div>
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-slate-400">Identifier similarity check</span>
-                      <span className={`flex items-center gap-1 ${authSecurityConfig.password?.identifier_similarity_check ? "text-emerald-400" : "text-slate-500"}`}>
-                        <span className={`inline-block h-1.5 w-1.5 rounded-full ${authSecurityConfig.password?.identifier_similarity_check ? "bg-emerald-400" : "bg-slate-600"}`} />
-                        {authSecurityConfig.password?.identifier_similarity_check ? "Enabled" : "Disabled"}
-                      </span>
-                    </div>
-                  </div>
-                </div>
                 {/* MFA & Auth Methods */}
                 <div className="rounded border border-slate-700/50 bg-slate-800/30 p-3 space-y-2">
                   <div className="flex items-center gap-2 text-xs font-medium text-slate-200"><Fingerprint size={14} /> Authentication Methods</div>
@@ -1365,6 +1330,7 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
                       { label: "Social Login (OIDC)", key: "oidc" },
                     ].map(({ label, key }) => {
                       const enabled = authSecurityConfig[key]?.enabled;
+                      if (enabled === null || enabled === undefined) return null;
                       return (
                         <div key={key} className="flex items-center justify-between text-[11px]">
                           <span className="text-slate-400">{label}</span>
@@ -1386,11 +1352,8 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
                       <span className="text-slate-300 font-mono">{authSecurityConfig.session?.lifespan ?? "—"}</span>
                     </div>
                     <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-slate-400">MFA enforcement</span>
-                      <span className={`flex items-center gap-1 ${authSecurityConfig.mfa_enforcement === "highest_available" ? "text-emerald-400" : "text-slate-500"}`}>
-                        <span className={`inline-block h-1.5 w-1.5 rounded-full ${authSecurityConfig.mfa_enforcement === "highest_available" ? "bg-emerald-400" : "bg-slate-600"}`} />
-                        {authSecurityConfig.mfa_enforcement === "highest_available" ? "Required (highest)" : authSecurityConfig.mfa_enforcement || "—"}
-                      </span>
+                      <span className="text-slate-400">Sign-up</span>
+                      <span className={authSecurityConfig.registration?.enabled ? "text-emerald-400" : "text-slate-400"}>{authSecurityConfig.registration?.enabled ? "Open" : "Invited people only"}</span>
                     </div>
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="text-slate-400">Email verification</span>
@@ -1404,13 +1367,6 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
                       <span className={`flex items-center gap-1 ${authSecurityConfig.recovery?.enabled ? "text-emerald-400" : "text-slate-500"}`}>
                         <span className={`inline-block h-1.5 w-1.5 rounded-full ${authSecurityConfig.recovery?.enabled ? "bg-emerald-400" : "bg-slate-600"}`} />
                         {authSecurityConfig.recovery?.enabled ? "Enabled" : "Disabled"}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-slate-400">Account enumeration protection</span>
-                      <span className="flex items-center gap-1 text-emerald-400">
-                        <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                        Enabled
                       </span>
                     </div>
                   </div>
@@ -1432,7 +1388,8 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
 
         </div>
       )}
-      {authView === "users" && (
+      {["users", "providers", "sessions"].includes(authView) && !isAdmin && <AdminOnly what="this screen" />}
+      {authView === "users" && isAdmin && (
         <div className="mt-4 rounded border border-slate-800 bg-slate-900/40 p-4">
           <div className="mb-3 flex items-center justify-between">
             <h3 className="text-sm text-slate-100">Users</h3>
@@ -1453,12 +1410,12 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
               </button>
               <button
                 onClick={async () => {
+                  setAuthUsersError("");
                   try {
-                    const res = await fetch(`${apiBaseUrl}/api/auth/users/export?format=csv`, { credentials: "include" });
-                    if (!res.ok) throw new Error("Export failed");
-                    const csv = await res.text();
-                    downloadFile(`truss-users-${new Date().toISOString().slice(0,10)}.csv`, csv, "text/csv");
-                  } catch { /* ignore */ }
+                    const res = await apiFetch(`${apiBaseUrl}/api/auth/users/export?format=csv`);
+                    if (!res.ok) throw new Error((await parseApiResponse(res)).error || "The export failed.");
+                    downloadFile(`truss-users-${new Date().toISOString().slice(0,10)}.csv`, await res.text(), "text/csv");
+                  } catch (e) { setAuthUsersError(e instanceof Error ? e.message : "The export failed."); }
                 }}
                 className="truss-btn rounded border border-slate-700 px-3 py-1 text-xs text-slate-200 hover:bg-slate-800"
               >
@@ -1466,7 +1423,7 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
                 Export
               </button>
               <button
-                onClick={loadAuthUsers}
+                onClick={() => loadAuthUsers(undefined, authUserSearch || undefined)}
                 disabled={isAuthUsersLoading}
                 className="truss-btn rounded border border-slate-700 px-3 py-1 text-xs text-slate-200 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
               >
@@ -1502,8 +1459,7 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
             </div>
             <button
               onClick={createAuthUser}
-              disabled={isCreatingAuthUser || (!billingRestrictions.shadow && billingRestrictions.auth)}
-              title={billingRestrictions.auth ? (billingRestrictions.shadow ? "Auth MAU limit reached (shadow mode — not blocking)." : "Auth MAU limit reached. Upgrade your plan to add more users.") : ""}
+              disabled={isCreatingAuthUser}
               className="truss-btn rounded border border-accent-400/60 bg-accent-400/10 px-3 py-2 text-xs text-accent-200 hover:bg-accent-400/20 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {isCreatingAuthUser ? <span className="truss-spinner" /> : <Plus size={15} />}
@@ -1515,9 +1471,9 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
             <p className="mb-2 text-xs text-slate-400">Sample credentials: {sampleUserCredentials}</p>
           )}
           {authUsersInfo && <p className="mb-2 text-xs text-emerald-300">{authUsersInfo}</p>}
-          {authUsersError && <p className="mb-3 text-xs text-amber-300">{authUsersError}</p>}
+          {authUsersError && <p role="alert" className="mb-3 text-xs text-red-300">{authUsersError}</p>}
 
-          {/* User search — server-side via Kratos credentials_identifier */}
+          {/* User search, done by the server */}
           <div className="relative mb-3">
             <MagnifyingGlass size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" />
             <input
@@ -1545,13 +1501,13 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
           {selectedUserIds.size > 0 && (
             <div className="mb-3 flex items-center gap-3 rounded border border-accent-600/30 bg-accent-600/5 px-3 py-2">
               <span className="text-xs text-accent-200">{selectedUserIds.size} selected</span>
-              <button onClick={() => batchActionUsers("deactivate")} disabled={isBatchActionLoading} className="truss-btn rounded border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800 disabled:opacity-50">
+              <button onClick={() => sure(`Deactivate ${selectedUserIds.size} user(s)? They are signed out and cannot sign in.`, () => batchActionUsers("deactivate"))} disabled={isBatchActionLoading} className="truss-btn rounded border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800 disabled:opacity-50">
                 <Pause size={13} /> Deactivate
               </button>
               <button onClick={() => batchActionUsers("activate")} disabled={isBatchActionLoading} className="truss-btn rounded border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800 disabled:opacity-50">
                 <Play size={13} /> Activate
               </button>
-              <button onClick={() => batchActionUsers("delete")} disabled={isBatchActionLoading} className="truss-btn rounded border border-red-400/40 px-2 py-1 text-[11px] text-red-300 hover:bg-red-950/30 disabled:opacity-50">
+              <button onClick={() => sure(`Delete ${selectedUserIds.size} user(s)? This cannot be undone.`, () => batchActionUsers("delete"))} disabled={isBatchActionLoading} className="truss-btn rounded border border-red-400/40 px-2 py-1 text-[11px] text-red-300 hover:bg-red-950/30 disabled:opacity-50">
                 <Trash size={13} /> Delete
               </button>
               <button onClick={() => setSelectedUserIds(new Set())} className="ml-auto text-[11px] text-slate-400 hover:text-slate-200">Clear</button>
@@ -1578,7 +1534,7 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
           <div className="space-y-2">
             {(() => {
               return authIdentities.length === 0 ? (
-                <p className="text-xs text-slate-400">{authUserSearch ? `No users matching "${authUserSearch}".` : "No users yet. Users will appear here after their first login."}</p>
+                <p className="text-xs text-slate-400">{authUserSearch ? `No users matching "${authUserSearch}".` : isAuthUsersLoading ? "Loading..." : "No users to show."}</p>
               ) : (
               authIdentities.map((identity: any) => {
                 const email =
@@ -1624,7 +1580,7 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
                     </div>
                     {/* Info */}
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-xs font-medium text-slate-200">{email}</p>
+                      <p className="truncate text-xs font-medium text-slate-200">{email}{identity.is_admin && <span className="ml-2 rounded-full border border-accent-500/40 bg-accent-500/10 px-1.5 py-0.5 text-[9px] text-accent-300">Administrator</span>}</p>
                       <p className="truncate text-[10px] font-mono text-slate-500">{identity.id.slice(0, 16)}...</p>
                     </div>
                     {/* State chip */}
@@ -1652,10 +1608,10 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
                         </button>
                       ) : state === "active" ? (
                         <>
-                          <button onClick={() => banAuthUser(identity.id)} title="Ban" className="rounded p-1 text-slate-500 hover:bg-red-950/30 hover:text-red-400">
+                          <button onClick={() => sure(`Ban ${email}? They are signed out, cannot sign in, and their API keys stop working.`, () => banAuthUser(identity.id))} title="Ban" className="rounded p-1 text-slate-500 hover:bg-red-950/30 hover:text-red-400">
                             <Prohibit size={14} />
                           </button>
-                          <button onClick={() => setAuthUserState(identity.id, "inactive")} title="Deactivate" className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-slate-300">
+                          <button onClick={() => sure(`Deactivate ${email}? They are signed out and cannot sign in.`, () => setAuthUserState(identity.id, "inactive"))} title="Deactivate" className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-slate-300">
                             <Pause size={14} />
                           </button>
                         </>
@@ -1664,7 +1620,7 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
                           <Play size={14} />
                         </button>
                       )}
-                      <button onClick={() => deleteAuthUser(identity.id)} title="Delete" className="rounded p-1 text-slate-500 hover:bg-red-950/30 hover:text-red-400">
+                      <button onClick={() => sure(`Delete ${email}? Their account, API keys and memberships are removed. This cannot be undone.`, () => deleteAuthUser(identity.id))} title="Delete" className="rounded p-1 text-slate-500 hover:bg-red-950/30 hover:text-red-400">
                         <Trash size={14} />
                       </button>
                     </div>
@@ -1735,16 +1691,14 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
                               onClick={async () => {
                                 const pubEl = document.getElementById(`meta-public-${identity.id}`) as HTMLTextAreaElement;
                                 const admEl = document.getElementById(`meta-admin-${identity.id}`) as HTMLTextAreaElement;
+                                let body;
                                 try {
-                                  const pub = JSON.parse(pubEl.value || "{}");
-                                  const adm = JSON.parse(admEl.value || "{}");
-                                  const res = await apiFetch(`${apiBaseUrl}/api/auth/identities/${identity.id}/metadata`, {
-                                    method: "PUT",
-                                    headers: { "Content-Type": "application/json" },
-                                    body: JSON.stringify({ metadata_public: pub, metadata_admin: adm }),
-                                  });
-                                  if (res.ok) loadIdentityDetail(identity.id);
-                                } catch { /* ignore parse errors */ }
+                                  body = JSON.stringify({ metadata_public: JSON.parse(pubEl.value || "{}"), metadata_admin: JSON.parse(admEl.value || "{}") });
+                                } catch { setAuthUsersInfo(""); setAuthUsersError("The metadata is not valid JSON, so nothing was saved."); return; }
+                                if (await forUser(identity.id, "metadata", { method: "PUT", headers: { "Content-Type": "application/json" }, body })) {
+                                  setAuthUsersInfo("Metadata saved.");
+                                  loadIdentityDetail(identity.id);
+                                }
                               }}
                               className="mt-1 truss-btn rounded border border-accent-500/40 bg-accent-500/10 px-2 py-0.5 text-[10px] text-accent-200 hover:bg-accent-500/20"
                             >
@@ -1796,7 +1750,7 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
                               </button>
                             )}
                             <button
-                              onClick={() => forceLogoutUser(identity.id)}
+                              onClick={() => sure(`End every session of ${email}?`, () => forceLogoutUser(identity.id))}
                               disabled={(selectedIdentityDetail?.sessions?.length || 0) === 0}
                               className="truss-btn rounded border border-red-500/30 px-2 py-1 text-[10px] text-red-300 hover:bg-red-500/10 disabled:opacity-30"
                               title={(selectedIdentityDetail?.sessions?.length || 0) === 0 ? "No active sessions" : "Revoke all sessions"}
@@ -1804,56 +1758,35 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
                               <SignOut size={11} /> Force Logout
                             </button>
                             <button
-                              onClick={() => impersonateUser(identity.id)}
+                              onClick={() => sure(identity.is_admin ? `Take administrator rights away from ${email}?` : `Make ${email} an administrator? They can then manage every account and server setting.`, () => setAuthUserAdministrator(identity.id, !identity.is_admin))}
                               className="truss-btn rounded border border-amber-500/30 px-2 py-1 text-[10px] text-amber-300 hover:bg-amber-500/10"
-                              title="Create a session as this user (admin impersonation)"
                             >
-                              <User size={11} /> Impersonate
+                              <User size={11} /> {identity.is_admin ? "Remove Administrator" : "Make Administrator"}
                             </button>
                           </div>
                           {/* Email actions */}
                           <div className="flex items-center gap-2 flex-wrap">
                             <button
-                              onClick={async () => {
-                                try {
-                                  const r = await apiFetch(`${apiBaseUrl}/api/auth/identities/${identity.id}/send-verification`, { method: "POST" });
-                                  const d = await r.json();
-                                  if (d.ok) alert(d.message || "Verification email sent");
-                                  else alert(d.error || "Failed");
-                                } catch { /* */ }
-                              }}
+                              onClick={() => forUser(identity.id, "send-verification")}
                               className="truss-btn rounded border border-slate-700 px-2 py-1 text-[10px] text-slate-300 hover:bg-slate-800"
                               title="Send verification email to this user"
                             >
                               <CheckCircle size={11} /> Send Verification
                             </button>
                             <button
-                              onClick={async () => {
-                                try {
-                                  const r = await apiFetch(`${apiBaseUrl}/api/auth/identities/${identity.id}/send-recovery`, { method: "POST" });
-                                  const d = await r.json();
-                                  if (d.ok) alert(d.message || "Recovery email sent");
-                                  else alert(d.error || "Failed");
-                                } catch { /* */ }
-                              }}
+                              onClick={() => sure(`Email ${email} a code to set a new password?`, () => forUser(identity.id, "send-recovery"))}
                               className="truss-btn rounded border border-slate-700 px-2 py-1 text-[10px] text-slate-300 hover:bg-slate-800"
                               title="Send password recovery email"
                             >
                               <LockKey size={11} /> Send Recovery
                             </button>
                             <button
-                              onClick={async () => {
-                                try {
-                                  const r = await apiFetch(`${apiBaseUrl}/api/auth/identities/${identity.id}/create-recovery-link`, { method: "POST" });
-                                  const d = await r.json();
-                                  if (d.recovery_link) {
-                                    await navigator.clipboard.writeText(d.recovery_link);
-                                    alert("Recovery link copied to clipboard (expires in 1h)");
-                                  } else alert(d.error || "Failed to create link");
-                                } catch { /* */ }
-                              }}
+                              onClick={() => sure(`Create a recovery link for ${email}? Whoever has the link and code can set a new password.`, async () => {
+                                const d = await forUser(identity.id, "create-recovery-link");
+                                if (d) setAuthUsersInfo(`Give ${email} this link and code, valid for one hour. Link: ${d.recovery_link} Code: ${d.recovery_code}`);
+                              })}
                               className="truss-btn rounded border border-slate-700 px-2 py-1 text-[10px] text-slate-300 hover:bg-slate-800"
-                              title="Generate a one-time recovery link (copied to clipboard)"
+                              title="Show a one-time link and code to pass on yourself"
                             >
                               <LinkSimple size={11} /> Recovery Link
                             </button>
@@ -1882,7 +1815,7 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
                                       <span className="text-slate-600"> # </span>
                                       <span className="rounded bg-slate-800 px-1 py-0.5 text-accent-400">{t.relation}</span>
                                     </span>
-                                    <button onClick={() => deleteKetoTuple(t).then(() => loadIdentityDetail(identity.id))} className="text-slate-500 hover:text-red-400"><Trash size={11} /></button>
+                                    <button onClick={() => window.confirm("Remove this permission?") && deleteKetoTuple(t).then(() => loadIdentityDetail(identity.id))} className="text-slate-500 hover:text-red-400"><Trash size={11} /></button>
                                   </div>
                                 ))}
                               </div>
@@ -1902,21 +1835,21 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
           </div>
 
           {/* Pagination */}
-          {(authUsersPrevToken || authUsersNextToken) && (
+          {(authUsersPrevToken !== null || authUsersNextToken) && (
             <div className="mt-3 flex items-center justify-between border-t border-slate-800 pt-3">
               <p className="text-[11px] text-slate-500">
                 Showing {authIdentities.length} user{authIdentities.length !== 1 ? "s" : ""}
               </p>
               <div className="flex items-center gap-2">
                 <button
-                  onClick={() => loadAuthUsers(authUsersPrevToken || undefined)}
-                  disabled={!authUsersPrevToken || isAuthUsersLoading}
+                  onClick={() => loadAuthUsers(authUsersPrevToken || undefined, authUserSearch || undefined)}
+                  disabled={authUsersPrevToken === null || isAuthUsersLoading}
                   className="truss-btn rounded border border-slate-700 px-3 py-1 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-30 disabled:cursor-not-allowed"
                 >
                   Previous
                 </button>
                 <button
-                  onClick={() => loadAuthUsers(authUsersNextToken || undefined)}
+                  onClick={() => loadAuthUsers(authUsersNextToken || undefined, authUserSearch || undefined)}
                   disabled={!authUsersNextToken || isAuthUsersLoading}
                   className="truss-btn rounded border border-slate-700 px-3 py-1 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-30 disabled:cursor-not-allowed"
                 >
@@ -1927,20 +1860,10 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
           )}
         </div>
       )}
-      {authView === "providers" && (
-        <ProvidersPanel
-          authProviders={authProviders}
-          authProvidersError={authProvidersError}
-          authKratosHealthy={authKratosHealthy}
-          providerConfigs={providerConfigs}
-          loadAuthProviders={loadAuthProviders}
-          saveProviderConfig={saveProviderConfig}
-          copyText={copyText}
-          setStorageObjectsInfo={setStorageObjectsInfo}
-          setStorageObjectsError={setStorageObjectsError}
-        />
+      {authView === "providers" && isAdmin && (
+        <ProvidersPanel authProviders={authProviders} authProvidersError={authProvidersError} authKratosHealthy={authKratosHealthy} loadAuthProviders={loadAuthProviders} />
       )}
-      {authView === "sessions" && (
+      {authView === "sessions" && isAdmin && (
         <div className="mt-4 space-y-4">
           {/* Sub-tab bar */}
           <div className="flex items-center gap-1 border-b border-slate-800 pb-2">
@@ -1964,7 +1887,7 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
               <div className="mb-3 flex items-center justify-between">
                 <h3 className="text-sm text-slate-100">Active Sessions</h3>
                 <button
-                  onClick={loadAuthSessions}
+                  onClick={() => loadAuthSessions()}
                   disabled={isAuthSessionsLoading}
                   className="truss-btn rounded border border-slate-700 px-3 py-1 text-xs text-slate-200 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
                 >
@@ -1972,7 +1895,7 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
                   {isAuthSessionsLoading ? "Loading..." : "Refresh"}
                 </button>
               </div>
-              {authSessionsError && <p className="mb-3 text-xs text-amber-300">{authSessionsError}</p>}
+              {authSessionsError && <p role="alert" className="mb-3 text-xs text-red-300">{authSessionsError}</p>}
               {authSessions.length === 0 ? (
                 <p className="text-xs text-slate-400">No active sessions. Users will appear here when they log in.</p>
               ) : (
@@ -2022,7 +1945,7 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
                           Extend
                         </button>
                         <button
-                          onClick={() => revokeAuthSession(session.id)}
+                          onClick={() => sure(`End this session of ${email}?`, () => revokeAuthSession(session.id))}
                           className="truss-btn rounded border border-red-400/40 px-2 py-1 text-[11px] text-red-300 hover:bg-red-400/10 shrink-0"
                         >
                           <Prohibit size={13} />
@@ -2033,11 +1956,11 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
                   })}
                 </div>
               )}
-              {(authSessionsPrevToken || authSessionsNextToken) && (
+              {(authSessionsPrevToken !== null || authSessionsNextToken) && (
                 <div className="mt-3 flex items-center justify-between border-t border-slate-800 pt-3">
                   <p className="text-[11px] text-slate-500">Showing {authSessions.length} session{authSessions.length !== 1 ? "s" : ""}</p>
                   <div className="flex items-center gap-2">
-                    <button onClick={() => loadAuthSessions(authSessionsPrevToken || undefined)} disabled={!authSessionsPrevToken || isAuthSessionsLoading} className="truss-btn rounded border border-slate-700 px-3 py-1 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-30 disabled:cursor-not-allowed">Previous</button>
+                    <button onClick={() => loadAuthSessions(authSessionsPrevToken || undefined)} disabled={authSessionsPrevToken === null || isAuthSessionsLoading} className="truss-btn rounded border border-slate-700 px-3 py-1 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-30 disabled:cursor-not-allowed">Previous</button>
                     <button onClick={() => loadAuthSessions(authSessionsNextToken || undefined)} disabled={!authSessionsNextToken || isAuthSessionsLoading} className="truss-btn rounded border border-slate-700 px-3 py-1 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-30 disabled:cursor-not-allowed">Next</button>
                   </div>
                 </div>
@@ -2076,7 +1999,7 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
               {isLoginHistoryLoading && loginHistory.length === 0 ? (
                 <div className="flex items-center gap-2 py-8 text-xs text-slate-400"><span className="truss-spinner" /> Loading login history...</div>
               ) : loginHistory.length === 0 ? (
-                <p className="text-xs text-slate-400">No login history found.</p>
+                <p className={`text-xs ${s.loginHistoryError ? "text-red-300" : "text-slate-400"}`}>{s.loginHistoryError || "No login history found."}</p>
               ) : (
                 <div className="space-y-1">
                   {/* Table header */}
@@ -2086,7 +2009,7 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
                   {loginHistory.map((entry: any) => (
                     <div key={entry.id} className="grid grid-cols-[1fr_1fr_120px_140px_60px] gap-2 rounded border border-slate-800 bg-slate-950 px-3 py-2 text-[11px]">
                       <span className="text-slate-400 truncate">{entry.created_at ? new Date(entry.created_at).toLocaleString() : "—"}</span>
-                      <span className="text-slate-200 truncate font-mono">{entry.identity_id ? entry.identity_id.slice(0, 12) + "..." : "—"}</span>
+                      <span className="text-slate-200 truncate" title={entry.identity_id || undefined}>{entry.email || (entry.identity_id ? "Deleted account" : "Unknown")}</span>
                       <span className="text-slate-400 truncate font-mono">{entry.ip_address || "—"}</span>
                       <span className="text-slate-400 truncate">{parseUserAgent(entry.user_agent)}</span>
                       <span className="flex items-center gap-1">
@@ -2130,7 +2053,7 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
               <p className="mt-0.5 text-[11px] text-slate-500">Auth events and admin actions timeline. {auditLogsTotal > 0 && `${auditLogsTotal} total entries.`}</p>
             </div>
             <button
-              onClick={() => loadAuditLogs({ action: auditLogAction, search: auditLogSearch, since: auditLogSince, offset: 0 })}
+              onClick={() => loadAuditLogs({ action: auditLogAction, search: auditLogSearch, range: auditLogSince, offset: 0 })}
               disabled={isAuditLogsLoading}
               className="truss-btn rounded border border-slate-700 px-3 py-1 text-xs text-slate-200 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
             >
@@ -2143,33 +2066,32 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
           <div className="mb-3 flex flex-wrap items-center gap-2">
             <select
               value={auditLogAction}
-              onChange={e => { setAuditLogAction(e.target.value); loadAuditLogs({ action: e.target.value, search: auditLogSearch, since: auditLogSince, offset: 0 }); }}
+              onChange={e => { setAuditLogAction(e.target.value); loadAuditLogs({ action: e.target.value, search: auditLogSearch, range: auditLogSince, offset: 0 }); }}
               className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200"
             >
               <option value="">All actions</option>
-              {["user.created", "user.deleted", "user.deactivated", "user.activated", "password.reset",
-                "session.revoked", "provider.configured", "api_key.created", "api_key.revoked",
-                "webhook.created", "webhook.deleted", "bucket.created", "bucket.deleted"].map(a => (
+              {(auditLogDistinctActions || []).map((a: string) => (
                 <option key={a} value={a}>{a}</option>
               ))}
             </select>
             <input
               value={auditLogSearch}
               onChange={e => setAuditLogSearch(e.target.value)}
-              onKeyDown={e => { if (e.key === "Enter") loadAuditLogs({ action: auditLogAction, search: auditLogSearch, since: auditLogSince, offset: 0 }); }}
+              onKeyDown={e => { if (e.key === "Enter") loadAuditLogs({ action: auditLogAction, search: auditLogSearch, range: auditLogSince, offset: 0 }); }}
               placeholder="Search actor or resource..."
               className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200 placeholder:text-slate-600 w-44"
             />
             <div className="flex items-center rounded border border-slate-700 text-[11px]">
               {[
-                { label: "24h", value: new Date(Date.now() - 86400000).toISOString() },
-                { label: "7d", value: new Date(Date.now() - 7 * 86400000).toISOString() },
-                { label: "30d", value: new Date(Date.now() - 30 * 86400000).toISOString() },
+                { label: "24h", value: "24h" },
+                { label: "7d", value: "7d" },
+                { label: "30d", value: "30d" },
                 { label: "All", value: "" },
               ].map(p => (
                 <button
                   key={p.label}
-                  onClick={() => { setAuditLogSince(p.value); loadAuditLogs({ action: auditLogAction, search: auditLogSearch, since: p.value, offset: 0 }); }}
+                  aria-pressed={auditLogSince === p.value}
+                  onClick={() => { setAuditLogSince(p.value); loadAuditLogs({ action: auditLogAction, search: auditLogSearch, range: p.value, offset: 0 }); }}
                   className={`px-2.5 py-1 ${auditLogSince === p.value ? "bg-slate-700 text-slate-100" : "text-slate-400 hover:text-slate-200"}`}
                 >
                   {p.label}
@@ -2178,8 +2100,9 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
             </div>
           </div>
 
+          {s.auditLogsError && <p role="alert" className="mb-2 text-xs text-red-300">{s.auditLogsError}</p>}
           {auditLogs.length === 0 ? (
-            <p className="text-xs text-slate-500">No audit log entries found.</p>
+            <p className="text-xs text-slate-400">No audit log entries found.</p>
           ) : (
             <div className="space-y-2">
               {auditLogs.map((log: any) => (
@@ -2219,12 +2142,12 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
               </p>
               <div className="flex items-center gap-2">
                 <button
-                  onClick={() => loadAuditLogs({ action: auditLogAction, search: auditLogSearch, since: auditLogSince, offset: Math.max(0, auditLogOffset - 50) })}
+                  onClick={() => loadAuditLogs({ action: auditLogAction, search: auditLogSearch, range: auditLogSince, offset: Math.max(0, auditLogOffset - 50) })}
                   disabled={auditLogOffset === 0 || isAuditLogsLoading}
                   className="truss-btn rounded border border-slate-700 px-3 py-1 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-30 disabled:cursor-not-allowed"
                 >Previous</button>
                 <button
-                  onClick={() => loadAuditLogs({ action: auditLogAction, search: auditLogSearch, since: auditLogSince, offset: auditLogOffset + 50 })}
+                  onClick={() => loadAuditLogs({ action: auditLogAction, search: auditLogSearch, range: auditLogSince, offset: auditLogOffset + 50 })}
                   disabled={auditLogOffset + 50 >= auditLogsTotal || isAuditLogsLoading}
                   className="truss-btn rounded border border-slate-700 px-3 py-1 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-30 disabled:cursor-not-allowed"
                 >Next</button>
@@ -2244,9 +2167,11 @@ export function renderAuthMain(s: any): React.JSX.Element | null {
             module="auth"
             placeholders={{ kratosUrl: s.integrationsStatus?.auth?.publicUrl || `${apiBaseUrl}/api/auth` }}
           />
-          <AuthWebhooks apiBaseUrl={apiBaseUrl} />
-          {IS_PLATFORM && <AuthTemplates apiBaseUrl={apiBaseUrl} />}
-          {IS_PLATFORM && <AuthSchemas apiBaseUrl={apiBaseUrl} />}
+          {isAdmin ? <>
+            <AuthWebhooks apiBaseUrl={apiBaseUrl} />
+            <AuthTemplates apiBaseUrl={apiBaseUrl} />
+            <AuthSchemas apiBaseUrl={apiBaseUrl} />
+          </> : <AdminOnly what="webhooks, email templates and identity schemas" />}
         </div>
       )}
 
@@ -2274,7 +2199,7 @@ export function renderAuthPaneB(s: any): React.JSX.Element | null {
 
   return (
     <div className="space-y-2">
-      {authNavItems.filter(item => hasView(item.id)).map(item => (
+      {authNavItems.map(item => (
         <button
           key={item.id}
           onClick={item.onClick || (() => setAuthView(item.id))}

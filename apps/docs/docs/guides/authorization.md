@@ -70,13 +70,9 @@ For example:
 
 Namespaces define the types of resources in your system. Each namespace has its own set of relations and permissions.
 
-Truss ships with three default namespaces:
+Namespaces are set in the Ory Keto configuration. The bundled Compose file and Helm chart start with one, called `default`. Replace it with your own, for example `User`, `Organization` and `Project`, which this guide uses. The **Model Editor** keeps drafts and versions of a model written in the Ory Permission Language (OPL); to use one, add it to the Keto configuration and restart Keto.
 
-- **User**: individual users
-- **Organization**: groups with members and admins
-- **Project**: resources with owners, editors, and viewers
-
-You can define custom namespaces using the OPL (Ory Permission Language) editor in the dashboard.
+Each Truss account only sees its own tuples. For that, Truss stores every object as `t_<account id>__<object>` in Keto and removes the prefix again in its answers. Your own code only needs the prefix when it talks to Keto directly instead of through `/api/keto`.
 
 ---
 
@@ -86,7 +82,7 @@ You can define custom namespaces using the OPL (Ory Permission Language) editor 
 
 Create, list, and delete relation tuples. Tuples are the fundamental building blocks of your permission model.
 
-**Dashboard:** Authorization > Permissions tab
+**Dashboard:** Permissions > Permissions
 
 **API Endpoints:**
 
@@ -234,7 +230,7 @@ Create, list, and delete relation tuples. Tuples are the fundamental building bl
 
 Answer the question: "Is user X allowed to do Y on resource Z?" The check evaluates both direct tuples and indirect permissions through subject sets.
 
-**Dashboard:** Authorization > Permissions tab > Check panel
+**Dashboard:** Permissions > Permissions > Check panel
 
 **API Endpoint:**
 
@@ -307,7 +303,7 @@ Every permission check is logged to the audit trail.
 
 Show the full access tree for a permission, including union, intersection, and leaf nodes. This answers "why is this allowed?" by revealing the entire permission evaluation path.
 
-**Dashboard:** Authorization > Permissions tab > Expand panel (tree visualization)
+**Dashboard:** Permissions > Permissions > Expand panel (tree visualization)
 
 **API Endpoint:**
 
@@ -358,22 +354,55 @@ Show the full access tree for a permission, including union, intersection, and l
       -H "Cookie: truss_session=your-session-token"
     ```
 
-### Not available yet
+### Who can access something
 
-The API has no endpoints for reverse lookup ("who can access this?"), bulk import or bulk delete of
-tuples. Create and delete tuples one at a time. To export them:
+Answer the question "who can access resource X?". The answer lists everyone with a relation to the object,
+including through groups.
+
+**Dashboard:** Permissions > Permissions > "Who can access?" panel
 
 ```bash
-curl "http://localhost:3000/api/keto/relation-tuples?page_size=1000" \
+# Who can access this object?
+curl -X POST http://localhost:3000/api/keto/who-can-access \
+  -H "Content-Type: application/json" \
   -H "Cookie: truss_session=your-session-token" \
-  -o tuples.json
+  -d '{ "namespace": "Project", "object": "my-project" }'
+# { "relation_tuples": [...], "access": { "editor": [{ "subject_id": "user-123" }] }, "truncated": false }
+
+# What can this person access?
+curl http://localhost:3000/api/keto/subject-tuples/user-123 \
+  -H "Cookie: truss_session=your-session-token"
+```
+
+### Import, export and bulk changes
+
+Create or delete many tuples in one call. These calls need an administrator.
+
+**Dashboard:** Permissions > Permissions > Import / Export buttons
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/api/keto/relation-tuples/import` | Create all tuples in the list |
+| `POST` | `/api/keto/relation-tuples/batch-delete` | Delete all tuples in the list |
+
+Both take `{ "tuples": [...] }`. Reading returns up to 500 tuples at a time and a `next_page_token`.
+
+```bash
+curl "http://localhost:3000/api/keto/relation-tuples?page_size=500" \
+  -H "Cookie: truss_session=your-session-token" \
+  | jq '{tuples: .relation_tuples}' > tuples.json
+
+curl -X POST http://localhost:3000/api/keto/relation-tuples/import \
+  -H "Content-Type: application/json" \
+  -H "Cookie: truss_session=your-session-token" \
+  -d @tuples.json
 ```
 
 ### Namespace Listing
 
 Browse all namespaces defined in your permission model.
 
-**Dashboard:** Authorization > Namespaces tab
+**Dashboard:** Permissions > Model Editor
 
 **API Endpoint:**
 
@@ -397,7 +426,7 @@ Truss supports three access control models, all built on the same relation tuple
 
 Define roles (admin, editor, viewer) and assign users to roles. The dashboard provides a visual role matrix grid where you can see all users and their roles at a glance.
 
-**Dashboard:** Authorization > Roles tab
+**Dashboard:** Permissions > Roles
 
 The role matrix shows:
 
@@ -504,7 +533,7 @@ ACLs are the simplest model: every permission is an explicit tuple. They work we
 
 Interactive tool for testing permissions. Enter a namespace, object, relation, and subject, then check if the permission is allowed. The playground also supports expanding the access tree to visualize why a permission is granted or denied.
 
-**Dashboard:** Authorization > Permissions tab > Check panel
+**Dashboard:** Permissions > Permissions > Check panel
 
 The playground provides:
 
@@ -516,20 +545,20 @@ The playground provides:
 
 Visual matrix grid for managing role assignments. Select users from a Kratos-integrated user picker and assign them to roles with a single click.
 
-**Dashboard:** Authorization > Roles tab
+**Dashboard:** Permissions > Roles
 
 Features:
 
-- User picker with search (connected to Kratos identity list)
+- User picker with search, for administrators; others enter an identity ID
 - Role assignment modal with namespace and relation selection
 - Visual matrix showing all users and their roles per namespace/object
-- Bulk assign/unassign via checkbox selection
+
 
 ### Namespace Browser
 
 List and explore all namespaces in your permission model. Each namespace shows its relations and the OPL definition.
 
-**Dashboard:** Authorization > Namespaces tab
+**Dashboard:** Permissions > Model Editor
 
 The browser displays:
 
@@ -542,7 +571,7 @@ The browser displays:
 
 Interactive ReactFlow visualization of the relationship graph. Nodes represent subjects and objects, edges represent relations. Drag nodes to explore the permission topology.
 
-**Dashboard:** Authorization > Permissions tab > Graph view
+**Dashboard:** Permissions > Graph
 
 The graph shows:
 
@@ -553,15 +582,14 @@ The graph shows:
 
 ### OPL Editor
 
-Full-featured Monaco editor for writing Ory Permission Language (OPL) definitions. Includes TypeScript syntax highlighting and Keto API validation.
+Full-featured Monaco editor for writing Ory Permission Language (OPL) definitions. Includes TypeScript syntax highlighting.
 
-**Dashboard:** Authorization > Namespaces tab > Edit OPL
+**Dashboard:** Permissions > Model Editor
 
 The editor provides:
 
 - Monaco editor with TypeScript syntax highlighting
-- Real-time syntax validation
-- Save to Keto API
+
 - Version history integration (save snapshots, restore previous versions)
 
 **Example OPL:**
@@ -608,7 +636,7 @@ class Project implements Namespace {
 
 Save snapshots of your OPL definitions, restore previous versions, and view line-level diffs between versions.
 
-**Dashboard:** Authorization > Namespaces tab > Version History
+**Dashboard:** Permissions > Model Editor > Versions
 
 **API Endpoints:**
 
@@ -674,7 +702,7 @@ Pre-built OPL patterns you can load into the editor as a starting point. Availab
 | **Multi-Tenant** | Organization-scoped resources with team-level access, nested departments |
 | **Google Docs Sharing** | Document sharing model with owner, writer, commenter, reader roles and link sharing |
 
-**Dashboard:** Authorization > Namespaces tab > Templates dropdown
+**Dashboard:** Permissions > Model Editor > Templates
 
 Each template can be loaded into the OPL editor, customized, and saved.
 
@@ -682,7 +710,7 @@ Each template can be loaded into the OPL editor, customized, and saved.
 
 Every permission check performed through the API is logged to the audit trail. This provides a complete record of who checked what permission and the result.
 
-**Dashboard:** Authorization > Audit section (within the main audit log, filtered by `keto.permission.check` action)
+**Dashboard:** Settings > Audit Log, action `keto.permission.check`
 
 Each audit entry includes:
 

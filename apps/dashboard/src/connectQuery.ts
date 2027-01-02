@@ -16,3 +16,12 @@ function readConnectQuery(): string | null {
 }
 export const connectQuery = readConnectQuery();
 export const forgetConnectQuery = () => { try { sessionStorage.removeItem(STORE); } catch { /* storage is blocked */ } };
+
+// Links in emails look like /verification?flow=<id>&code=<code> and /recovery?flow=<id>.
+function readEmailLink() {
+  const kind = window.location.pathname.match(/\/(recovery|verification)\/?$/)?.[1] as "recovery" | "verification" | undefined;
+  const query = new URLSearchParams(window.location.search);
+  const flow = query.get("flow");
+  return kind && flow ? { kind, flow, code: query.get("code") || "" } : null;
+}
+export const emailLink = readEmailLink();

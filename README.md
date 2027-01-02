@@ -11,7 +11,7 @@
   <a href="https://docs.truss.binarysquad.org"><b>Docs</b></a> ·
   <a href="docs/INSTALL.md"><b>Install</b></a> ·
   <a href="docs/FEATURES.md">Features</a> ·
-  <a href="https://truss.binarysquad.org">Truss Cloud</a> ·
+  <a href="https://truss.binarysquad.org">Website</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
@@ -85,11 +85,10 @@ Truss stands on [PostgreSQL](https://www.postgresql.org), [Ory](https://www.ory.
 [RustFS](https://rustfs.com), [Valkey](https://valkey.io) and [flagd](https://flagd.dev). We are
 grateful to the people who build them.
 
-## Self-hosted or managed
+## One edition
 
-This repository is the complete self-hosted edition: one organization, project and environment per
-install, with every feature above. If you would rather not run it yourself,
-[Truss Cloud](https://truss.binarysquad.org) is the managed version with multiple organizations.
+This repository is the complete product, with every feature above. There is no paid plan and no hosted
+version. Each install has one organization, project and environment.
 
 ## Learn more
 

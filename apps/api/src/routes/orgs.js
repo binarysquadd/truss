@@ -2,7 +2,8 @@ import express from "express";
 import crypto from "node:crypto";
 import { getPool, KETO_WRITE_URL, KETO_ADMIN_TOKEN } from "../lib/state.js";
 import { ensureInternalSchema, writeAuditLog, upsertSettingsKey } from "../lib/internal.js";
-import { sendInviteEmail, isEmailConfigured } from "../lib/email.js";
+import { isEmailConfigured, notify, PUBLIC_URL } from "../lib/email.js";
+import { sendTemplate } from "../lib/mail-templates.js";
 import logger from "../lib/logger.js";
 
 const log = logger.child({ module: "orgs" });
@@ -375,6 +376,8 @@ router.patch("/api/orgs/:id/members/:memberId", async (req, res) => {
       return res.status(400).json({ error: "Cannot change your own role." });
     }
 
+    if (newRole === "owner" && caller.role !== "owner") return res.status(403).json({ error: "Only an owner can make someone an owner." });
+
     // Cannot change someone with equal or higher rank (unless you are owner)
     if (caller.role !== "owner" && ROLE_RANK[target.role] >= ROLE_RANK[caller.role]) {
       return res.status(403).json({ error: "Cannot change the role of a member with equal or higher rank." });
@@ -389,6 +392,8 @@ router.patch("/api/orgs/:id/members/:memberId", async (req, res) => {
     replaceKetoOrgRole(orgId, target.tenant_id, target.role, newRole).catch(() => {});
 
     await writeAuditLog(req.tenant.id, "org.member.role_change", "org_member", memberId, { orgId, newRole }, req.tenant.id);
+    const org = (await getPool().query(`SELECT name FROM truss_internal.organizations WHERE id = $1`, [orgId])).rows[0]?.name;
+    notify(target.tenant_id, "team", { subject: `Your role in ${org} changed`, lines: [`Your role in ${org} is now ${newRole}.`] });
     return res.json(result.rows[0]);
   } catch (error) {
     return res.status(500).json({ error: error.message });
@@ -484,10 +489,8 @@ router.post("/api/orgs/:id/invite", async (req, res) => {
     isEmailConfigured().then(async (configured) => {
       if (!configured) return;
       const orgName = (await pool.query(`SELECT name FROM truss_internal.organizations WHERE id = $1`, [orgId])).rows[0]?.name || "an organization";
-      const inviterName = req.tenant?.display_name || req.tenant?.email || "A team member";
-      sendInviteEmail({ to: email, orgName, inviterName, inviteToken: token }).catch((err) => {
-        log.error({ err: err.message }, "Invite email error");
-      });
+      const inviterName = req.tenant?.displayName || req.tenant?.email || "A team member";
+      await sendTemplate("invitation", email, { link: `${PUBLIC_URL}/register?invite=${token}`, inviter: inviterName, organization: orgName });
     }).catch(() => {});
 
     await writeAuditLog(req.tenant.id, "org.invite.create", "invitation", result.rows[0].id, { orgId, email, role }, req.tenant.id);
@@ -581,6 +584,11 @@ router.post("/api/invites/:token/accept", async (req, res) => {
     );
 
     await writeAuditLog(tenantId, "org.invite.accept", "invitation", invite.id, { orgId: invite.org_id, role: invite.role }, tenantId);
+    const { rows: owners } = await pool.query(
+      `SELECT m.tenant_id, o.name FROM truss_internal.org_members m JOIN truss_internal.organizations o ON o.id = m.org_id WHERE m.org_id = $1 AND m.role = 'owner'`, [invite.org_id]);
+    for (const { tenant_id, name } of owners) {
+      notify(tenant_id, "team", { subject: `${invite.email} joined ${name}`, lines: [`${invite.email} accepted the invitation and joined ${name} as ${invite.role}.`] });
+    }
     return res.json({ ok: true, org_id: invite.org_id, role: invite.role });
   } catch (error) {
     return res.status(500).json({ error: error.message });

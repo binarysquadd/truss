@@ -43,6 +43,13 @@ export async function getConnectionInfo(pool = getPool()) {
   return info.rows[0] || null;
 }
 
+/** One CSV value. Text a spreadsheet would run as a formula gets a quote mark in front. */
+export function csvCell(value) {
+  const text = String(value ?? "");
+  const safe = /^\s*[=+\-@]|^[\t\r]/.test(text) ? `'${text}` : text;
+  return /[",\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
+}
+
 // ─── SQL validation ───
 
 export function validateReadOnlySql(sql) {

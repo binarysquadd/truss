@@ -10,6 +10,7 @@ All configuration is via environment variables in the repo-root `.env` (the API 
 | Variable | Description | Example |
 |----------|-------------|---------|
 | `DATABASE_URL` | PostgreSQL connection string | `postgres://postgres:postgres@localhost:5432/postgres` |
+| `DB_POOL_SIZE` | Most connections the API keeps open for each account's database | `5` |
 
 For local development, a database is enough. In production also set `ENCRYPTION_KEY`, a random value
 of 32 or more characters: the API refuses to start with a placeholder. The Compose file needs more
@@ -68,7 +69,7 @@ Required for user authentication. Without these, the dashboard runs in dev mode 
 | `KRATOS_ADMIN_URL` | Kratos admin API | `http://localhost:4434` |
 | `KRATOS_ADMIN_TOKEN` | Bearer token for the Kratos admin proxy | (none) |
 | `KRATOS_IDENTITY_SCHEMA_ID` | Identity schema to use for new users | `default` |
-| `KRATOS_OIDC_PROVIDERS` | Comma-separated social login provider IDs | (none) |
+| `KRATOS_COURIER_SECRET` | Shared with Kratos so it can send its emails through Truss. The Compose file and Helm chart set it | (none) |
 | `TRUSS_AUTH_REQUIRED` | Require authentication for dashboard. Set `false` for local dev to skip login. Production (`NODE_ENV=production`) always forces auth on regardless of this value. | `true` |
 | `TRUSS_ADMIN_IDENTITY_IDS` | Comma-separated Kratos identity UUIDs for admin access | (none) |
 | `TRUSS_ALLOW_SIGNUP` | Let anyone who can reach the console create an account. See [Sign-up](#sign-up) | `true` |
@@ -118,6 +119,20 @@ login** in the dashboard under **Settings → Account → Change Password** (whi
 Ory Kratos self-service settings flow). To opt out of seeding entirely, set
 `TRUSS_BOOTSTRAP_ADMIN=false` and create your first user via the normal registration screen, which
 needs `TRUSS_ALLOW_SIGNUP=true` until you have.
+
+## Email
+
+Used for verification, recovery, invitation and notification emails. An administrator can set the
+same values in the console under **Settings > General**; when `SMTP_HOST` is set, the variables win.
+The console only accepts public mail servers, so set one on a private network here.
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `SMTP_HOST` | Mail server. Without one, no email is sent | (none) |
+| `SMTP_PORT` | `465` uses TLS, other ports STARTTLS | `587` |
+| `SMTP_USER`, `SMTP_PASS` | Sign-in for the mail server | (none) |
+| `SMTP_FROM` | Address emails are sent from | (none) |
+| `SMTP_STARTTLS` | `false` for a mail server without TLS on a private network | `true` |
 
 ## Authorization (Ory Keto)
 

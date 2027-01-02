@@ -176,6 +176,13 @@ async function listTables(pool) {
   return rows;
 }
 
+/** pg_dump options that leave out accounts, permissions and settings kept in the main database. */
+export const skipSystemTables = async (pool) => [
+  ...SYSTEM_SCHEMAS.flatMap((s) => ["-N", s]),
+  ...[...(await accountTablesIn(pool)), "pgmigrations"].flatMap((t) => ["-T", `public.${t}`]),
+  "-T", "public.pgmigrations_id_seq",
+];
+
 /** Tables still in the main database that the console no longer shows. */
 export async function tablesToMove(dbName) {
   if (!dbName) return [];
@@ -212,11 +219,7 @@ export async function moveTables(dbName) {
   const { rows: [{ db: mainDb }] } = await source.query("select current_database() as db");
   await mkdir(BACKUP_DIR, { recursive: true });
   const filePath = path.join(BACKUP_DIR, `move_${dbName}_${Date.now()}.sql`);
-  const skip = [
-    ...SYSTEM_SCHEMAS.flatMap((s) => ["-N", s]),
-    ...[...(await accountTablesIn(source)), "pgmigrations"].flatMap((t) => ["-T", `public.${t}`]),
-    "-T", "public.pgmigrations_id_seq",
-  ];
+  const skip = await skipSystemTables(source);
   try {
     await runPgTool("pg_dump", source, mainDb, ["-F", "p", "--no-publications", "--no-subscriptions", ...skip, "-f", filePath]);
     await runPgTool("psql", source, dbName, ["-X", "-q", "-v", "ON_ERROR_STOP=1", "--single-transaction", "-f", filePath]);

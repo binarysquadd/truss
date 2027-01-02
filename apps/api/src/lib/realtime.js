@@ -6,6 +6,7 @@ import { quoteIdent } from "./helpers.js";
 import { fetchPublic } from "./ssrf.js";
 import logger from "./logger.js";
 import { countWebhook } from "./metrics.js";
+import { KEY_OWNER_SHUT_OUT } from "./api-keys.js";
 
 const log = logger.child({ module: "realtime" });
 
@@ -179,7 +180,7 @@ export async function closeRevokedKeyClients(pool = getPool()) {
   const keyClients = [...realtimeClients].filter((ws) => ws._apiKey);
   if (!keyClients.length || !pool) return;
   const { rows } = await pool.query(
-    `SELECT id FROM truss_internal.api_keys WHERE id::text = ANY($1) AND NOT revoked`, [keyClients.map((ws) => String(ws._apiKey.id))]
+    `SELECT k.id FROM truss_internal.api_keys k WHERE k.id::text = ANY($1) AND NOT k.revoked AND NOT ${KEY_OWNER_SHUT_OUT}`, [keyClients.map((ws) => String(ws._apiKey.id))]
   );
   const valid = new Set(rows.map((r) => r.id));
   for (const ws of keyClients) if (!valid.has(ws._apiKey.id)) ws.close(1008, "API key revoked");

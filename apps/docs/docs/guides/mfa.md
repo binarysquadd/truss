@@ -468,13 +468,15 @@ With `required_aal: highest_available`:
 
 ## Dashboard
 
-The MFA section in the dashboard (**Authentication > Settings**) provides:
+The MFA section in the dashboard (**Authentication > Security**) provides:
 
 - **MFA status overview**: shows which methods are active for the current user
 - **TOTP setup wizard**: QR code display, secret key, and verification form
 - **WebAuthn registration**: one-click security key registration with device naming
 - **Recovery code generator**: generate, display, confirm, and revoke codes
 - **Device list**: all registered WebAuthn credentials with names and registration dates, with individual removal
+
+For administrators, **Authentication > Users** shows which sign-in methods a person has registered.
 
 ---
 

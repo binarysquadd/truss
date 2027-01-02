@@ -115,6 +115,16 @@ case " $PARTS " in *" fresh "* | *" second "*)
   dc "$a" down >/dev/null 2>&1; dc "$a" up -d >/dev/null 2>&1
   drive "$a" "$port" check SIGNUP=closed AGENTS=on
   inspect "$a"
+  if [ "$(uname)" = Linux ]; then
+    say "HTTPS on a domain, with a certificate from Caddy's own authority"
+    (cd "$work/$a" && ./truss domain app.localhost && ./truss gateway api.localhost) >"$work/domain.log" 2>&1 || true
+    get() { curl -skS --retry 10 --retry-delay 2 --retry-all-errors --resolve "$1:443:127.0.0.1" -o /dev/null -w '%{http_code}' "https://$1$2" || true; }
+    [ "$(get app.localhost /api/health)" = 200 ] && ok "the console answers over HTTPS" || { bad "no HTTPS"; tail -5 "$work/domain.log"; dc "$a" logs --tail 20 caddy; }
+    [ "$(get app.localhost /.well-known/openid-configuration)" = 200 ] && ok "sign-in for other apps answers on the same name" || bad "OpenID Connect does not answer over HTTPS"
+    [ "$(get api.localhost /nothing)" = 404 ] && ok "the gateway answers on its own name" || bad "the gateway does not answer over HTTPS"
+    (cd "$work/$a" && ./truss domain off) >>"$work/domain.log" 2>&1 || bad "domain off"
+    drive "$a" "$port" check SIGNUP=closed AGENTS=on
+  fi
 esac
 
 case " $PARTS " in *" second "*)

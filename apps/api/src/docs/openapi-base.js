@@ -9,6 +9,94 @@ const noSession = { description: "Session required — not authenticated" };
 const adminOnly = { description: "Requires admin privileges" };
 const ok = (desc) => ({ description: desc, content: { "application/json": { schema: { type: "object" } } } });
 const okArr = (desc) => ({ description: desc, content: { "application/json": { schema: { type: "array", items: { type: "object" } } } } });
+const str = { type: "string" };
+const list = (items) => ({ type: "array", items });
+/** A console route. body: JSON fields, a trailing * marks a required one. query: name to schema. admin: server administrators only. */
+const consoleRoute = (tag, summary, { description = summary, body, query = {}, path = [], admin = true } = {}) => ({
+  tags: [tag], summary, description: `${description}.${admin ? " Server administrators only." : ""}`, security: [{ SessionAuth: [] }],
+  parameters: [
+    ...path.map((name) => ({ name, in: "path", required: true, schema: str })),
+    ...Object.entries(query).map(([name, schema]) => ({ name, in: "query", schema })),
+  ],
+  ...(body ? { requestBody: { required: true, content: { "application/json": { schema: {
+    type: "object",
+    required: Object.keys(body).filter((k) => k.endsWith("*")).map((k) => k.slice(0, -1)),
+    properties: Object.fromEntries(Object.entries(body).map(([k, v]) => [k.replace("*", ""), v])),
+  } } } } } : {}),
+  responses: { 200: ok(summary), ...(body ? { 400: err("The input is not valid") } : {}), 401: noSession, ...(admin ? { 403: adminOnly } : {}) },
+});
+const id = { path: ["id"] };
+const pages = { page_size: { type: "integer", default: 50 }, page_token: str };
+const tuple = { type: "object", required: ["namespace", "object", "relation"], properties: { namespace: str, object: str, relation: str, subject_id: str, subject_set: { type: "object" } } };
+const user = { type: "object", required: ["email"], properties: { email: str, password: str } };
+
+const accountPaths = {
+  "/api/auth/providers": { get: consoleRoute("Auth", "List social login providers", { description: "Which social logins Ory Kratos offers now, with the callback address of each" }) },
+  "/api/auth/stats": { get: consoleRoute("Auth", "Sign-in numbers") },
+  "/api/auth/security-config": { get: consoleRoute("Auth", "What Ory Kratos allows", { description: "Sign-in methods and flows that Ory Kratos offers. null means it is not known" }) },
+  "/api/auth/login-history": { get: consoleRoute("Auth", "Login history", { query: { limit: { type: "integer", default: 50, maximum: 200 }, offset: { type: "integer" }, success: { type: "boolean" } } }) },
+  "/api/auth/schemas": { get: consoleRoute("Auth", "List identity schemas") },
+  "/api/auth/schemas/{id}": { get: consoleRoute("Auth", "Get an identity schema", id) },
+  "/api/auth/identities": {
+    get: consoleRoute("Auth", "List users", { query: { ...pages, search: str } }),
+    post: consoleRoute("Auth", "Create a user", { body: { "email*": str, "password*": str } }),
+  },
+  "/api/auth/identities/batch-action": { post: consoleRoute("Auth", "Change several users", { body: { "ids*": list(str), "action*": { type: "string", enum: ["activate", "deactivate", "delete"] } } }) },
+  "/api/auth/identities/{id}": {
+    get: consoleRoute("Auth", "Get a user", { ...id, description: "One user with their sessions" }),
+    delete: consoleRoute("Auth", "Delete a user", { ...id, description: "Deletes the account, its API keys and memberships. Refused for yourself, the last administrator, and owners of an organization that others use" }),
+  },
+  "/api/auth/identities/{id}/state": { patch: consoleRoute("Auth", "Activate or deactivate a user", { ...id, body: { "state*": { type: "string", enum: ["active", "inactive"] } } }) },
+  "/api/auth/identities/{id}/ban": { post: consoleRoute("Auth", "Ban a user", { ...id, description: "Ends their sessions, refuses sign-in and stops their API keys" }) },
+  "/api/auth/identities/{id}/unban": { post: consoleRoute("Auth", "Unban a user", id) },
+  "/api/auth/identities/{id}/metadata": { put: consoleRoute("Auth", "Set a user's metadata", { ...id, body: { metadata_public: { type: "object" }, metadata_admin: { type: "object" } } }) },
+  "/api/auth/identities/{id}/administrator": { put: consoleRoute("Auth", "Give or take administrator rights", { ...id, body: { "administrator*": { type: "boolean" } } }) },
+  "/api/auth/identities/{id}/reset-password": { post: consoleRoute("Auth", "Set a user's password", { ...id, description: "Also ends their sessions", body: { "password*": str } }) },
+  "/api/auth/identities/{id}/sessions": { delete: consoleRoute("Auth", "End a user's sessions", id) },
+  "/api/auth/identities/{id}/send-verification": { post: consoleRoute("Auth", "Email a verification code", id) },
+  "/api/auth/identities/{id}/send-recovery": { post: consoleRoute("Auth", "Email a recovery code", id) },
+  "/api/auth/identities/{id}/create-recovery-link": { post: consoleRoute("Auth", "Make a recovery link and code", id) },
+  "/api/auth/users/export": { get: consoleRoute("Auth", "Export users", { description: "Everyone as CSV or JSON, without passwords or tokens", query: { format: { type: "string", enum: ["json", "csv"] } } }) },
+  "/api/auth/users/import": { post: consoleRoute("Auth", "Import users", { body: { "users*": list(user) } }) },
+  "/api/auth/sessions": { get: consoleRoute("Auth", "List sessions", { query: pages }) },
+  "/api/auth/sessions/{id}": { delete: consoleRoute("Auth", "End a session", id) },
+  "/api/auth/sessions/{id}/extend": { patch: consoleRoute("Auth", "Extend a session", id) },
+  "/api/auth/email-templates": {
+    get: consoleRoute("Auth", "Get email templates"),
+    put: consoleRoute("Auth", "Change email templates", { body: { "templates*": { type: "object", description: "verification_code, recovery_code or invitation, each with subject and body" } } }),
+    delete: consoleRoute("Auth", "Put the default email templates back"),
+  },
+  "/api/auth/webhooks": {
+    get: consoleRoute("Auth", "Get sign-in webhooks", { description: "Secrets are never returned" }),
+    put: consoleRoute("Auth", "Replace sign-in webhooks", { body: { "webhooks*": list({ type: "object", properties: { id: str, name: str, url: str, events: list(str), secret: str, enabled: { type: "boolean" } } }) } }),
+  },
+  "/api/auth/webhooks/test": { post: consoleRoute("Auth", "Send a test event", { body: { "url*": str, id: str, secret: str, event: str } }) },
+  "/api/auth/recovery/complete": { post: { ...consoleRoute("Auth", "Set a new password with a recovery link", { admin: false, body: { "flow*": str, "code*": str, "password*": str } }), security: [] } },
+  "/api/auth/verification": { post: { ...consoleRoute("Auth", "Verify an email address", { admin: false, body: { "flow*": str, "code*": str } }), security: [] } },
+  "/api/keto/subject-tuples/{id}": { get: consoleRoute("Auth", "What a subject can access", { ...id, admin: false }) },
+  "/api/keto/who-can-access": { post: consoleRoute("Auth", "Who can access an object", { admin: false, body: { "namespace*": str, "object*": str } }) },
+  "/api/keto/relation-tuples/batch-delete": { post: consoleRoute("Auth", "Delete several tuples", { admin: false, description: "Up to 500. Organization owners and admins only", body: { "tuples*": list(tuple) } }) },
+  "/api/keto/relation-tuples/import": { post: consoleRoute("Auth", "Import tuples", { admin: false, description: "Up to 500. Organization owners and admins only", body: { "tuples*": list(tuple) } }) },
+  "/api/settings/general": {
+    get: consoleRoute("Settings", "Get the app name and environment label", { admin: false }),
+    post: consoleRoute("Settings", "Set the app name and environment label", { body: { "project_name*": str, "environment*": { type: "string", enum: ["development", "staging", "production"] } } }),
+  },
+  "/api/settings/dashboard-config": { get: consoleRoute("Settings", "Get the settings of this server", { admin: false, description: "Mail server details are only included for server administrators, and never the password" }) },
+  "/api/settings/smtp": { post: consoleRoute("Settings", "Set the mail server", { description: "An empty smtp_host removes it. Refused when SMTP_HOST is set on the server", body: { "smtp_host*": str, "smtp_port*": { type: "integer" }, smtp_user: str, smtp_pass: str, smtp_from: str } }) },
+  "/api/settings/test-email": { post: consoleRoute("Settings", "Send a test email to yourself") },
+  "/api/settings/profile": { patch: consoleRoute("Settings", "Change your display name", { admin: false, body: { "display_name*": str } }) },
+  "/api/settings/notifications": {
+    get: consoleRoute("Settings", "Get your notification choices", { admin: false }),
+    post: consoleRoute("Settings", "Set your notification choices", { admin: false, body: { "prefs*": { type: "object", properties: { security: { type: "boolean" }, team: { type: "boolean" } } } } }),
+  },
+  "/api/settings/export-sizes": { get: consoleRoute("Settings", "Size of your data exports", { admin: false }) },
+  "/api/settings/export": { post: consoleRoute("Settings", "Download your data", { admin: false, description: "database is an SQL file, storage a tar archive and config JSON without secrets", body: { "type*": { type: "string", enum: ["database", "storage", "config"] } } }) },
+  "/api/settings/danger/clear-audit-logs": { post: consoleRoute("Settings", "Clear your audit log", { admin: false }) },
+  "/api/settings/danger/clear-saved-queries": { post: consoleRoute("Settings", "Clear your saved queries", { admin: false }) },
+  "/api/settings/danger/reset-settings": { post: consoleRoute("Settings", "Reset your settings", { admin: false }) },
+  "/api/settings/danger/reset-server-settings": { post: consoleRoute("Settings", "Reset the settings of this server") },
+  "/api/settings/danger/delete-account": { post: consoleRoute("Settings", "Delete your account", { admin: false, body: { "confirm_email*": str } }) },
+};
 const noService = (name) => ({ description: `${name} is not configured` });
 
 export const openApiBase = {
@@ -79,6 +167,7 @@ export const openApiBase = {
   // PATH DEFINITIONS
   // ═══════════════════════════════════════════════════════════════════════════
   paths: {
+    ...accountPaths,
 
     // ─── SQL ───────────────────────────────────────────────────────────────
     "/sql": {
@@ -1855,51 +1944,6 @@ export const openApiBase = {
       },
     },
 
-    // ─── Auth Providers (features.js) ────────────────────────────────────
-    "/api/auth/providers/config": {
-      get: {
-        tags: ["Auth"],
-        summary: "Get auth provider config",
-        description: "Returns the current authentication provider configuration (social logins, OIDC, SAML).",
-        security: [{ SessionAuth: [] }],
-        responses: {
-          200: ok("Provider configuration"),
-          401: noSession,
-          500: noDb,
-        },
-      },
-      post: {
-        tags: ["Auth"],
-        summary: "Update auth provider config",
-        description: "Update authentication provider settings (enable/disable social logins, configure OIDC).",
-        security: [{ SessionAuth: [] }],
-        requestBody: {
-          required: true,
-          content: { "application/json": { schema: { type: "object" } } },
-        },
-        responses: {
-          200: ok("Configuration updated"),
-          400: err("Invalid configuration"),
-          401: noSession,
-          500: noDb,
-        },
-      },
-    },
-
-    "/api/auth/providers": {
-      get: {
-        tags: ["Auth"],
-        summary: "List auth providers",
-        description: "List all supported authentication providers with their enabled status.",
-        security: [{ SessionAuth: [] }],
-        responses: {
-          200: ok("Provider list"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
     "/api/auth/audit-logs": {
       get: {
         tags: ["Auth"],
@@ -2381,482 +2425,6 @@ export const openApiBase = {
     },
 
     // ─── Auth Admin (auth.js) ────────────────────────────────────────────
-    "/api/auth/login-history": {
-      get: {
-        tags: ["Auth"],
-        summary: "Login history",
-        description: "Returns recent login attempts with success/failure status, IP, and user agent. Admin only.",
-        security: [{ SessionAuth: [] }],
-        responses: {
-          200: okArr("Login history entries"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/auth/stats": {
-      get: {
-        tags: ["Auth"],
-        summary: "Auth statistics",
-        description: "Returns authentication statistics: total identities, MAU, login success rate, MFA adoption. Admin only.",
-        security: [{ SessionAuth: [] }],
-        responses: {
-          200: ok("Auth statistics"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/auth/security-config": {
-      get: {
-        tags: ["Auth"],
-        summary: "Security configuration",
-        description: "Returns Kratos security configuration: password policy, session lifespan, CSRF settings. Admin only.",
-        security: [{ SessionAuth: [] }],
-        responses: {
-          200: ok("Security config"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/auth/schemas": {
-      get: {
-        tags: ["Auth"],
-        summary: "List identity schemas",
-        description: "List all configured identity schemas in Kratos. Admin only.",
-        security: [{ SessionAuth: [] }],
-        responses: {
-          200: okArr("Identity schemas"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/auth/schemas/{id}": {
-      get: {
-        tags: ["Auth"],
-        summary: "Get identity schema",
-        description: "Get a specific identity schema by ID. Admin only.",
-        security: [{ SessionAuth: [] }],
-        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
-        responses: {
-          200: ok("Identity schema"),
-          404: { description: "Schema not found" },
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/auth/identities": {
-      get: {
-        tags: ["Auth"],
-        summary: "List identities (dashboard)",
-        description: "List all identities with pagination and search. Admin only.",
-        security: [{ SessionAuth: [] }],
-        parameters: [
-          { name: "page_size", in: "query", schema: { type: "integer", default: 50 } },
-          { name: "page_token", in: "query", schema: { type: "string" } },
-          { name: "q", in: "query", schema: { type: "string" }, description: "Search by email or name" },
-        ],
-        responses: {
-          200: ok("Identity list"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-      post: {
-        tags: ["Auth"],
-        summary: "Create identity",
-        description: "Create a new identity with specified traits and optional credentials. Admin only.",
-        security: [{ SessionAuth: [] }],
-        requestBody: {
-          required: true,
-          content: { "application/json": { schema: { type: "object", required: ["traits"], properties: { traits: { type: "object" }, credentials: { type: "object" }, schema_id: { type: "string" } } } } },
-        },
-        responses: {
-          200: ok("Identity created"),
-          400: err("Validation error"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/auth/identities/batch-action": {
-      post: {
-        tags: ["Auth"],
-        summary: "Batch identity action",
-        description: "Perform a batch action on multiple identities (delete, ban, unban). Admin only.",
-        security: [{ SessionAuth: [] }],
-        requestBody: {
-          required: true,
-          content: { "application/json": { schema: { type: "object", required: ["ids", "action"], properties: { ids: { type: "array", items: { type: "string" } }, action: { type: "string", enum: ["delete", "ban", "unban"] } } } } },
-        },
-        responses: {
-          200: ok("Batch action completed"),
-          400: err("Invalid action or empty IDs"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/auth/identities/{id}/state": {
-      patch: {
-        tags: ["Auth"],
-        summary: "Update identity state",
-        description: "Set an identity's state (active/inactive). Admin only.",
-        security: [{ SessionAuth: [] }],
-        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
-        requestBody: {
-          required: true,
-          content: { "application/json": { schema: { type: "object", required: ["state"], properties: { state: { type: "string", enum: ["active", "inactive"] } } } } },
-        },
-        responses: {
-          200: ok("State updated"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/auth/identities/{id}/metadata": {
-      put: {
-        tags: ["Auth"],
-        summary: "Update identity metadata",
-        description: "Update an identity's admin metadata. Admin only.",
-        security: [{ SessionAuth: [] }],
-        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
-        requestBody: {
-          required: true,
-          content: { "application/json": { schema: { type: "object" } } },
-        },
-        responses: {
-          200: ok("Metadata updated"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/auth/identities/{id}/ban": {
-      post: {
-        tags: ["Auth"],
-        summary: "Ban identity",
-        description: "Ban an identity, preventing all future logins. Admin only.",
-        security: [{ SessionAuth: [] }],
-        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
-        responses: {
-          200: ok("Identity banned"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/auth/identities/{id}/unban": {
-      post: {
-        tags: ["Auth"],
-        summary: "Unban identity",
-        description: "Remove ban from an identity, restoring login access. Admin only.",
-        security: [{ SessionAuth: [] }],
-        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
-        responses: {
-          200: ok("Identity unbanned"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/auth/identities/{id}": {
-      get: {
-        tags: ["Auth"],
-        summary: "Get identity (dashboard)",
-        description: "Get a single identity with full details including credentials and sessions. Admin only.",
-        security: [{ SessionAuth: [] }],
-        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
-        responses: {
-          200: ok("Identity details"),
-          404: { description: "Identity not found" },
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-      delete: {
-        tags: ["Auth"],
-        summary: "Delete identity",
-        description: "Permanently delete an identity and all associated sessions. Admin only.",
-        security: [{ SessionAuth: [] }],
-        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
-        responses: {
-          200: ok("Identity deleted"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/auth/identities/{id}/reset-password": {
-      post: {
-        tags: ["Auth"],
-        summary: "Reset identity password",
-        description: "Set a new password for an identity. Admin only.",
-        security: [{ SessionAuth: [] }],
-        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
-        requestBody: {
-          required: true,
-          content: { "application/json": { schema: { type: "object", required: ["password"], properties: { password: { type: "string" } } } } },
-        },
-        responses: {
-          200: ok("Password reset"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/auth/identities/{id}/sessions": {
-      delete: {
-        tags: ["Auth"],
-        summary: "Revoke identity sessions",
-        description: "Revoke all active sessions for an identity, forcing re-login. Admin only.",
-        security: [{ SessionAuth: [] }],
-        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
-        responses: {
-          200: ok("Sessions revoked"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/auth/identities/{id}/impersonate": {
-      post: {
-        tags: ["Auth"],
-        summary: "Impersonate identity",
-        description: "Create a session as another identity for debugging purposes. Admin only.",
-        security: [{ SessionAuth: [] }],
-        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
-        responses: {
-          200: ok("Impersonation session created"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/auth/identities/{id}/send-verification": {
-      post: {
-        tags: ["Auth"],
-        summary: "Send verification email",
-        description: "Send an email verification link to an identity. Admin only.",
-        security: [{ SessionAuth: [] }],
-        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
-        responses: {
-          200: ok("Verification email sent"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/auth/identities/{id}/send-recovery": {
-      post: {
-        tags: ["Auth"],
-        summary: "Send recovery email",
-        description: "Send a password recovery email to an identity. Admin only.",
-        security: [{ SessionAuth: [] }],
-        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
-        responses: {
-          200: ok("Recovery email sent"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/auth/identities/{id}/create-recovery-link": {
-      post: {
-        tags: ["Auth"],
-        summary: "Create recovery link",
-        description: "Generate a one-time recovery link for an identity without sending email. Admin only.",
-        security: [{ SessionAuth: [] }],
-        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
-        responses: {
-          200: ok("Recovery link"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/auth/users/export": {
-      get: {
-        tags: ["Auth"],
-        summary: "Export users",
-        description: "Export all identities as JSON or CSV. Admin only.",
-        security: [{ SessionAuth: [] }],
-        parameters: [
-          { name: "format", in: "query", schema: { type: "string", enum: ["json", "csv"], default: "json" } },
-        ],
-        responses: {
-          200: { description: "User export file" },
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/auth/users/import": {
-      post: {
-        tags: ["Auth"],
-        summary: "Import users",
-        description: "Bulk import identities from JSON. Admin only.",
-        security: [{ SessionAuth: [] }],
-        requestBody: {
-          required: true,
-          content: { "application/json": { schema: { type: "object", required: ["identities"], properties: { identities: { type: "array", items: { type: "object" } } } } } },
-        },
-        responses: {
-          200: ok("Import results"),
-          400: err("Invalid import data"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/auth/sessions": {
-      get: {
-        tags: ["Auth"],
-        summary: "List active sessions",
-        description: "List all active sessions across all identities. Admin only.",
-        security: [{ SessionAuth: [] }],
-        parameters: [
-          { name: "page_size", in: "query", schema: { type: "integer", default: 50 } },
-          { name: "page_token", in: "query", schema: { type: "string" } },
-        ],
-        responses: {
-          200: ok("Session list"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/auth/sessions/{id}": {
-      delete: {
-        tags: ["Auth"],
-        summary: "Revoke session",
-        description: "Revoke a specific session by ID. Admin only.",
-        security: [{ SessionAuth: [] }],
-        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
-        responses: {
-          200: ok("Session revoked"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/auth/sessions/{id}/extend": {
-      patch: {
-        tags: ["Auth"],
-        summary: "Extend session",
-        description: "Extend a session's expiry time. Admin only.",
-        security: [{ SessionAuth: [] }],
-        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
-        responses: {
-          200: ok("Session extended"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/auth/email-templates": {
-      get: {
-        tags: ["Auth"],
-        summary: "Get email templates",
-        description: "Returns the current email template configuration for verification, recovery, etc. Admin only.",
-        security: [{ SessionAuth: [] }],
-        responses: {
-          200: ok("Email templates"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-      put: {
-        tags: ["Auth"],
-        summary: "Update email templates",
-        description: "Update email templates for authentication flows. Admin only.",
-        security: [{ SessionAuth: [] }],
-        requestBody: {
-          required: true,
-          content: { "application/json": { schema: { type: "object" } } },
-        },
-        responses: {
-          200: ok("Templates updated"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/auth/webhooks": {
-      get: {
-        tags: ["Auth"],
-        summary: "Get auth webhooks",
-        description: "Returns Kratos webhook configuration for auth events. Admin only.",
-        security: [{ SessionAuth: [] }],
-        responses: {
-          200: ok("Auth webhook config"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-      put: {
-        tags: ["Auth"],
-        summary: "Update auth webhooks",
-        description: "Configure webhooks triggered by authentication events. Admin only.",
-        security: [{ SessionAuth: [] }],
-        requestBody: {
-          required: true,
-          content: { "application/json": { schema: { type: "object" } } },
-        },
-        responses: {
-          200: ok("Webhooks updated"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/auth/webhooks/test": {
-      post: {
-        tags: ["Auth"],
-        summary: "Test auth webhook",
-        description: "Send a test event to the configured auth webhook URL. Admin only.",
-        security: [{ SessionAuth: [] }],
-        requestBody: {
-          required: true,
-          content: { "application/json": { schema: { type: "object", required: ["url"], properties: { url: { type: "string", format: "uri" } } } } },
-        },
-        responses: {
-          200: ok("Test result"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
     // ─── Keto Dashboard (keto.js + auth.js) ──────────────────────────────
     "/api/keto/health": {
       get: {
@@ -3027,75 +2595,6 @@ export const openApiBase = {
           400: err("Content is required"),
           401: noSession,
           500: noDb,
-        },
-      },
-    },
-
-    "/api/keto/subject-tuples/{subjectId}": {
-      get: {
-        tags: ["Auth"],
-        summary: "Get subject tuples",
-        description: "List all relation tuples where the given subject appears. Admin only.",
-        security: [{ SessionAuth: [] }],
-        parameters: [{ name: "subjectId", in: "path", required: true, schema: { type: "string" } }],
-        responses: {
-          200: ok("Subject tuples"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/keto/who-can-access": {
-      post: {
-        tags: ["Auth"],
-        summary: "Who can access",
-        description: "Find all subjects who have a given relation on an object. Admin only.",
-        security: [{ SessionAuth: [] }],
-        requestBody: {
-          required: true,
-          content: { "application/json": { schema: { type: "object", required: ["namespace", "object", "relation"], properties: { namespace: { type: "string" }, object: { type: "string" }, relation: { type: "string" } } } } },
-        },
-        responses: {
-          200: ok("Access list"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/keto/relation-tuples/batch-delete": {
-      post: {
-        tags: ["Auth"],
-        summary: "Batch delete tuples",
-        description: "Delete multiple relation tuples at once. Admin only.",
-        security: [{ SessionAuth: [] }],
-        requestBody: {
-          required: true,
-          content: { "application/json": { schema: { type: "object", required: ["tuples"], properties: { tuples: { type: "array", items: { type: "object" } } } } } },
-        },
-        responses: {
-          200: ok("Tuples deleted"),
-          401: noSession,
-          403: adminOnly,
-        },
-      },
-    },
-
-    "/api/keto/relation-tuples/import": {
-      post: {
-        tags: ["Auth"],
-        summary: "Import relation tuples",
-        description: "Bulk import relation tuples from a JSON array. Admin only.",
-        security: [{ SessionAuth: [] }],
-        requestBody: {
-          required: true,
-          content: { "application/json": { schema: { type: "object", required: ["tuples"], properties: { tuples: { type: "array", items: { type: "object" } } } } } },
-        },
-        responses: {
-          200: ok("Import results"),
-          401: noSession,
-          403: adminOnly,
         },
       },
     },
@@ -4906,143 +4405,6 @@ export const openApiBase = {
       },
     },
 
-    "/api/settings/general": {
-      get: {
-        tags: ["Settings"],
-        summary: "Get general settings",
-        description: "Returns general platform settings (project name, timezone, etc.).",
-        security: [{ SessionAuth: [] }],
-        responses: {
-          200: ok("General settings"),
-          401: noSession,
-          500: noDb,
-        },
-      },
-      post: {
-        tags: ["Settings"],
-        summary: "Update general settings",
-        description: "Update general platform settings.",
-        security: [{ SessionAuth: [] }],
-        requestBody: {
-          required: true,
-          content: { "application/json": { schema: { type: "object" } } },
-        },
-        responses: {
-          200: ok("Settings updated"),
-          401: noSession,
-          500: noDb,
-        },
-      },
-    },
-
-    "/api/settings/smtp": {
-      get: {
-        tags: ["Settings"],
-        summary: "Get SMTP settings",
-        description: "Returns SMTP configuration (host, port, sender) with password masked.",
-        security: [{ SessionAuth: [] }],
-        responses: {
-          200: ok("SMTP settings"),
-          401: noSession,
-          500: noDb,
-        },
-      },
-      post: {
-        tags: ["Settings"],
-        summary: "Update SMTP settings",
-        description: "Configure SMTP settings for outbound emails.",
-        security: [{ SessionAuth: [] }],
-        requestBody: {
-          required: true,
-          content: { "application/json": { schema: { type: "object", required: ["host", "port", "from_email"], properties: { host: { type: "string" }, port: { type: "integer" }, from_email: { type: "string" }, from_name: { type: "string" }, username: { type: "string" }, password: { type: "string" } } } } },
-        },
-        responses: {
-          200: ok("SMTP settings updated"),
-          401: noSession,
-          500: noDb,
-        },
-      },
-    },
-
-    "/api/settings/test-email": {
-      post: {
-        tags: ["Settings"],
-        summary: "Send test email",
-        description: "Send a test email to verify SMTP configuration.",
-        security: [{ SessionAuth: [] }],
-        requestBody: {
-          required: true,
-          content: { "application/json": { schema: { type: "object", required: ["to"], properties: { to: { type: "string", format: "email" } } } } },
-        },
-        responses: {
-          200: ok("Test email sent"),
-          400: err("SMTP not configured"),
-          401: noSession,
-        },
-      },
-    },
-
-    "/api/audit-logs": {
-      get: {
-        tags: ["Audit"],
-        summary: "Search audit logs (dashboard)",
-        description: "Query audit logs with optional filters by action, resource, and time range.",
-        security: [{ SessionAuth: [] }],
-        parameters: [
-          { name: "limit", in: "query", schema: { type: "integer", default: 50, maximum: 200 } },
-          { name: "action", in: "query", schema: { type: "string" } },
-          { name: "since", in: "query", schema: { type: "string", format: "date-time" } },
-        ],
-        responses: {
-          200: ok("Audit log entries"),
-          401: noSession,
-          500: noDb,
-        },
-      },
-    },
-
-    "/api/settings/danger/clear-saved-queries": {
-      post: {
-        tags: ["Settings"],
-        summary: "Clear saved queries",
-        description: "Delete all saved queries. Danger zone operation.",
-        security: [{ SessionAuth: [] }],
-        responses: {
-          200: ok("Saved queries cleared"),
-          401: noSession,
-          500: noDb,
-        },
-      },
-    },
-
-    "/api/settings/danger/clear-usage-snapshots": {
-      post: {
-        tags: ["Settings"],
-        summary: "Clear usage snapshots",
-        description: "Delete all usage snapshot history. Danger zone operation.",
-        security: [{ SessionAuth: [] }],
-        responses: {
-          200: ok("Snapshots cleared"),
-          401: noSession,
-          500: noDb,
-        },
-      },
-    },
-
-    "/api/settings/danger/clear-audit-logs": {
-      post: {
-        tags: ["Settings"],
-        summary: "Clear audit logs",
-        description: "Delete all audit log entries. Danger zone operation.",
-        security: [{ SessionAuth: [] }],
-        responses: {
-          200: ok("Audit logs cleared"),
-          401: noSession,
-          500: noDb,
-        },
-      },
-    },
-
     "/api/metrics/services": {
       get: {
         tags: ["Management"],
@@ -5251,106 +4613,6 @@ export const openApiBase = {
         description: "Returns dev mode status and current tenant information.",
         responses: {
           200: ok("Dev status"),
-        },
-      },
-    },
-
-    // ─── Notification Preferences ──────────────────────────
-    "/api/settings/notifications": {
-      get: {
-        tags: ["Settings"],
-        summary: "Get notification preferences",
-        description: "Returns the current tenant's notification preferences (security, usage, billing, team, deploy emails).",
-        security: [{ SessionAuth: [] }],
-        responses: {
-          200: ok("Notification preferences"),
-          401: noSession,
-          500: noDb,
-        },
-      },
-      post: {
-        tags: ["Settings"],
-        summary: "Update notification preferences",
-        description: "Update notification preference toggles for the current tenant.",
-        security: [{ SessionAuth: [] }],
-        requestBody: {
-          required: true,
-          content: { "application/json": { schema: { type: "object", required: ["prefs"], properties: { prefs: { type: "object", properties: { security_email: { type: "boolean" }, usage_email: { type: "boolean" }, billing_email: { type: "boolean" }, team_email: { type: "boolean" }, deploy_email: { type: "boolean" } } } } } } },
-        },
-        responses: {
-          200: ok("Preferences updated"),
-          400: err("Invalid preferences"),
-          401: noSession,
-          500: noDb,
-        },
-      },
-    },
-
-    // ─── Export (billing.js) ─────────────────────────────────────────────
-    "/api/settings/export-sizes": {
-      get: {
-        tags: ["Settings"],
-        summary: "Get export sizes",
-        description: "Returns estimated export sizes for database, storage, and auth identity data.",
-        security: [{ SessionAuth: [] }],
-        responses: {
-          200: { description: "Export size estimates", content: { "application/json": { schema: { type: "object", properties: { database_mb: { type: "number" }, storage_mb: { type: "number" }, storage_objects: { type: "integer" }, auth_identities: { type: "integer" } } } } } },
-          401: noSession,
-          500: noDb,
-        },
-      },
-    },
-
-    "/api/settings/export": {
-      post: {
-        tags: ["Settings"],
-        summary: "Export data",
-        description: "Export platform data by type: config (settings + webhooks + saved queries), auth (Kratos identities), database (instructions), or storage (instructions).",
-        security: [{ SessionAuth: [] }],
-        requestBody: {
-          required: true,
-          content: { "application/json": { schema: { type: "object", required: ["type"], properties: { type: { type: "string", enum: ["database", "storage", "auth", "config"] } } } } },
-        },
-        responses: {
-          200: { description: "Exported data as JSON download or instructions" },
-          400: err("Invalid export type or service not configured"),
-          401: noSession,
-          500: noDb,
-        },
-      },
-    },
-
-    // ─── Danger Zone: Reset Settings (billing.js) ────────────────────────
-    "/api/settings/danger/reset-settings": {
-      post: {
-        tags: ["Settings"],
-        summary: "Reset all settings",
-        description: "Delete all billing_config settings except plan and subscription fields. Irreversible.",
-        security: [{ SessionAuth: [] }],
-        responses: {
-          200: { description: "Settings reset", content: { "application/json": { schema: { type: "object", properties: { ok: { type: "boolean" }, cleared: { type: "integer" } } } } } },
-          401: noSession,
-          500: noDb,
-        },
-      },
-    },
-
-    // ─── Account Deletion (billing.js) ───────────────────────────────────
-    "/api/settings/account": {
-      delete: {
-        tags: ["Settings"],
-        summary: "Delete account",
-        description: "Permanently delete the current tenant's account, data, and Kratos identity. Requires email confirmation.",
-        security: [{ SessionAuth: [] }],
-        requestBody: {
-          required: true,
-          content: { "application/json": { schema: { type: "object", required: ["confirm_email"], properties: { confirm_email: { type: "string", format: "email", description: "Must match the account email" } } } } },
-        },
-        responses: {
-          200: ok("Account deleted"),
-          400: err("Email confirmation does not match"),
-          401: noSession,
-          500: noDb,
         },
       },
     },

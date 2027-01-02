@@ -47,15 +47,10 @@ export async function kratosAdminRequest(pathname, options = {}) {
     throw Object.assign(new Error(await parseKratosError(response)), { status: response.status });
   }
 
-  const contentType = response.headers.get("content-type") || "";
-  if (options.includeHeaders) {
-    const data = contentType.includes("application/json") ? await response.json() : null;
-    return { data, headers: response.headers };
-  }
-  if (contentType.includes("application/json")) {
-    return response.json();
-  }
-  return null;
+  // Some answers without a body still say they are JSON.
+  const text = (response.headers.get("content-type") || "").includes("application/json") ? await response.text() : "";
+  const data = text ? JSON.parse(text) : null;
+  return options.includeHeaders ? { data, headers: response.headers } : data;
 }
 
 /** Parse Kratos Link header to extract next/prev page tokens */
@@ -68,7 +63,7 @@ export function parseLinkHeader(linkHeader) {
     if (!match) continue;
     const [, url, rel] = match;
     try {
-      const parsed = new URL(url);
+      const parsed = new URL(url, "http://kratos"); // Kratos sends a path without a host
       const token = parsed.searchParams.get("page_token");
       if (token && (rel === "next" || rel === "prev")) {
         result[rel] = token;

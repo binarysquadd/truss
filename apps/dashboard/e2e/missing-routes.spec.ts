@@ -20,10 +20,10 @@ for (const [area, first] of [["Authentication", "Overview"], ["Settings", "Accou
   });
 }
 
-test("a saved link to a screen that is not there opens the first one", async ({ page }) => {
+test("a saved link opens its screen", async ({ page }) => {
   await loadDashboard(page);
   const home = new URL(page.url()).pathname.replace(/\/home.*$/, "");
-  for (const [path, label] of [["auth/users", "Overview"], ["settings/general", "Account"]]) {
+  for (const [path, label] of [["auth/users", "Users"], ["settings/general", "General"]]) {
     await page.goto(`${home}/${path}`);
     await expect(page.locator("button.truss-nav-btn.bg-slate-800").filter({ hasText: label })).toBeVisible();
   }

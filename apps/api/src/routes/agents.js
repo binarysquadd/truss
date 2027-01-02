@@ -2,6 +2,7 @@ import express from "express";
 import http from "node:http";
 import https from "node:https";
 import { getPool } from "../lib/state.js";
+import { notify } from "../lib/email.js";
 import { ensureInternalSchema } from "../lib/internal.js";
 import { logSecurityEvent } from "../lib/observability.js";
 import { introspectToken } from "../lib/hydra.js";
@@ -214,6 +215,7 @@ router.post("/api/agents/connect", async (req, res) => {
 
     const { grant, code } = await approve(request, { tenantId: person.tenantId, projectId: person.projectId, permissions }, config);
     await auditAgent("agent.approve", grant, req.tenant.email, { permissions, redirect_host: grant.redirect_host });
+    notify(req.tenant.id, "security", { subject: "An AI agent was connected", lines: [`The agent "${grant.client_name}" now has access to one of your projects.`, "If this was not you, remove it on the Agents page and change your password."] });
     return res.json({ redirect_to: redirectWith(request.redirect, config, { code }) });
   } catch (err) {
     return connectError(res, err);

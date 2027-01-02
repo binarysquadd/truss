@@ -662,10 +662,6 @@ export function apiFetch(url: string, opts: RequestInit = {}): Promise<Response>
 // VITE_IS_PLATFORM=true. (Mirrors Supabase's IS_PLATFORM / Appwrite's isCloud.)
 export const IS_PLATFORM = import.meta.env.VITE_IS_PLATFORM === "true";
 
-// Authentication and Settings screens whose API exists only in Truss Cloud.
-const CLOUD_VIEWS = ["users", "providers", "sessions", "general", "notifications", "data-export"];
-export const hasView = (view: string) => IS_PLATFORM || !CLOUD_VIEWS.includes(view);
-
 export function resolveApiBaseUrl() {
   const configured = import.meta.env.VITE_API_BASE_URL;
   if (configured) {
@@ -691,7 +687,9 @@ export function makeId(prefix: string) {
 
 export function toCsv(result: QueryResult) {
   const escapeCsv = (value: unknown) => {
-    const text = value === null || value === undefined ? "" : String(value);
+    const raw = value === null || value === undefined ? "" : String(value);
+    // Spreadsheets run text that starts like a formula; numbers stay numbers.
+    const text = /^[=+\-@\t\r]/.test(raw) && !/^[+-]?\d+(\.\d+)?(e[+-]?\d+)?$/i.test(raw) ? `'${raw}` : raw;
     return `"${text.replace(/"/g, '""')}"`;
   };
 
@@ -701,6 +699,23 @@ export function toCsv(result: QueryResult) {
   ];
 
   return lines.join("\n");
+}
+
+/** Reads CSV with quoted fields into rows of trimmed text. */
+export function parseCsv(text: string): string[][] {
+  const rows: string[][] = [[""]];
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const row = rows[rows.length - 1];
+    const c = text[i];
+    if (quoted && c === '"' && text[i + 1] === '"') { row[row.length - 1] += '"'; i++; }
+    else if (c === '"' && (quoted || !row[row.length - 1].trim())) quoted = !quoted;
+    else if (quoted) row[row.length - 1] += c;
+    else if (c === ",") row.push("");
+    else if (c === "\n") rows.push([""]);
+    else if (c !== "\r") row[row.length - 1] += c;
+  }
+  return rows.map((row) => row.map((field) => field.trim())).filter((row) => row.some(Boolean));
 }
 
 export function downloadFile(filename: string, content: string, mimeType: string) {
@@ -778,9 +793,8 @@ export async function saveConnectionProfileToApi(apiBaseUrl: string, name: strin
 }
 
 export async function deleteAllConnectionProfilesFromApi(apiBaseUrl: string, profiles: ConnectionProfile[]): Promise<void> {
-  await Promise.all(profiles.map(p =>
-    apiFetch(`${apiBaseUrl}/api/connections/${p.id}`, { method: "DELETE" }).catch(() => {})
-  ));
+  const answers = await Promise.all(profiles.map(p => apiFetch(`${apiBaseUrl}/api/connections/${p.id}`, { method: "DELETE" })));
+  if (answers.some(r => !r.ok && r.status !== 404)) throw new Error("Not every connection could be removed.");
 }
 
 // ---------------------------------------------------------------------------

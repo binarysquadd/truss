@@ -409,16 +409,11 @@ export function useAuth(apiBaseUrl: string) {
     try {
       await apiFetch(`${apiBaseUrl}/api/auth/logout`, { method: "POST" });
     } catch { /* ignore */ }
-    setSession(null);
-    setPermissions(null);
     setDemoMode(false);
     deleteCookie("truss_csrf");
-    setAuthScreenView("login");
-    setAuthGateError("");
-    setAuthCodeSent(false);
-    // Clean URL — navigate to /login so user sees a fresh auth screen
+    // A full page load, so nothing of this account stays in memory for the next person.
     const base = window.location.pathname.match(/^(\/(?:proxy\/\d+\/)?absproxy\/\d+)/)?.[1] || "";
-    window.history.replaceState(null, "", `${base}/login`);
+    window.location.replace(`${base}/login`);
   }, [apiBaseUrl]);
 
   const handleDevTenantSwitch = useCallback(async (tenantId: string) => {
@@ -480,6 +475,14 @@ export function useAuth(apiBaseUrl: string) {
 
   // Whoever signed up and is signed out later gets the sign-in form, not the sign-up form.
   useEffect(() => { if (session) setAuthScreenView("login"); }, [session]);
+
+  // Somebody else signing in after an expired session starts with a fresh page.
+  const lastAccount = useRef<string | null>(null);
+  useEffect(() => {
+    if (!session) return;
+    if (lastAccount.current && lastAccount.current !== session.id) window.location.reload();
+    lastAccount.current = session.id;
+  }, [session]);
 
   // Permissions fetch after session
   useEffect(() => {
