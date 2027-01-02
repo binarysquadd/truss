@@ -560,13 +560,15 @@ services:
   # WebSocket realtime, and orchestrates Kratos/Keto/RustFS.
 
   truss-api:
-    # Published image (Intel/AMD only), no repo clone needed. To build from source instead
+    # Published image, no repo clone needed. To build from source instead
     # (requires the repo cloned), comment `image:` and uncomment the `build:` block.
     image: ghcr.io/binarysquadd/truss-api:${TRUSS_VERSION:-0.5.0} # x-release-please-version
     # build:
     #   context: .
     #   dockerfile: Dockerfile
     restart: unless-stopped
+    # Time to finish queue deliveries that are already under way.
+    stop_grace_period: 30s
     depends_on:
       postgres:
         condition: service_healthy
@@ -681,6 +683,8 @@ services:
       OATHKEEPER_RULES_PATH: /etc/oathkeeper-rules/rules.json
       # Private addresses that gateway rules may forward to, such as host.docker.internal:8080
       GATEWAY_ALLOWED_UPSTREAMS: "${GATEWAY_ALLOWED_UPSTREAMS:-}"
+      # Private addresses that queues and webhooks may send to, such as host.docker.internal:8080
+      DELIVERY_ALLOWED_HOSTS: "${DELIVERY_ALLOWED_HOSTS:-}"
 
       # ── RustFS (storage) — internal Docker DNS ──
       STORAGE_S3_ENDPOINT: http://rustfs:9000

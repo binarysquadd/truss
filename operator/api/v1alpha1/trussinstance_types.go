@@ -183,7 +183,7 @@ type MCPSpec struct {
 	ReadOnly bool `json:"readOnly,omitempty"`
 
 	// toolsets limits which tools are exposed. Empty means all.
-	// +kubebuilder:validation:items:Enum=database;diagnostics;auth;platform
+	// +kubebuilder:validation:items:Enum=database;diagnostics;queues;auth;platform
 	// +optional
 	Toolsets []string `json:"toolsets,omitempty"`
 

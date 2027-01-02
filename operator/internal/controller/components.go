@@ -152,6 +152,10 @@ func apiEnv(ti *appsv1alpha1.TrussInstance) []corev1.EnvVar {
 	if ti.Spec.Backup.Enabled && ti.Spec.Dependencies.Postgres.Mode == "managed" {
 		env = append(env, corev1.EnvVar{Name: "TRUSS_INSTANCE", Value: ti.Namespace + "/" + ti.Name})
 	}
+	// A restored database holds messages its original may have handled, so queues wait for a decision.
+	if r := ti.Spec.Restore; r != nil {
+		env = append(env, corev1.EnvVar{Name: "TRUSS_RESTORED_FROM", Value: r.From + "@" + r.TargetTime})
+	}
 	// Activates the app's OpenTelemetry export (traces + OTLP metric/log push). Without it
 	// the app still serves /metrics and stdout logs; it just pushes nothing.
 	if ti.Spec.Observability.OTLPEndpoint != "" {

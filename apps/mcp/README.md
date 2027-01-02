@@ -104,7 +104,7 @@ Row filters are PostgREST-style, e.g. `{ "status": "eq.active" }`.
 | Setting | Default | Effect |
 |---|---|---|
 | `TRUSS_MCP_READ_ONLY` | `false` | `true` hides every tool that can change data |
-| `TRUSS_MCP_TOOLSETS` | all | Comma-separated: `database`, `diagnostics`, `auth`, `platform` |
+| `TRUSS_MCP_TOOLSETS` | all | Comma-separated: `database`, `diagnostics`, `queues`, `auth`, `platform` |
 | `TRUSS_MCP_MAX_CHARS` | `60000` | Longest reply before it is cut, with a note telling the agent |
 
 Over HTTP, a caller can narrow its own connection further:

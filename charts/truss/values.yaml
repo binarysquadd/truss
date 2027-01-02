@@ -115,7 +115,7 @@ mcp:
   browserSignIn: true
   # true = hide every tool that can change data, whatever key the caller uses.
   readOnly: false
-  # Limit what is exposed: database, diagnostics, auth, platform. Empty = all.
+  # Limit what is exposed: database, diagnostics, queues, auth, platform. Empty = all.
   toolsets: []
   # Optional separate Ingress for callers with a service_role key. Browser sign-in uses publicUrl
   # and does not need it. Use TLS: the key is sent with every request.
@@ -135,6 +135,9 @@ api:
   #   - name: OTEL_EXPORTER_OTLP_HEADERS
   #     valueFrom: { secretKeyRef: { name: my-otlp, key: headers } }
   extraEnv: []
+  # Private addresses that queues and webhooks may send to, as host:port, separated by commas.
+  # Everything else private is refused. Example: "my-app.default.svc:8080"
+  deliveryAllowedHosts: ""
   # Pod annotations, for example for an agent that finds /metrics by annotation.
   podAnnotations: {}
 

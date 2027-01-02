@@ -326,6 +326,7 @@ spec:
                           enum:
                           - database
                           - diagnostics
+                          - queues
                           - auth
                           - platform
                           type: string
@@ -1092,6 +1093,7 @@ spec:
                           enum:
                           - database
                           - diagnostics
+                          - queues
                           - auth
                           - platform
                           type: string

@@ -8,6 +8,7 @@ import { z } from "zod";
 const seg = encodeURIComponent;
 const table = z.string().describe("Table name in the public schema");
 const id = z.string().min(1);
+const queue = z.string().describe("Queue name");
 const filters = z.record(z.string(), z.string()).describe("PostgREST-style filters, e.g. { \"status\": \"eq.active\", \"age\": \"gte.18\" }. Operators: eq, neq, gt, gte, lt, lte, like, ilike, is, in.(a,b)");
 const limit = z.number().int().positive().max(200).optional();
 
@@ -29,6 +30,7 @@ const sameColumns = (rows) => {
 export const TOOLSETS = {
   database: "Schema, read-only SQL and table rows",
   diagnostics: "Slow queries, locks, connections, table health and advisors",
+  queues: "Queues and their messages",
   auth: "Users, API keys and OAuth2 clients",
   platform: "Projects, storage, webhooks, realtime, gateway, branches, backups, usage and audit logs",
 };
@@ -110,6 +112,42 @@ export const TOOLS = [
       const [exposed, overview] = await Promise.all([api("GET", "/v1/advisors/rls"), api("GET", "/v1/advisors/security")]);
       return { exposed_tables: exposed, overview };
     } },
+
+  // ── queues ──
+  { name: "truss_list_queues", set: "queues", access: "read", routes: ["GET /v1/queues"],
+    description: "List queues with waiting, scheduled, in-progress and dead counts, the age of the oldest waiting message, settings, and delivery to a URL if there is one.",
+    input: {}, run: (api) => api("GET", "/v1/queues") },
+  { name: "truss_get_queue", set: "queues", access: "read", routes: ["GET /v1/queues/:queue"],
+    description: "One queue: counts, settings and the state of its URL.",
+    input: { queue }, run: (api, a) => api("GET", `/v1/queues/${seg(a.queue)}`) },
+  { name: "truss_list_queue_messages", set: "queues", access: "read", routes: ["GET /v1/queues/:queue/messages"],
+    description: "List messages in one state, newest first, with the start of each body. Dead messages also say why they failed. Looking does not take a message from its worker.",
+    input: { queue, state: z.enum(["waiting", "scheduled", "in_progress", "done", "dead"]).default("dead"), limit: z.number().int().positive().max(100).default(20), ordering_key: z.string().optional(), cursor: z.string().optional().describe("next_cursor from the last answer") },
+    run: (api, { queue: name, ...query }) => api("GET", `/v1/queues/${seg(name)}/messages`, { query }) },
+  { name: "truss_get_queue_message", set: "queues", access: "read", routes: ["GET /v1/queues/:queue/messages/:id"],
+    description: "One message with its full body and the result of every attempt.",
+    input: { queue, id }, run: (api, a) => api("GET", `/v1/queues/${seg(a.queue)}/messages/${seg(a.id)}`) },
+  { name: "truss_create_queue", set: "queues", access: "write", routes: ["POST /v1/queues"],
+    description: "Create a queue. An ordered queue handles messages with the same ordering_key one at a time, in order. The type cannot be changed later.",
+    input: {
+      name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/), type: z.enum(["standard", "ordered"]).default("standard"), description: z.string().max(500).optional(),
+      max_attempts: z.number().int().min(1).max(100).optional(), lease_seconds: z.number().int().min(10).max(3600).optional(),
+    },
+    run: (api, a) => api("POST", "/v1/queues", { body: a }) },
+  { name: "truss_send_queue_messages", set: "queues", access: "write", routes: ["POST /v1/queues/:queue/messages"],
+    description: "Send up to 100 messages. A worker or URL acts on them, so this can have real effects such as sending an email.",
+    input: {
+      queue,
+      messages: z.array(z.object({ body: z.any(), idempotency_key: z.string().max(200).optional(), ordering_key: z.string().max(200).optional(), delay_seconds: z.number().int().min(0).max(1_209_600).optional() })).min(1).max(100),
+    },
+    run: (api, a) => api("POST", `/v1/queues/${seg(a.queue)}/messages`, { body: { messages: a.messages } }) },
+  { name: "truss_retry_dead_messages", set: "queues", access: "destructive", routes: ["POST /v1/queues/:queue/redrive"],
+    description: "Send dead messages again, all of them or only some ids, each with a full set of attempts. dry_run defaults to true and only counts them. Fix the cause first, and get the user's approval before dry_run=false: every message runs its work again.",
+    input: { queue, ids: z.array(id).min(1).max(1000).optional(), dry_run: z.boolean().default(true), limit: z.number().int().min(1).max(1000).default(1000) },
+    run: (api, { queue: name, ...body }) => api("POST", `/v1/queues/${seg(name)}/redrive`, { body }) },
+  { name: "truss_pause_queue", set: "queues", access: "write", routes: ["PATCH /v1/queues/:queue"],
+    description: "Pause or resume delivery. While paused, apps can still send messages and they wait.",
+    input: { queue, paused: z.boolean() }, run: (api, a) => api("PATCH", `/v1/queues/${seg(a.queue)}`, { body: { delivery_paused: a.paused } }) },
 
   // ── auth ──
   { name: "truss_list_identities", set: "auth", access: "read", routes: ["GET /v1/auth/identities"],

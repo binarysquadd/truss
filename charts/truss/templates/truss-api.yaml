@@ -122,6 +122,9 @@ spec:
             - { name: TRUSS_BOOTSTRAP_ADMIN_EMAIL, value: {{ .Values.bootstrapAdminEmail | quote }} }
             - name: TRUSS_BOOTSTRAP_ADMIN_PASSWORD
               valueFrom: { secretKeyRef: { name: truss-secrets, key: bootstrap-admin-password } }
+            {{- with .Values.api.deliveryAllowedHosts }}
+            - { name: DELIVERY_ALLOWED_HOSTS, value: {{ . | quote }} }
+            {{- end }}
             {{- with .Values.api.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
