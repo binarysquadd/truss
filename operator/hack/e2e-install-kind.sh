@@ -148,6 +148,8 @@ inspect() {
   local pod restarts ns; ns="$(cat "$work/operator-ns")"
   for n in "$NS" "$ns"; do
     restarts="$(c -n "$n" get pods -o jsonpath='{range .items[*]}{range .status.containerStatuses[*]}{.name}{" "}{.restartCount}{" "}{.lastState.terminated.reason}{"\n"}{end}{end}' | awk '$2 > 0')"
+    # A migration Job tries again until the schema is there.
+    if grep -q '^migrate ' <<<"$restarts"; then echo "note  Jobs that tried again: $(grep '^migrate ' <<<"$restarts" | tr '\n' ' ')"; restarts="$(grep -v '^migrate ' <<<"$restarts" || true)"; fi
     [ -z "$restarts" ] && ok "no restarts in $n" || { bad "restarted in $n (container, times, reason): $restarts"; c -n "$n" get pods; for pod in $(c -n "$n" get pods -o name); do c -n "$n" logs "$pod" --all-containers --previous --tail=15 2>/dev/null || true; done; }
   done
   for pod in $(k get pods -l app.kubernetes.io/component=api -o name); do k logs "$pod" -c api; done >"$work/api.log" 2>&1

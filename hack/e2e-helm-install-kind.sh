@@ -192,15 +192,22 @@ if part upgrade; then
     docker image inspect "ghcr.io/binarysquadd/$image:$FROM" >/dev/null 2>&1 || docker pull -q --platform linux/amd64 "ghcr.io/binarysquadd/$image:$FROM"
     load linux/amd64 "ghcr.io/binarysquadd/$image:$FROM"
   done
-  h install truss oci://ghcr.io/binarysquadd/charts/truss --version "$FROM" --create-namespace "${address[@]}" >/dev/null 2>&1
-  expose; ready
-  old=""
-  for _ in $(seq 40); do
-    old="$(k logs deploy/truss-api 2>/dev/null | grep "Default admin" | sed -n 's/.*"password":"\([^"]*\)".*/\1/p' | tail -1 || true)"
-    [ -n "$old" ] && break; sleep 3
-  done
-  [ -n "$old" ] || { echo "no admin password in the $FROM log"; k logs deploy/truss-api --tail=40; exit 1; }
-  drive seed ADMIN_PASSWORD="$old" SIGNUP=open
+  old_install() {
+    h install truss oci://ghcr.io/binarysquadd/charts/truss --version "$FROM" --create-namespace "${address[@]}" >/dev/null 2>&1
+    expose; ready
+    old=""
+    for _ in $(seq 40); do
+      old="$(k logs deploy/truss-api 2>/dev/null | grep "Default admin" | sed -n 's/.*"password":"\([^"]*\)".*/\1/p' | tail -1 || true)"
+      [ -n "$old" ] && break; sleep 3
+    done
+    [ -n "$old" ] || { echo "no admin password in the $FROM log"; k logs deploy/truss-api --tail=40; exit 1; }
+  }
+  old_install
+  # In 0.5.0 the first requests of a new account could stop each other from making its workspace. Later releases cannot.
+  if ! (drive seed ADMIN_PASSWORD="$old" SIGNUP=open); then
+    echo "note  $FROM did not make the first workspace, so it is installed again"; k logs deploy/truss-api --tail=300 | grep -i "provision" | tail -5 || true
+    new_namespace; old_install; drive seed ADMIN_PASSWORD="$old" SIGNUP=open
+  fi
   say "what already does not work in $FROM"
   old_release before
 
